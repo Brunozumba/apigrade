@@ -312,7 +312,7 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<{
 
 export function registerAuthRoutes(app: Express): void {
   app.get('/api/public/pages/:slug(*)', (req, res) => {
-    const requestedPath = '/' + String(req.params.slug ?? '').replace(/^\\/+|\\/+$/g, '');
+    const requestedPath = '/' + String(req.params.slug ?? '').split('/').filter(Boolean).join('/');
     const page = store.state.contentPages.find(p => p.path === requestedPath && p.published);
     if (!page) { res.status(404).json({ error: 'Página não encontrada.' }); return; }
     res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
