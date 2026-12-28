@@ -47,7 +47,7 @@ async function startServer() {
 
   const allowedOrigins = getAllowedOrigins();
 
-  // Strict CORS for Firebase Hosting -> Render Free cross-origin requests
+  // Strict CORS for Firebase Hosting -> Cloud Run cross-origin requests
   app.use((req, res, next) => {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
     if (origin && (allowedOrigins.has(origin) || process.env['NODE_ENV'] !== 'production')) {
@@ -86,7 +86,7 @@ async function startServer() {
     next();
   });
 
-  // Healthcheck (used by Render Free health check & uptime probes)
+  // Healthcheck (used by Cloud Run probes and external uptime checks)
   app.get('/api/health', (_req, res) => {
     const persistence = store.getPersistenceStatus();
     res.json({
@@ -468,7 +468,7 @@ async function startServer() {
     console.log(`ApiGrade server running on http://0.0.0.0:${PORT}`);
   });
 
-  // Graceful shutdown: flush any pending Firestore WriteBatch before Render Free spin-down/deploy
+  // Graceful shutdown: flush pending Firestore writes before Cloud Run instance termination/deploy
   const gracefulShutdown = async (signal: string) => {
     console.log(`[ApiGrade] Sinal ${signal} recebido — a sincronizar persistência...`);
     try {
