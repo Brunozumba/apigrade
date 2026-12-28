@@ -886,6 +886,13 @@ export function registerWorkspaceRoutes(app: Express): void {
       };
     }
 
+    wh.lastTestAt = new Date().toISOString();
+    wh.lastTestStatus = automaticTest.ok ? 'passed' : 'failed';
+    wh.lastTestHttpStatus = automaticTest.httpStatus;
+    wh.lastTestLatencyMs = automaticTest.latencyMs;
+    wh.lastTestError = automaticTest.error ?? null;
+    store.save();
+
     store.addAudit({
       actorId: user.id,
       actorEmail: user.email,
