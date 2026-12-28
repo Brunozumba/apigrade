@@ -9,6 +9,11 @@ import {
   Shield,
   ShieldAlert,
   Users,
+  UserCog,
+  Megaphone,
+  FileText,
+  Eye,
+  Trash2,
 } from 'lucide-react';
 import type {
   AccountStatus,
@@ -295,7 +300,7 @@ interface AdminDashboardProps {
   onBackToApp: () => void;
 }
 
-type AdminTab = 'overview' | 'users' | 'platform' | 'commercial' | 'audit' | 'settings';
+type AdminTab = 'overview' | 'users' | 'platform' | 'commercial' | 'audit' | 'settings' | 'staff' | 'communications' | 'content' | 'traffic';
 
 export const AdminConsole: React.FC<AdminDashboardProps> = ({
   admin,
@@ -325,6 +330,22 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
   } | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogPublic[]>([]);
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
+  const [staff, setStaff] = useState<UserPublic[]>([]);
+  const [staffPermissions, setStaffPermissions] = useState<string[]>([]);
+  const [communications, setCommunications] = useState<any[]>([]);
+  const [contentPages, setContentPages] = useState<any[]>([]);
+  const [traffic, setTraffic] = useState<any>(null);
+  const [newStaffName, setNewStaffName] = useState('');
+  const [newStaffEmail, setNewStaffEmail] = useState('');
+  const [newStaffPassword, setNewStaffPassword] = useState('');
+  const [newStaffRole, setNewStaffRole] = useState<'admin'|'support'|'developer'>('support');
+  const [newStaffPermissions, setNewStaffPermissions] = useState<string[]>(['admin:read_overview']);
+  const [messageTitle, setMessageTitle] = useState('');
+  const [messageBody, setMessageBody] = useState('');
+  const [messageKind, setMessageKind] = useState('announcement');
+  const [pagePath, setPagePath] = useState('/sobre');
+  const [pageTitle, setPageTitle] = useState('');
+  const [pageBody, setPageBody] = useState('');
 
   // Commercial form state
   const [newPromoCode, setNewPromoCode] = useState('');
