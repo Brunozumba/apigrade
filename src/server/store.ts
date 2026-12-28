@@ -145,7 +145,7 @@ export interface WebhookInternal {
   variantIndex?: number | null;
   subscribedEvents: string[];
   customHeaders: Record<string, string>;
-  authType: 'hmac' | 'bearer' | 'none';
+  authType: 'hmac' | 'bearer' | 'none' | 'basic';
   method?: HttpMethod;
   signingSecretEncrypted: string;
   signingSecretHint: string;
