@@ -86,17 +86,6 @@ async function startServer() {
     next();
   });
 
-  // Privacy-conscious page-view analytics: no raw IP, query string or cookies are stored.
-  app.use((req, _res, next) => {
-    if (req.method === 'GET' && !req.path.startsWith('/api/') && !/\\.(?:js|css|png|jpe?g|svg|ico|woff2?|map)$/i.test(req.path) && String(req.headers.accept || '').includes('text/html')) {
-      const visitorHash = crypto.createHash('sha256').update(`${process.env['ANALYTICS_SALT'] || 'apigrade-analytics-v1'}:${req.ip}:${req.headers['user-agent'] || ''}`).digest('hex');
-      store.state.pageViews.unshift({ id: `pv_${crypto.randomBytes(6).toString('hex')}`, path: req.path.slice(0,300), visitorHash, referrer: String(req.headers.referer || '').slice(0,500), userAgent: String(req.headers['user-agent'] || '').slice(0,300), createdAt: new Date().toISOString() });
-      if (store.state.pageViews.length > 10000) store.state.pageViews.length = 10000;
-      store.save();
-    }
-    next();
-  });
-
   // Healthcheck (used by Render Free health check & uptime probes)
   app.get('/api/health', (_req, res) => {
     const persistence = store.getPersistenceStatus();
