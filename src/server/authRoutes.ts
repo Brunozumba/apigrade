@@ -37,8 +37,8 @@ export function getClientIp(req: Request): string {
 
 export function getBaseOrigin(req: Request): string {
   const envUrl = (process.env['PUBLIC_WEBHOOK_ORIGIN'] || process.env['APP_URL'])?.trim();
-  if (envUrl && /^https?:\/\//i.test(envUrl) && !envUrl.includes('MY_APP_URL')) {
-    return envUrl.replace(/\/+$/, '');
+  if (envUrl && !envUrl.includes('MY_APP_URL')) {
+    try { const parsed = new URL(envUrl); if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin; } catch { /* fall back to request origin */ }
   }
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
   const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || 'localhost:3000';
