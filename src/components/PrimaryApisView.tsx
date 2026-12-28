@@ -29,7 +29,7 @@ interface PrimaryApisViewProps {
   onOpenGlossary?: () => void;
 }
 
-const ALL_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
+const ALL_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'PROPFIND', 'PROPPATCH', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'SEARCH', 'REPORT', 'PURGE'];
 
 export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
   primaryApis,
@@ -143,12 +143,12 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
     setDiscovering(true);
     try {
       const result = await apiRequest<{
-        httpStatus: number; latencyMs: number; methods: string[]; auth: string;
+        httpStatus: number; latencyMs: number; methods: string[]; methodsDetected: boolean; auth: string;
         contentType: string | null; warning: string | null;
       }>('/api/webhooks/discover', { method: 'POST', body: { url: baseUrl.trim() } });
       setDiscoveryResult(result);
       const detected = result.methods.filter((m): m is HttpMethod => ALL_METHODS.includes(m as HttpMethod));
-      if (detected.length) setAllowedMethods(detected);
+      if (detected.length && result.methodsDetected) setAllowedMethods(detected);
       if (result.auth === 'bearer') setAuthType('bearer');
       else if (result.auth === 'basic') setAuthType('basic');
     } catch (err) {
@@ -666,7 +666,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
               {discoveryResult && (
                 <div className="p-3 rounded-lg border border-blue-200 bg-blue-50 text-[11px] text-slate-800 space-y-1">
                   <div className="font-semibold">Detecção de capacidades · HTTP {discoveryResult.httpStatus || 'sem resposta'} · {discoveryResult.latencyMs} ms</div>
-                  <div>Métodos detectados: <code>{discoveryResult.methods.join(', ')}</code></div>
+                  <div>{discoveryResult.methodsDetected ? 'Métodos anunciados pelo servidor:' : 'Métodos comuns sugeridos (não confirmados):'} <code>{discoveryResult.methods.join(', ')}</code></div>
                   <div>Autenticação anunciada: <code>{discoveryResult.auth}</code></div>
                   {discoveryResult.contentType && <div>Tipo de resposta: <code>{discoveryResult.contentType}</code></div>}
                   {discoveryResult.warning && <div className="text-amber-800">{discoveryResult.warning}</div>}
