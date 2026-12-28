@@ -224,3 +224,12 @@ test('log redaction strips authorization headers and secret fields', () => {
   assert.equal((body.nested as Record<string, unknown>).password, '[REDACTED]');
   assert.equal((body.nested as Record<string, unknown>).ok, true);
 });
+
+test('HMAC verifier accepts common sha256= provider signatures over the raw request body', () => {
+  const { createHmac } = require('node:crypto');
+  const secret = 'provider_test_secret_123';
+  const body = JSON.stringify({ event: 'webhook.test', merchantTransactionId: 'TEST-123' });
+  const digest = createHmac('sha256', secret).update(body).digest('hex');
+  assert.equal(verifyHmacSignature(secret, body, `sha256=${digest}`).valid, true);
+  assert.equal(verifyHmacSignature(secret, body + ' ', `sha256=${digest}`).valid, false);
+});
