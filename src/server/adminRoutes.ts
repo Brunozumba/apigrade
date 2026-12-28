@@ -412,6 +412,10 @@ export function registerAdminRoutes(app: Express): void {
         return;
       }
       const nextRole = req.body?.role as RoleName;
+      if ((target.role === 'super_admin' || nextRole === 'super_admin') && actor.role !== 'super_admin') {
+        res.status(403).json({ error: 'Apenas o Super Admin pode atribuir ou alterar o nível Super Admin.' });
+        return;
+      }
       if (!VALID_ROLES.includes(nextRole)) {
         res.status(400).json({ error: 'Nível de permissão RBAC inválido.' });
         return;
