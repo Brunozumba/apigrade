@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, CheckCircle2, KeyRound, Lock, Mail, ShieldCheck, Webhook } from 'lucide-react';
+import { ArrowRight, CheckCircle2, KeyRound, Lock, LockKeyhole, Mail, ShieldCheck, Webhook } from 'lucide-react';
 import type { UserPublic } from '../shared/types';
 import { apiRequest, ApiError } from '../lib/apiClient';
 import {
@@ -310,15 +310,7 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
             <span className="text-slate-300" aria-hidden="true">/</span>
             <span className="whitespace-nowrap shrink-0">Isolamento Zero-Trust</span>
           </nav>
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={onNavigateAdmin}
-              className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              Área Administrativa
-            </button>
-          </div>
+          <div className="shrink-0" aria-hidden="true" />
         </div>
       </header>
 
@@ -765,6 +757,19 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
           </div>
         </section>
       </main>
+      <footer className="w-full border-t border-slate-200 bg-white">
+        <div className="max-w-7xl mx-auto px-6 py-3 flex justify-end">
+          <button
+            type="button"
+            onClick={onNavigateAdmin}
+            aria-label="Acesso administrativo"
+            title="Acesso administrativo"
+            className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
+          >
+            <LockKeyhole className="w-4 h-4" />
+          </button>
+        </div>
+      </footer>
     </div>
   );
 };
