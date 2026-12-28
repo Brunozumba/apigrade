@@ -307,7 +307,20 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
   onLogout,
   onBackToApp,
 }) => {
-  const [tab, setTab] = useState<AdminTab>('overview');
+  const [tab, setTab] = useState<AdminTab>(() => {
+    if (!Array.isArray(admin.adminPermissions) && (admin.role === 'super_admin' || admin.role === 'admin' || admin.role === 'support' || admin.role === 'developer')) return 'overview';
+    const permissions = admin.adminPermissions || [];
+    if (permissions.includes('admin:read_overview')) return 'overview';
+    if (permissions.includes('admin:manage_staff')) return 'staff';
+    if (permissions.includes('admin:manage_notifications')) return 'communications';
+    if (permissions.includes('admin:manage_content')) return 'content';
+    if (permissions.includes('admin:read_traffic')) return 'traffic';
+    if (permissions.includes('admin:read_platform')) return 'platform';
+    if (permissions.includes('admin:read_users')) return 'users';
+    if (permissions.includes('admin:read_audit')) return 'audit';
+    if (permissions.includes('admin:manage_billing')) return 'commercial';
+    return 'overview';
+  });
   const [overview, setOverview] = useState<{
     stats: Record<string, number>;
     suspiciousLogins: Array<{ id: string; email: string; ipAddress: string; reason: string; createdAt: string }>;
