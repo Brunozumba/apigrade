@@ -375,7 +375,7 @@ export function registerAdminRoutes(app: Express): void {
         target.lockedUntil = null;
         target.failedLoginCount = 0;
       }
-      if (nextStatus === 'suspended' || nextStatus === 'blocked') {
+      if (nextStatus === 'suspended' || nextStatus === 'blocked' || nextStatus === 'deleted') {
         for (const s of store.state.sessions) {
           if (s.userId === target.id && !s.revokedAt) s.revokedAt = new Date().toISOString();
         }
