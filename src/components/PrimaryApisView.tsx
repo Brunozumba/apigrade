@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Edit3,
   Layers,
@@ -16,12 +18,14 @@ import {
 import type { HttpMethod, PrimaryApiPublic, PrimaryAuthType } from '../shared/types';
 import { apiRequest, ApiError, copyToClipboard, formatDateTime } from '../lib/apiClient';
 import { syncPrimaryApiToFirestore } from '../lib/firebase';
+import { SectionGuideBanner, TermHelp } from './GlossaryAndHelp';
 
 interface PrimaryApisViewProps {
   primaryApis: PrimaryApiPublic[];
   events: string[];
   onRefresh: () => Promise<void>;
   onOpenGenerator: (primary: PrimaryApiPublic) => void;
+  onOpenGlossary?: () => void;
 }
 
 const ALL_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
@@ -31,17 +35,19 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
   events,
   onRefresh,
   onOpenGenerator,
+  onOpenGlossary,
 }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   // Form state
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
-  const [authType, setAuthType] = useState<PrimaryAuthType>('bearer');
+  const [authType, setAuthType] = useState<PrimaryAuthType>('api_key');
   const [authHeaderName, setAuthHeaderName] = useState('X-API-Key');
   const [secret, setSecret] = useState('');
   const [webhookSigningSecret, setWebhookSigningSecret] = useState('');
@@ -70,10 +76,11 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
 
   const openCreateModal = () => {
     setEditingId(null);
+    setShowAdvanced(false);
     setName('');
     setDescription('');
     setBaseUrl('');
-    setAuthType('bearer');
+    setAuthType('api_key');
     setAuthHeaderName('X-API-Key');
     setSecret('');
     setWebhookSigningSecret('');
@@ -90,6 +97,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
 
   const openEditModal = (api: PrimaryApiPublic) => {
     setEditingId(api.id);
+    setShowAdvanced(api.pollingEnabled);
     setName(api.name);
     setDescription(api.description);
     setBaseUrl(api.baseUrl);
@@ -280,9 +288,12 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900">Minhas APIs Principais</h1>
+          <h1 className="font-display text-2xl font-bold text-slate-900">
+            Inserir API Original
+            <TermHelp termKey="primary-api" />
+          </h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Registe APIs originais com credenciais encriptadas e gere até 10 APIs secundárias por integração.
+            Ligue aqui a sua API principal (com API Key opcional). Depois, gere até 10 cópias seguras sem partilhar a chave original.
           </p>
         </div>
         <button
@@ -291,9 +302,20 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
           className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
-          <span>Adicionar API Principal</span>
+          <span>Inserir Nova API</span>
         </button>
       </div>
+
+      <SectionGuideBanner
+        title="Como funciona o menu Inserir API?"
+        description="Registe o endereço (URL Base) do seu sistema ou serviço original. A chave de acesso (API Key) é opcional — só preenche se a sua API exigir."
+        steps={[
+          'Clique em "Inserir Nova API" e dê um nome fácil de lembrar (ex: Pagamentos da Loja).',
+          'Cole a URL Base da API e, se precisar, coloque a API Key (fica guardada de forma secreta no servidor).',
+          'Clique em "Testar Ligação" para confirmar que responde e depois em "Gerar APIs" para criar até 10 endereços separados.',
+        ]}
+        onOpenGlossary={onOpenGlossary}
+      />
 
       {actionMessage && (
         <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-center justify-between gap-4">
@@ -341,9 +363,9 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
       {/* Primary APIs List */}
       {filtered.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
-          <h2 className="text-base font-semibold text-slate-900">Nenhuma API principal registada</h2>
+          <h2 className="text-base font-semibold text-slate-900">Nenhuma API inserida ainda</h2>
           <p className="text-sm text-slate-500 max-w-md mx-auto">
-            Adicione a sua primeira API original (ex: pagamentos, CRM ou faturação), teste a ligação real e gere até 10 APIs secundárias isoladas.
+            Comece por inserir o endereço (URL Base) da sua primeira API. Se não tiver API Key, basta deixar esse campo em branco.
           </p>
           <div className="pt-2">
             <button
@@ -351,7 +373,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
               onClick={openCreateModal}
               className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
             >
-              Adicionar Primeira API Principal
+              Inserir Primeira API
             </button>
           </div>
         </div>
@@ -369,14 +391,17 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                         api.status === 'active' ? 'text-emerald-700' : 'text-amber-700'
                       }`}
                     >
-                      {api.status === 'active' ? 'Activa' : 'Suspensa'}
+                      {api.status === 'active' ? 'Activa' : 'Pausada'}
                     </span>
                     <span className="text-slate-300" aria-hidden="true">·</span>
                     <span className="text-xs font-mono text-slate-600 tabular-nums">
-                      {api.secondaryCount}/10 APIs secundárias
+                      {api.secondaryCount}/10 APIs geradas
                     </span>
                   </div>
-                  <div className="font-mono text-xs text-slate-600 break-all">{api.baseUrl}</div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="text-slate-500 shrink-0">URL Base:</span>
+                    <code className="font-mono text-slate-700 break-all">{api.baseUrl}</code>
+                  </div>
                   {api.description && <p className="text-xs text-slate-500">{api.description}</p>}
                 </div>
 
@@ -388,21 +413,22 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                     className="px-3.5 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap"
                   >
                     <Layers className="w-3.5 h-3.5" />
-                    <span>Gerar APIs Secundárias</span>
+                    <span>Gerar APIs (1 a 10)</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleRunPolling(api)}
                     disabled={pollingId === api.id}
+                    title="Consultar esta API agora e reencaminhar novidades como evento"
                     className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 whitespace-nowrap"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${pollingId === api.id ? 'animate-spin' : ''}`} />
-                    <span>Executar Polling</span>
+                    <span>Verificar Novidades</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleToggleStatus(api)}
-                    aria-label={api.status === 'active' ? `Suspender ${api.name}` : `Activar ${api.name}`}
+                    aria-label={api.status === 'active' ? `Pausar ${api.name}` : `Activar ${api.name}`}
                     className="p-2 text-slate-600 hover:text-slate-900 border border-slate-300 rounded-lg hover:bg-slate-50"
                   >
                     {api.status === 'active' ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -428,30 +454,33 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
 
               <div className="pt-3 border-t border-slate-100 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
                 <div>
-                  <span className="text-slate-500">Autenticação Encriptada: </span>
+                  <span className="text-slate-500">Chave de Acesso (API Key): </span>
                   <span className="font-mono text-slate-800">
-                    {api.authType} ({api.maskedSecretHint})
+                    {api.authType === 'none' ? 'Sem chave (pública)' : `${api.authType} (${api.maskedSecretHint})`}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-500">Métodos: </span>
+                  <span className="text-slate-500">Pedidos aceites: </span>
                   <span className="font-mono text-slate-800">{api.allowedMethods.join(', ')}</span>
                 </div>
                 <div>
-                  <span className="text-slate-500">Polling: </span>
+                  <span className="text-slate-500">Verificação automática: </span>
                   <span className="text-slate-800">
                     {api.pollingEnabled
-                      ? `Activo (${api.pollingIntervalSec}s · ${api.pollingEventName})`
+                      ? `Activa (${api.pollingIntervalSec}s · ${api.pollingEventName})`
                       : 'Manual'}
-                    {api.lastPolledAt ? ` · Último: ${formatDateTime(api.lastPolledAt)}` : ''}
+                    {api.lastPolledAt ? ` · Última: ${formatDateTime(api.lastPolledAt)}` : ''}
                   </span>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200 text-xs">
                 <div className="min-w-0 truncate">
-                  <span className="text-slate-500 mr-2">Webhook de Entrada (Ingestão):</span>
-                  <code className="font-mono text-slate-800">{api.inboundWebhookUrl}</code>
+                  <span className="text-slate-500 mr-1.5">
+                    Webhook Gerado (para receber eventos desta API):
+                    <TermHelp termKey="webhook-inbound" />
+                  </span>
+                  <code className="font-mono text-slate-800 ml-1">{api.inboundWebhookUrl}</code>
                 </div>
                 <button
                   type="button"
@@ -463,7 +492,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                   className="text-[#1D4ED8] hover:text-[#1E40AF] font-medium flex items-center gap-1 shrink-0"
                 >
                   {copiedId === api.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedId === api.id ? 'Copiado' : 'Copiar URL'}</span>
+                  <span>{copiedId === api.id ? 'Copiado' : 'Copiar Webhook'}</span>
                 </button>
               </div>
             </div>
@@ -482,7 +511,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 id="primary-api-modal-title" className="text-base font-semibold text-slate-900">
-                {editingId ? 'Editar API Principal' : 'Registar Nova API Principal'}
+                {editingId ? 'Editar API Original' : 'Inserir Nova API'}
               </h2>
               <button
                 type="button"
@@ -504,7 +533,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="pri-name" className="block text-xs font-medium text-slate-700 mb-1">
-                    Nome da Integração *
+                    Nome para identificar esta API *
                   </label>
                   <input
                     id="pri-name"
@@ -512,13 +541,14 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Ex: API de Pagamentos"
+                    placeholder="Ex: Pagamentos da Loja"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                 </div>
                 <div>
                   <label htmlFor="pri-auth-type" className="block text-xs font-medium text-slate-700 mb-1">
-                    Método de Autenticação
+                    Como esta API autentica? (Opcional)
+                    <TermHelp termKey="api-key" />
                   </label>
                   <select
                     id="pri-auth-type"
@@ -526,18 +556,19 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                     onChange={(e) => setAuthType(e.target.value as PrimaryAuthType)}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   >
-                    <option value="bearer">Bearer Token</option>
-                    <option value="api_key">API Key (Header)</option>
-                    <option value="basic">Basic Auth (user:pass)</option>
-                    <option value="custom_header">Header Personalizado</option>
-                    <option value="none">Sem Autenticação</option>
+                    <option value="api_key">API Key — Chave simples (Opcional)</option>
+                    <option value="none">Sem chave (API pública)</option>
+                    <option value="bearer">Bearer Token (Token de autorização)</option>
+                    <option value="basic">Utilizador e Senha (Basic Auth)</option>
+                    <option value="custom_header">Cabeçalho Personalizado</option>
                   </select>
                 </div>
               </div>
 
               <div>
                 <label htmlFor="pri-url" className="block text-xs font-medium text-slate-700 mb-1">
-                  Endereço URL da API Original (HTTPS) *
+                  URL Base da API (Endereço HTTPS) *
+                  <TermHelp termKey="base-url" />
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -546,7 +577,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                     required
                     value={baseUrl}
                     onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="https://jsonplaceholder.typicode.com/posts"
+                    placeholder="https://jsonplaceholder.typicode.com/todos/1"
                     className="flex-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                   <button
@@ -560,7 +591,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                   </button>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Endereços internos ou IPs privados são bloqueados automaticamente por protecção SSRF.
+                  Cole o endereço principal onde a API responde. Por segurança, apenas aceitamos endereços públicos HTTPS.
                 </p>
               </div>
 
@@ -590,150 +621,182 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
               )}
 
               {authType !== 'none' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {(authType === 'api_key' || authType === 'custom_header') && (
-                    <div>
-                      <label htmlFor="pri-auth-header" className="block text-xs font-medium text-slate-700 mb-1">
-                        Nome do Header de Autenticação
+                <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className={authType === 'bearer' || authType === 'basic' ? 'sm:col-span-2' : ''}>
+                      <label htmlFor="pri-secret" className="block text-xs font-medium text-slate-700 mb-1">
+                        API Key / Chave de Acesso <span className="text-slate-400 font-normal">(Opcional)</span>
                       </label>
                       <input
-                        id="pri-auth-header"
-                        type="text"
-                        value={authHeaderName}
-                        onChange={(e) => setAuthHeaderName(e.target.value)}
-                        className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                        id="pri-secret"
+                        type="password"
+                        value={secret}
+                        onChange={(e) => setSecret(e.target.value)}
+                        placeholder={
+                          editingId
+                            ? 'Deixe em branco para manter a chave actual'
+                            : 'Opcional: cole aqui a sua API Key se a API exigir'
+                        }
+                        className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                       />
                     </div>
-                  )}
-                  <div className={authType === 'bearer' || authType === 'basic' ? 'sm:col-span-2' : ''}>
-                    <label htmlFor="pri-secret" className="block text-xs font-medium text-slate-700 mb-1">
-                      Credencial Secreta (Encriptada AES-256-GCM no Servidor)
-                    </label>
-                    <input
-                      id="pri-secret"
-                      type="password"
-                      value={secret}
-                      onChange={(e) => setSecret(e.target.value)}
-                      placeholder={
-                        editingId ? 'Deixe vazio para manter a credencial actual' : 'sk_live_... ou Bearer token'
-                      }
-                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
-                    />
+                    {(authType === 'api_key' || authType === 'custom_header') && (
+                      <div>
+                        <label htmlFor="pri-auth-header" className="block text-xs font-medium text-slate-700 mb-1">
+                          Nome do Cabeçalho da Chave
+                        </label>
+                        <input
+                          id="pri-auth-header"
+                          type="text"
+                          value={authHeaderName}
+                          onChange={(e) => setAuthHeaderName(e.target.value)}
+                          placeholder="X-API-Key"
+                          className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    )}
                   </div>
+                  <p className="text-[11px] text-slate-500">
+                    Deixe vazio se a API for aberta. Se preencher, a chave fica protegida no servidor e nunca é revelada às outras aplicações.
+                  </p>
                 </div>
               )}
 
               <div>
-                <span className="block text-xs font-medium text-slate-700 mb-1.5">Métodos HTTP Permitidos</span>
-                <div className="flex flex-wrap gap-2">
-                  {ALL_METHODS.map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => toggleMethod(m)}
-                      className={`px-3 py-1.5 text-xs font-mono font-medium rounded-md border transition-colors ${
-                        allowedMethods.includes(m)
-                          ? 'bg-[#0F172A] text-white border-[#0F172A]'
-                          : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
+                <label htmlFor="pri-desc" className="block text-xs font-medium text-slate-700 mb-1">
+                  Descrição curta <span className="text-slate-400 font-normal">(Opcional)</span>
+                </label>
+                <input
+                  id="pri-desc"
+                  type="text"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Ex: Usada para sincronizar vendas entre a loja e a facturação"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="pri-headers" className="block text-xs font-medium text-slate-700 mb-1">
-                    Headers Personalizados (JSON)
-                  </label>
-                  <textarea
-                    id="pri-headers"
-                    rows={3}
-                    value={customHeadersText}
-                    onChange={(e) => setCustomHeadersText(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="pri-wh-secret" className="block text-xs font-medium text-slate-700 mb-1">
-                    Segredo HMAC para Webhooks Recebidos (opcional)
-                  </label>
-                  <input
-                    id="pri-wh-secret"
-                    type="password"
-                    value={webhookSigningSecret}
-                    onChange={(e) => setWebhookSigningSecret(e.target.value)}
-                    placeholder="whsec_..."
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg mb-2"
-                  />
-                  <label htmlFor="pri-desc" className="block text-xs font-medium text-slate-700 mb-1">
-                    Descrição
-                  </label>
-                  <input
-                    id="pri-desc"
-                    type="text"
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Notas internas da integração"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-              </div>
+              {/* Collapsible Advanced Settings for Power Users */}
+              <div className="border border-slate-200 rounded-lg overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  aria-expanded={showAdvanced}
+                  className="w-full px-4 py-2.5 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 flex items-center justify-between"
+                >
+                  <span>Configurações Avançadas (Opcional — Métodos, Cabeçalhos e Verificação Automática)</span>
+                  {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </button>
 
-              {/* Polling Configuration */}
-              <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">
-                      Polling Automático (para APIs sem Webhooks nativos)
-                    </div>
-                    <p className="text-[11px] text-slate-500">
-                      Consulta periodicamente a API principal, detecta novos dados e distribui eventos automaticamente.
-                    </p>
-                  </div>
-                  <input
-                    id="pri-polling-toggle"
-                    type="checkbox"
-                    checked={pollingEnabled}
-                    onChange={(e) => setPollingEnabled(e.target.checked)}
-                    aria-label="Activar polling automático"
-                    className="w-4 h-4 accent-[#1D4ED8]"
-                  />
-                </div>
-                {pollingEnabled && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200">
+                {showAdvanced && (
+                  <div className="p-4 space-y-4 border-t border-slate-200">
                     <div>
-                      <label htmlFor="pri-poll-int" className="block text-xs font-medium text-slate-700 mb-1">
-                        Intervalo (segundos)
-                      </label>
-                      <input
-                        id="pri-poll-int"
-                        type="number"
-                        min={15}
-                        max={86400}
-                        value={pollingIntervalSec}
-                        onChange={(e) => setPollingIntervalSec(Number(e.target.value))}
-                        className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="pri-poll-evt" className="block text-xs font-medium text-slate-700 mb-1">
-                        Evento a Emitir
-                      </label>
-                      <select
-                        id="pri-poll-evt"
-                        value={pollingEventName}
-                        onChange={(e) => setPollingEventName(e.target.value)}
-                        className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
-                      >
-                        {events.map((ev) => (
-                          <option key={ev} value={ev}>
-                            {ev}
-                          </option>
+                      <span className="block text-xs font-medium text-slate-700 mb-1.5">
+                        Tipos de pedidos permitidos (Métodos HTTP)
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {ALL_METHODS.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => toggleMethod(m)}
+                            className={`px-3 py-1.5 text-xs font-mono font-medium rounded-md border transition-colors ${
+                              allowedMethods.includes(m)
+                                ? 'bg-[#0F172A] text-white border-[#0F172A]'
+                                : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            {m}
+                          </button>
                         ))}
-                      </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label htmlFor="pri-headers" className="block text-xs font-medium text-slate-700 mb-1">
+                          Cabeçalhos extras (formato JSON)
+                        </label>
+                        <textarea
+                          id="pri-headers"
+                          rows={3}
+                          value={customHeadersText}
+                          onChange={(e) => setCustomHeadersText(e.target.value)}
+                          className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="pri-wh-secret" className="block text-xs font-medium text-slate-700 mb-1">
+                          Senha HMAC para Webhooks recebidos (opcional)
+                          <TermHelp termKey="hmac" />
+                        </label>
+                        <input
+                          id="pri-wh-secret"
+                          type="password"
+                          value={webhookSigningSecret}
+                          onChange={(e) => setWebhookSigningSecret(e.target.value)}
+                          placeholder="whsec_..."
+                          className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Polling Configuration */}
+                    <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <div className="text-xs font-semibold text-slate-900">
+                            Verificação Automática (Polling)
+                            <TermHelp termKey="polling" />
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            Se esta API não envia avisos sozinha, o ApiGrade consulta-a de tempos em tempos e reencaminha novidades.
+                          </p>
+                        </div>
+                        <input
+                          id="pri-polling-toggle"
+                          type="checkbox"
+                          checked={pollingEnabled}
+                          onChange={(e) => setPollingEnabled(e.target.checked)}
+                          aria-label="Activar verificação automática (polling)"
+                          className="w-4 h-4 accent-[#1D4ED8]"
+                        />
+                      </div>
+                      {pollingEnabled && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200">
+                          <div>
+                            <label htmlFor="pri-poll-int" className="block text-xs font-medium text-slate-700 mb-1">
+                              Verificar a cada (segundos)
+                            </label>
+                            <input
+                              id="pri-poll-int"
+                              type="number"
+                              min={15}
+                              max={86400}
+                              value={pollingIntervalSec}
+                              onChange={(e) => setPollingIntervalSec(Number(e.target.value))}
+                              className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="pri-poll-evt" className="block text-xs font-medium text-slate-700 mb-1">
+                              Nome do evento a reencaminhar
+                            </label>
+                            <select
+                              id="pri-poll-evt"
+                              value={pollingEventName}
+                              onChange={(e) => setPollingEventName(e.target.value)}
+                              className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                            >
+                              {events.map((ev) => (
+                                <option key={ev} value={ev}>
+                                  {ev}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -752,7 +815,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                   disabled={saving}
                   className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg"
                 >
-                  {saving ? 'A guardar...' : editingId ? 'Guardar Alterações' : 'Guardar API Principal'}
+                  {saving ? 'A guardar...' : editingId ? 'Guardar Alterações' : 'Guardar API'}
                 </button>
               </div>
             </form>

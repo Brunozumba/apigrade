@@ -128,3 +128,26 @@ export function validatePasswordStrength(password: string): { valid: boolean; re
   }
   return { valid: true };
 }
+
+export function normalizePrimaryAuthConfig(
+  requestedAuthType: 'none' | 'api_key' | 'bearer' | 'basic' | 'custom_header',
+  rawSecret: string
+): { authType: 'none' | 'api_key' | 'bearer' | 'basic' | 'custom_header'; secret: string } {
+  const secret = rawSecret.trim();
+  if (!secret) {
+    return { authType: 'none', secret: '' };
+  }
+  return { authType: requestedAuthType === 'none' ? 'api_key' : requestedAuthType, secret };
+}
+
+export function buildWorkspaceBaseUrls(origin: string): {
+  apiBaseUrl: string;
+  webhookReceiveBaseUrl: string;
+} {
+  const cleanOrigin = origin.trim().replace(/\/+$/, '');
+  return {
+    apiBaseUrl: `${cleanOrigin}/v1`,
+    webhookReceiveBaseUrl: `${cleanOrigin}/api/webhooks/ingest`,
+  };
+}
+

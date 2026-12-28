@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SlidingWindowRateLimiter,
+  buildWorkspaceBaseUrls,
   calculateBackoffMs,
   hasPermission,
   matchesEventSubscription,
+  normalizePrimaryAuthConfig,
   slugifyEndpointName,
   validatePasswordStrength,
 } from './engine';
@@ -54,4 +56,17 @@ test('password strength validation enforces length and complexity', () => {
   assert.equal(validatePasswordStrength('short1A').valid, false);
   assert.equal(validatePasswordStrength('alllowercase123').valid, false);
   assert.equal(validatePasswordStrength('StrongPass123').valid, true);
+});
+
+test('optional API key normalization defaults to none when secret is empty and upgrades to api_key when provided', () => {
+  assert.deepEqual(normalizePrimaryAuthConfig('api_key', ''), { authType: 'none', secret: '' });
+  assert.deepEqual(normalizePrimaryAuthConfig('none', '  sk_123  '), { authType: 'api_key', secret: 'sk_123' });
+  assert.deepEqual(normalizePrimaryAuthConfig('bearer', 'tok_abc'), { authType: 'bearer', secret: 'tok_abc' });
+});
+
+test('workspace base URL builder strips trailing slashes cleanly', () => {
+  assert.deepEqual(buildWorkspaceBaseUrls('https://api.apigrade.com///'), {
+    apiBaseUrl: 'https://api.apigrade.com/v1',
+    webhookReceiveBaseUrl: 'https://api.apigrade.com/api/webhooks/ingest',
+  });
 });

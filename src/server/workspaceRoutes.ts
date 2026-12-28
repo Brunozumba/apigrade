@@ -22,7 +22,12 @@ import {
   retryDeliveryManually,
   runPollingForPrimaryApi,
 } from './dispatcher.ts';
-import { hasPermission, slugifyEndpointName } from './engine.ts';
+import {
+  buildWorkspaceBaseUrls,
+  hasPermission,
+  normalizePrimaryAuthConfig,
+  slugifyEndpointName,
+} from './engine.ts';
 import { store, type PrimaryApiInternal, type SecondaryApiInternal, type WebhookInternal } from './store.ts';
 
 const VALID_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
@@ -41,6 +46,12 @@ function parseStringRecord(input: unknown): Record<string, string> {
 }
 
 export function registerWorkspaceRoutes(app: Express): void {
+  // Workspace Base URLs (API Base URL + Webhook Ingest Base URL)
+  app.get('/api/workspace/base-urls', requireUserAuth, (req: AuthedRequest, res) => {
+    const origin = getBaseOrigin(req);
+    res.json(buildWorkspaceBaseUrls(origin));
+  });
+
   // Dashboard KPIs & Real Charts
   app.get('/api/dashboard', requireUserAuth, (req: AuthedRequest, res) => {
     const uid = req.currentUser!.id;
@@ -176,9 +187,13 @@ export function registerWorkspaceRoutes(app: Express): void {
     const name = String(req.body?.name ?? '').trim();
     const description = String(req.body?.description ?? '').trim().slice(0, 300);
     const baseUrl = String(req.body?.baseUrl ?? '').trim();
-    const authType = (VALID_AUTH_TYPES.includes(req.body?.authType) ? req.body.authType : 'none') as PrimaryAuthType;
+    const requestedAuthType = (
+      VALID_AUTH_TYPES.includes(req.body?.authType) ? req.body.authType : 'api_key'
+    ) as PrimaryAuthType;
     const authHeaderName = String(req.body?.authHeaderName ?? 'X-API-Key').trim().slice(0, 64);
-    const rawSecret = String(req.body?.secret ?? '').trim();
+    const normalizedAuth = normalizePrimaryAuthConfig(requestedAuthType, String(req.body?.secret ?? ''));
+    const authType = normalizedAuth.authType;
+    const rawSecret = normalizedAuth.secret;
     const rawWebhookSecret = String(req.body?.webhookSigningSecret ?? '').trim();
     const customHeaders = parseStringRecord(req.body?.customHeaders);
     const defaultParams = parseStringRecord(req.body?.defaultParams);
@@ -601,15 +616,25 @@ export function registerWorkspaceRoutes(app: Express): void {
     const retryBackoffMs = Math.max(500, Math.min(30_000, Number(req.body?.retryBackoffMs) || 1500));
 
     if (name.length < 2 || name.length > 120) {
-      res.status(400).json({ error: 'Nome do Webhook deve ter entre 2 e 120 caracteres.' });
+      res.status(400).json({ error: 'O nome do Webhook deve ter entre 2 e 120 caracteres.' });
       return;
     }
+    let validatedTargetUrl = '';
     if (direction === 'outbound') {
       const check = validateExternalUrl(targetUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
       if (!check.ok) {
         res.status(400).json({ error: check.error });
         return;
       }
+      validatedTargetUrl = check.url.toString();
+    } else if (targetUrl) {
+      // Optional direct forwarding destination on an inbound receiver webhook
+      const check = validateExternalUrl(targetUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
+      if (!check.ok) {
+        res.status(400).json({ error: `Endereço de reencaminhamento inválido: ${check.error}` });
+        return;
+      }
+      validatedTargetUrl = check.url.toString();
     }
 
     const generatedSecret = generatePrefixedKey('whsec');
@@ -621,7 +646,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       ownerId: user.id,
       name,
       direction,
-      targetUrl: targetUrl,
+      targetUrl: validatedTargetUrl,
       ingestToken: `ing_${generateOpaqueToken(16)}`,
       primaryApiId,
       secondaryApiId,
@@ -710,6 +735,48 @@ export function registerWorkspaceRoutes(app: Express): void {
       explicitWebhookId: wh.id,
     });
     res.json({ result });
+  });
+
+  // Simulate receiving an event on a Generated Inbound Webhook URL and forwarding it to subscribed apps
+  app.post('/api/webhooks/:id/simulate-inbound', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const wh = store.state.webhooks.find((w) => w.id === req.params.id && w.ownerId === user.id);
+    if (!wh) {
+      res.status(404).json({ error: 'Webhook não encontrado.' });
+      return;
+    }
+    const eventName =
+      String(req.body?.eventName ?? wh.subscribedEvents.find((e) => e !== '*') ?? 'payment.created').trim() ||
+      'payment.created';
+    let payload: Record<string, unknown> = {
+      simulacao: true,
+      origem_webhook: wh.name,
+      evento: eventName,
+      recebido_em: new Date().toISOString(),
+      exemplo_dados: { pedido_id: 'ped_2026_01', valor: 49.9, moeda: 'EUR', estado: 'pago' },
+    };
+    if (typeof req.body?.payload === 'string' && req.body.payload.trim()) {
+      try {
+        payload = JSON.parse(req.body.payload) as Record<string, unknown>;
+      } catch {
+        res.status(400).json({ error: 'Os dados de simulação devem estar em formato JSON válido.' });
+        return;
+      }
+    }
+    wh.lastTriggeredAt = new Date().toISOString();
+    const result = await dispatchEvent({
+      ownerId: user.id,
+      eventName,
+      payload,
+      sourceType: 'webhook_ingest',
+      sourceId: wh.id,
+    });
+    res.json({
+      received: true,
+      eventName,
+      forwardedCount: result.matchedWebhooks,
+      result,
+    });
   });
 
   app.delete('/api/webhooks/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
@@ -837,6 +904,42 @@ export function registerWorkspaceRoutes(app: Express): void {
       return;
     }
     res.json({ delivery: result.delivery });
+  });
+
+  // Forward (Reencaminhar) any previously recorded event to a chosen App Webhook or all subscribed apps
+  app.post('/api/deliveries/:id/forward', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const delivery = store.state.deliveryLogs.find((d) => d.id === req.params.id && d.ownerId === user.id);
+    if (!delivery) {
+      res.status(404).json({ error: 'Registo de evento não encontrado.' });
+      return;
+    }
+    const targetWebhookId =
+      typeof req.body?.targetWebhookId === 'string' && req.body.targetWebhookId.trim()
+        ? req.body.targetWebhookId.trim()
+        : null;
+    if (targetWebhookId) {
+      const targetWh = store.state.webhooks.find((w) => w.id === targetWebhookId && w.ownerId === user.id);
+      if (!targetWh || !targetWh.targetUrl) {
+        res.status(404).json({ error: 'Webhook de destino não encontrado ou sem endereço de destino.' });
+        return;
+      }
+    }
+    const result = await dispatchEvent({
+      ownerId: user.id,
+      eventName: delivery.eventName,
+      payload: {
+        ...delivery.requestPayload,
+        reencaminhado_de: delivery.id,
+      },
+      sourceType: 'manual_dispatch',
+      sourceId: delivery.id,
+      explicitWebhookId: targetWebhookId,
+    });
+    res.json({
+      forwardedCount: result.matchedWebhooks,
+      deliveries: result.deliveries,
+    });
   });
 
   app.get('/api/request-logs', requireUserAuth, (req: AuthedRequest, res) => {
