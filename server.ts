@@ -68,6 +68,7 @@ async function startServer() {
   });
 
   app.use(cookieParser());
+  app.use(express.text({ type: ['text/*', 'application/xml', 'application/*+xml', 'application/x-www-form-urlencoded'], limit: '1mb', verify: (req, _res, buf) => { (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8'); } }));
   app.use(
     express.json({
       limit: '1mb',
@@ -374,8 +375,8 @@ async function startServer() {
     });
   });
 
-  app.post('/webhooks/:ingestToken', handleWebhookIngest);
-  app.post('/api/webhooks/ingest/:ingestToken', handleWebhookIngest);
+  app.all('/webhooks/:ingestToken', handleWebhookIngest);
+  app.all('/api/webhooks/ingest/:ingestToken', handleWebhookIngest);
 
   // Register Application API Routes
   registerAuthRoutes(app);
