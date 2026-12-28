@@ -318,12 +318,19 @@ async function deliverToWebhookOnce(
 
   const startedAt = Date.now();
   try {
+    const deliveryMethod = webhook.method ?? 'POST';
+    const deliveryUrl = new URL(check.url.toString());
+    if (deliveryMethod === 'GET') {
+      deliveryUrl.searchParams.set('event', delivery.eventName);
+      deliveryUrl.searchParams.set('delivery_id', delivery.id);
+      deliveryUrl.searchParams.set('payload', bodyStr);
+    }
     const res = await safeExternalFetch(
-      check.url.toString(),
+      deliveryUrl.toString(),
       {
-        method: webhook.method ?? 'POST',
+        method: deliveryMethod,
         headers,
-        ...((webhook.method ?? 'POST') === 'GET' || (webhook.method ?? 'POST') === 'HEAD' || (webhook.method ?? 'POST') === 'OPTIONS' ? {} : { body: bodyStr }),
+        ...((deliveryMethod === 'GET' || deliveryMethod === 'HEAD' || deliveryMethod === 'OPTIONS') ? {} : { body: bodyStr }),
         signal: AbortSignal.timeout(store.state.settings.webhookTimeoutMs || 8000),
       },
       { requireHttps: store.state.settings.enforceHttpsOutbound }
