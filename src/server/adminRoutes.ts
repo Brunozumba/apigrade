@@ -743,4 +743,47 @@ export function registerAdminRoutes(app: Express): void {
       res.json({ settings: s });
     }
   );
+
+  app.get(
+    '/api/admin/persistence-status',
+    requireAdminAuth,
+    requirePerm('admin:read_overview'),
+    (_req: AuthedRequest, res) => {
+      res.json({ persistence: store.getPersistenceStatus() });
+    }
+  );
+
+  app.get(
+    '/api/admin/export-backup',
+    requireAdminAuth,
+    requirePerm('admin:manage_settings'),
+    (req: AuthedRequest, res) => {
+      const actor = req.currentUser!;
+      const snapshot = store.exportStateSnapshot();
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+
+      store.addAudit({
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        scope: 'admin',
+        action: 'admin.backup_exported',
+        targetType: 'system',
+        targetId: 'state_snapshot',
+        metadata: {
+          sha256: snapshot.sha256,
+          bytes: Buffer.byteLength(snapshot.json, 'utf8'),
+          mode: store.getPersistenceStatus().mode,
+        },
+        ipAddress: getClientIp(req),
+      });
+
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="apigrade-backup-${stamp}.json"`);
+      res.setHeader('X-Backup-SHA256', snapshot.sha256);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(snapshot.json);
+    }
+  );
 }
+

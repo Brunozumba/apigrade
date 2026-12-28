@@ -1,0 +1,27 @@
+# Render Free Blueprint for ApiGrade Express Backend (0 EUR / No Credit Card)
+services:
+  - type: web
+    name: apigrade-api
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm install --include=dev && npm run build:render
+    startCommand: npm run start:render
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: FIREBASE_PROJECT_ID
+        value: apigrade-001
+      - key: FIREBASE_DATABASE_ID
+        value: ai-studio-7c211fe3-c0b4-4fb9-9d9b-6246b905fb80
+      - key: ALLOWED_ORIGINS
+        value: https://apigrade-001.web.app,https://apigrade-001.firebaseapp.com
+      - key: APP_URL
+        sync: false
+      - key: APIGRADE_ENCRYPTION_KEY
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_BASE64
+        sync: false
+      - key: CRON_SECRET
+        sync: false

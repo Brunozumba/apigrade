@@ -182,16 +182,17 @@ export function buildUniqueWebhookSlug(
 export function buildBrandedWebhookUrls(
   slug: string,
   liveOrigin: string,
-  brandedDomain = 'https://api.apigrade.com'
+  customDomain?: string
 ): {
   brandedWebhookUrl: string;
   liveIngestUrl: string;
 } {
   const cleanSlug = slugifyWebhookSlug(slug);
   const cleanOrigin = liveOrigin.trim().replace(/\/+$/, '');
-  const cleanBrand = brandedDomain.trim().replace(/\/+$/, '');
+  const envCustom = (customDomain ?? process.env['PUBLIC_WEBHOOK_ORIGIN'] ?? '').trim().replace(/\/+$/, '');
+  const activeBase = envCustom && /^https?:\/\//i.test(envCustom) ? envCustom : cleanOrigin;
   return {
-    brandedWebhookUrl: `${cleanBrand}/webhooks/${cleanSlug}`,
+    brandedWebhookUrl: `${activeBase}/webhooks/${cleanSlug}`,
     liveIngestUrl: `${cleanOrigin}/webhooks/${cleanSlug}`,
   };
 }

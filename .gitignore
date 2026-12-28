@@ -10,11 +10,18 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+dist-server
 *.local
+.env
+.env.*
+!.env.example
 
-# ApiGrade persistent runtime store
+# ApiGrade persistent runtime store & credentials (NEVER commit to GitHub)
 .apigrade-data/
 .playwright-cli/
+*service-account*.json
+*firebase-adminsdk*.json
+*.sa.json
 
 # Editor directories and files
 .vscode/*

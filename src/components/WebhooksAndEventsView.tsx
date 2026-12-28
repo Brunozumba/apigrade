@@ -213,7 +213,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
       });
       setVariantParent(null);
       setNotice(
-        `Foram geradas ${res.created.length} variante(s) com domínio api.apigrade.com ligadas a "${res.parentWebhook.name}".`
+        `Foram geradas ${res.created.length} variante(s) activas e prontas a receber eventos ligadas a "${res.parentWebhook.name}".`
       );
       await onRefresh();
     } catch (err) {
@@ -252,6 +252,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
       const res = await apiRequest<{
         received: boolean;
         eventName: string;
+        liveUrl?: string;
         forwardedCount: number;
         result: { deliveries: DeliveryLogPublic[] };
       }>(`/api/webhooks/${wh.id}/simulate-inbound`, {
@@ -260,7 +261,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
       });
       const okCount = res.result.deliveries.filter((d) => d.status === 'delivered').length;
       setNotice(
-        `Evento "${res.eventName}" recebido em ${wh.brandedWebhookUrl} e replicado para ${res.forwardedCount} webhook(s) (${okCount} entregue(s) com sucesso).`
+        `Evento "${res.eventName}" recebido em ${res.liveUrl || wh.brandedWebhookUrl} e replicado para ${res.forwardedCount} webhook(s) (${okCount} entregue(s) com sucesso).`
       );
       await onRefresh();
     } catch (err) {
@@ -274,17 +275,44 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     setTestingId(wh.id);
     setNotice(null);
     try {
-      const res = await apiRequest<{ result: { matchedWebhooks: number; deliveries: DeliveryLogPublic[] } }>(
-        `/api/webhooks/${wh.id}/test`,
-        { method: 'POST', body: { eventName: wh.subscribedEvents.find((e) => e !== '*') || 'payment.created' } }
-      );
+      const res = await apiRequest<{
+        verifiedUrl?: string;
+        securityCheck?: {
+          authType: string;
+          livenessOk?: boolean;
+          dnsValidated?: boolean;
+          unauthorizedRejected?: boolean;
+          unauthorizedStatus?: number;
+          signedAccepted?: boolean;
+          signedRequestAccepted?: boolean;
+          signedStatus?: number;
+          latencyMs?: number;
+        };
+        result: { matchedWebhooks: number; deliveries: DeliveryLogPublic[] };
+      }>(`/api/webhooks/${wh.id}/test`, {
+        method: 'POST',
+        body: { eventName: wh.subscribedEvents.find((e) => e !== '*') || 'payment.created' },
+      });
       const total = res.result.deliveries.length;
       const first = res.result.deliveries[0];
-      setNotice(
-        first
-          ? `Teste enviado para ${wh.name} (${total} destino(s) incluindo variantes): HTTP ${first.httpStatus || 'Erro'} (${first.latencyMs}ms) — Estado: ${first.status}`
-          : 'Teste executado.'
-      );
+      const sc = res.securityCheck;
+      if (sc && sc.livenessOk !== undefined) {
+        const secSummary =
+          sc.authType === 'none'
+            ? 'Modo aberto'
+            : sc.unauthorizedRejected
+            ? `Segurança ${sc.authType.toUpperCase()} validada (sem assinatura bloqueado com HTTP ${sc.unauthorizedStatus})`
+            : `Segurança ${sc.authType.toUpperCase()} verificada`;
+        setNotice(
+          `Webhook activo testado em ${res.verifiedUrl || wh.brandedWebhookUrl} · ${secSummary} · Evento assinado aceite com HTTP ${sc.signedStatus ?? 202} (${sc.latencyMs ?? 0}ms, ${total} destino(s) processado(s)).`
+        );
+      } else {
+        setNotice(
+          first
+            ? `Teste assinado enviado para ${res.verifiedUrl || wh.name} (${total} destino(s) incluindo variantes): HTTP ${first.httpStatus || 'Erro'} (${first.latencyMs}ms) — Estado: ${first.status}`
+            : 'Teste executado.'
+        );
+      }
       await onRefresh();
     } catch (err) {
       setNotice(err instanceof ApiError ? err.message : 'Erro ao testar Webhook.');
@@ -306,6 +334,19 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     await onRefresh();
   };
 
+  const liveWebhookOrigin = (() => {
+    const envBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '');
+    if (envBase && /^https?:\/\//i.test(envBase)) return envBase;
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      return window.location.origin.replace(/\/+$/, '');
+    }
+    return '';
+  })();
+
+  const liveWebhookHostLabel = liveWebhookOrigin
+    ? `${liveWebhookOrigin.replace(/^https?:\/\//i, '')}/webhooks/`
+    : '/webhooks/';
+
   const previewSlug = toClientWebhookSlug(slugTouched ? customSlug : name);
 
   const variantRemainingSlots = variantParent
@@ -322,7 +363,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     for (let i = 0; i < variantCount; i++) {
       while (used.has(idx) && idx <= 10) idx += 1;
       used.add(idx);
-      urls.push(`https://api.apigrade.com/webhooks/${base}-${String(idx).padStart(2, '0')}`);
+      urls.push(`${liveWebhookOrigin}/webhooks/${base}-${String(idx).padStart(2, '0')}`);
     }
     return urls;
   })();
@@ -334,7 +375,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
         <div>
           <h1 className="font-display text-2xl font-bold text-slate-900">Webhooks ApiGrade &amp; Variantes</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Gere URLs personalizados com o domínio <span className="font-mono text-slate-800">api.apigrade.com</span> (sem códigos aleatórios) e replique eventos até 10 variantes por webhook principal.
+            Gere URLs HTTPS reais e activos no servidor ApiGrade com segurança HMAC-SHA256 / Bearer e replique eventos até 10 variantes por webhook principal.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -362,10 +403,10 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
             <Globe className="w-4 h-4 text-[#1D4ED8]" />
-            <span>1. URL Personalizado ApiGrade</span>
+            <span>1. URL Activo e Seguro</span>
           </div>
           <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-            Cada webhook recebe um endereço limpo em <code className="font-mono text-slate-800">api.apigrade.com/webhooks/seu-nome</code>, fácil de ler e sem números aleatórios.
+            Cada webhook recebe um endereço HTTPS real em <code className="font-mono text-slate-800">/webhooks/seu-nome</code> com validação HMAC-SHA256 e teste real de eventos.
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -383,7 +424,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
             <span>3. 10 Variantes no Webhook Inserido</span>
           </div>
           <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-            Qualquer webhook externo inserido por si também pode gerar até 10 webhooks secundários que recebem automaticamente os eventos do webhook principal.
+            Qualquer webhook externo com domínio válido (validado por DNS) também pode gerar até 10 webhooks secundários que recebem os mesmos eventos.
           </p>
         </div>
       </div>
@@ -504,7 +545,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-4">
           <h2 className="text-base font-semibold text-slate-900">Ainda não tem Webhooks configurados</h2>
           <p className="text-sm text-slate-500 max-w-lg mx-auto">
-            Comece por gerar um URL de Webhook personalizado com o domínio <span className="font-mono text-slate-700">api.apigrade.com</span> ou insira o webhook de uma aplicação externa. Em ambos os casos poderá criar até 10 variantes que recebem os mesmos eventos.
+            Comece por gerar um URL de Webhook HTTPS válido e activo no servidor ApiGrade ou insira o webhook de uma aplicação externa (com verificação DNS). Em ambos os casos poderá criar até 10 variantes que recebem os mesmos eventos.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3">
             <button
@@ -947,8 +988,8 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   Endereço Personalizado ApiGrade (sem números aleatórios) *
                 </label>
                 <div className="flex items-center border border-slate-300 rounded-lg overflow-hidden bg-white focus-within:ring-2 focus-within:ring-[#1D4ED8]/20 focus-within:border-[#1D4ED8]">
-                  <span className="px-3 py-2 bg-slate-100 text-xs font-mono text-slate-600 border-r border-slate-300 shrink-0">
-                    https://api.apigrade.com/webhooks/
+                  <span className="px-3 py-2 bg-slate-100 text-xs font-mono text-slate-600 border-r border-slate-300 shrink-0 max-w-[55%] truncate" title={`${liveWebhookOrigin}/webhooks/`}>
+                    {liveWebhookHostLabel}
                   </span>
                   <input
                     id="wh-slug"
@@ -962,10 +1003,10 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                     className="flex-1 px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none min-w-0"
                   />
                 </div>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Pré-visualização final:{' '}
+                <p className="text-[11px] text-slate-500 mt-1 break-all">
+                  URL real e funcional a gerar:{' '}
                   <code className="font-mono text-[#1D4ED8]">
-                    https://api.apigrade.com/webhooks/{previewSlug}
+                    {liveWebhookOrigin}/webhooks/{previewSlug}
                   </code>
                 </p>
               </div>
@@ -1185,8 +1226,8 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   Nome base dos URLs ApiGrade
                 </label>
                 <div className="flex items-center border border-slate-300 rounded-lg overflow-hidden bg-white">
-                  <span className="px-3 py-2 bg-slate-100 text-xs font-mono text-slate-600 border-r border-slate-300 shrink-0">
-                    api.apigrade.com/webhooks/
+                  <span className="px-3 py-2 bg-slate-100 text-xs font-mono text-slate-600 border-r border-slate-300 shrink-0 max-w-[55%] truncate" title={`${liveWebhookOrigin}/webhooks/`}>
+                    {liveWebhookHostLabel}
                   </span>
                   <input
                     id="var-prefix"

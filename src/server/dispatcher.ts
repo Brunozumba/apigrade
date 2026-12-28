@@ -348,14 +348,65 @@ async function deliverToWebhookOnce(
   }
 }
 
+function upsertPersistentRetryJob(
+  delivery: DeliveryLogPublic,
+  webhook: WebhookInternal,
+  nextRetryAt: string,
+  lastError: string | null
+): void {
+  const now = new Date().toISOString();
+  const existing = store.state.retryJobs.find(
+    (j) => j.deliveryId === delivery.id && (j.status === 'pending' || j.status === 'processing')
+  );
+  if (existing) {
+    existing.attempt = delivery.attempts;
+    existing.maxAttempts = delivery.maxAttempts;
+    existing.nextRetryAt = nextRetryAt;
+    existing.status = 'pending';
+    existing.lastError = lastError;
+    existing.updatedAt = now;
+  } else {
+    store.state.retryJobs.unshift({
+      id: `rjob_${crypto.randomBytes(6).toString('hex')}`,
+      ownerId: delivery.ownerId,
+      deliveryId: delivery.id,
+      webhookId: webhook.id,
+      attempt: delivery.attempts,
+      maxAttempts: delivery.maxAttempts,
+      nextRetryAt,
+      status: 'pending',
+      lastError,
+      createdAt: now,
+      updatedAt: now,
+    });
+    if (store.state.retryJobs.length > 300) {
+      store.state.retryJobs.length = 300;
+    }
+  }
+}
+
+function finalizePersistentRetryJob(deliveryId: string, status: 'done' | 'dead_letter', lastError: string | null): void {
+  const now = new Date().toISOString();
+  for (const job of store.state.retryJobs) {
+    if (job.deliveryId === deliveryId && (job.status === 'pending' || job.status === 'processing')) {
+      job.status = status;
+      job.lastError = lastError;
+      job.updatedAt = now;
+    }
+  }
+}
+
 function scheduleRetry(deliveryId: string, webhookId: string, delayMs: number): void {
-  const boundedDelay = Math.min(delayMs, 30_000);
+  const boundedDelay = Math.min(delayMs, 15_000);
+  // Best-effort fast retry while container is awake; persisted retryJobs guarantee execution via /api/internal/cron-tick after restart/spin-down
   setTimeout(async () => {
     const delivery = store.state.deliveryLogs.find((d) => d.id === deliveryId);
     const webhook = store.state.webhooks.find((w) => w.id === webhookId);
+    const job = store.state.retryJobs.find((j) => j.deliveryId === deliveryId && j.status === 'pending');
     if (!delivery || !webhook || delivery.status !== 'retrying') return;
+    if (job) job.status = 'processing';
     await executeDeliveryAttempt(delivery, webhook, true);
-  }, boundedDelay);
+  }, boundedDelay).unref();
 }
 
 async function executeDeliveryAttempt(
@@ -377,12 +428,15 @@ async function executeDeliveryAttempt(
     delivery.status = 'delivered';
     delivery.nextRetryAt = null;
     webhook.deliveredCount += 1;
+    finalizePersistentRetryJob(delivery.id, 'done', null);
   } else if (delivery.attempts < delivery.maxAttempts) {
     const backoff = calculateBackoffMs(delivery.attempts, webhook.retryBackoffMs || 1500, 30_000);
+    const nextRetryAt = new Date(Date.now() + backoff).toISOString();
     delivery.status = 'retrying';
     delivery.attempts += 1;
-    delivery.nextRetryAt = new Date(Date.now() + backoff).toISOString();
+    delivery.nextRetryAt = nextRetryAt;
     webhook.failedCount += 1;
+    upsertPersistentRetryJob(delivery, webhook, nextRetryAt, result.error ?? null);
     if (scheduleNextIfFailed) {
       scheduleRetry(delivery.id, webhook.id, backoff);
     }
@@ -390,6 +444,7 @@ async function executeDeliveryAttempt(
     delivery.status = 'dead_letter';
     delivery.nextRetryAt = null;
     webhook.failedCount += 1;
+    finalizePersistentRetryJob(delivery.id, 'dead_letter', result.error ?? null);
   }
 
   store.save();
@@ -406,6 +461,7 @@ export async function dispatchEvent(args: {
   secondaryApiId?: string | null;
   explicitWebhookId?: string | null;
   sourceWebhookId?: string | null;
+  publicOrigin?: string;
 }): Promise<{
   idempotencyKey: string;
   deduplicated: boolean;
@@ -495,7 +551,19 @@ export async function dispatchEvent(args: {
 
   for (const webhook of candidateWebhooks) {
     const now = new Date().toISOString();
-    const brandedUrl = `https://api.apigrade.com/webhooks/${webhook.slug || webhook.ingestToken}`;
+    const fallbackOrigin = (
+      args.publicOrigin ||
+      process.env['PUBLIC_WEBHOOK_ORIGIN'] ||
+      process.env['APP_URL'] ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    const activeSlug = webhook.slug || webhook.ingestToken;
+    const liveEndpointUrl =
+      fallbackOrigin && /^https?:\/\//i.test(fallbackOrigin) && !fallbackOrigin.includes('MY_APP_URL')
+        ? `${fallbackOrigin}/webhooks/${activeSlug}`
+        : `/webhooks/${activeSlug}`;
     const hasExternalTarget = Boolean(webhook.targetUrl && webhook.targetUrl.trim());
 
     const delivery: DeliveryLogPublic = {
@@ -508,7 +576,7 @@ export async function dispatchEvent(args: {
       webhookId: webhook.id,
       webhookName: webhook.name,
       secondaryApiId: args.secondaryApiId ?? webhook.secondaryApiId ?? null,
-      targetUrl: hasExternalTarget ? webhook.targetUrl : brandedUrl,
+      targetUrl: hasExternalTarget ? webhook.targetUrl : liveEndpointUrl,
       status: hasExternalTarget ? 'retrying' : 'delivered',
       httpStatus: hasExternalTarget ? 0 : 200,
       latencyMs: hasExternalTarget ? 0 : 1,
@@ -522,10 +590,10 @@ export async function dispatchEvent(args: {
         ? ''
         : JSON.stringify({
             received_by: webhook.name,
-            apigrade_webhook_url: brandedUrl,
+            webhook_url: liveEndpointUrl,
             variant_index: webhook.variantIndex ?? null,
             parent_webhook_id: webhook.parentWebhookId ?? null,
-            mode: 'apigrade_webhook_endpoint',
+            mode: 'apigrade_live_webhook',
           }),
       errorMessage: null,
       createdAt: now,
@@ -703,5 +771,119 @@ export async function runPollingForPrimaryApi(primary: PrimaryApiInternal): Prom
     httpStatus: probe.httpStatus,
     latencyMs: probe.latencyMs,
     dispatchedCount,
+  };
+}
+
+export interface CronTickSummary {
+  executedAt: string;
+  retriesProcessed: number;
+  retriesSucceeded: number;
+  retriesDeadLettered: number;
+  pollingChecked: number;
+  pollingTriggered: number;
+  cleanedExpiredRecords: number;
+}
+
+/**
+ * Stateless cron worker entrypoint called by cron-job.org via POST /api/internal/cron-tick.
+ * Processes persistent retryJobs, eligible primary API polling, and Spark storage TTL cleanup.
+ */
+export async function processCronTick(nowMs = Date.now()): Promise<CronTickSummary> {
+  const executedAt = new Date(nowMs).toISOString();
+  let retriesProcessed = 0;
+  let retriesSucceeded = 0;
+  let retriesDeadLettered = 0;
+  let pollingChecked = 0;
+  let pollingTriggered = 0;
+  let cleanedExpiredRecords = 0;
+
+  // 1. Process up to 15 due persistent retry jobs per tick (bounded to fit cron-job.org 30s timeout)
+  const dueJobs = store.state.retryJobs
+    .filter((j) => j.status === 'pending' && Date.parse(j.nextRetryAt) <= nowMs)
+    .slice(0, 15);
+
+  for (const job of dueJobs) {
+    const delivery = store.state.deliveryLogs.find((d) => d.id === job.deliveryId);
+    const webhook = store.state.webhooks.find((w) => w.id === job.webhookId);
+    if (!delivery || !webhook || delivery.status !== 'retrying' || webhook.status !== 'active') {
+      job.status = 'done';
+      job.updatedAt = executedAt;
+      continue;
+    }
+    job.status = 'processing';
+    job.updatedAt = executedAt;
+    retriesProcessed += 1;
+    await executeDeliveryAttempt(delivery, webhook, false);
+    const updatedStatus: string = delivery.status;
+    if (updatedStatus === 'delivered') {
+      retriesSucceeded += 1;
+    } else if (updatedStatus === 'dead_letter') {
+      retriesDeadLettered += 1;
+    }
+  }
+
+  // 2. Run eligible Primary API polling (bounded to 10 APIs per tick)
+  const eligiblePolls = store.state.primaryApis
+    .filter((p) => {
+      if (!p.pollingEnabled || p.status !== 'active' || p.pollingIntervalSec <= 0) return false;
+      const lastMs = p.lastPolledAt ? Date.parse(p.lastPolledAt) : 0;
+      return nowMs - lastMs >= p.pollingIntervalSec * 1000;
+    })
+    .slice(0, 10);
+
+  for (const primary of eligiblePolls) {
+    pollingChecked += 1;
+    const res = await runPollingForPrimaryApi(primary);
+    if (res.ok && res.changed) {
+      pollingTriggered += 1;
+    }
+  }
+
+  // 3. Spark-quota TTL cleanup (keeps Firestore well under 1 GiB limit)
+  const beforeSessions = store.state.sessions.length;
+  store.state.sessions = store.state.sessions.filter(
+    (s) => !s.revokedAt && Date.parse(s.expiresAt) > nowMs
+  );
+  cleanedExpiredRecords += beforeSessions - store.state.sessions.length;
+
+  const beforeVerif = store.state.verificationTokens.length;
+  store.state.verificationTokens = store.state.verificationTokens.filter(
+    (t) => !t.usedAt && Date.parse(t.expiresAt) > nowMs
+  );
+  cleanedExpiredRecords += beforeVerif - store.state.verificationTokens.length;
+
+  const beforeResets = store.state.passwordResetTokens.length;
+  store.state.passwordResetTokens = store.state.passwordResetTokens.filter(
+    (t) => !t.usedAt && Date.parse(t.expiresAt) > nowMs
+  );
+  cleanedExpiredRecords += beforeResets - store.state.passwordResetTokens.length;
+
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+  for (const [k, createdIso] of Object.entries(store.state.idempotencyKeys)) {
+    if (nowMs - Date.parse(createdIso) > sevenDaysMs) {
+      delete store.state.idempotencyKeys[k];
+      cleanedExpiredRecords += 1;
+    }
+  }
+
+  const oneDayMs = 24 * 60 * 60 * 1000;
+  const beforeJobs = store.state.retryJobs.length;
+  store.state.retryJobs = store.state.retryJobs.filter(
+    (j) => j.status === 'pending' || j.status === 'processing' || nowMs - Date.parse(j.updatedAt) <= oneDayMs
+  );
+  cleanedExpiredRecords += beforeJobs - store.state.retryJobs.length;
+
+  if (cleanedExpiredRecords > 0 || retriesProcessed > 0 || pollingChecked > 0) {
+    store.save();
+  }
+
+  return {
+    executedAt,
+    retriesProcessed,
+    retriesSucceeded,
+    retriesDeadLettered,
+    pollingChecked,
+    pollingTriggered,
+    cleanedExpiredRecords,
   };
 }

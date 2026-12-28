@@ -2,7 +2,16 @@ import React, { useEffect, useState } from 'react';
 import { ArrowRight, CheckCircle2, KeyRound, Lock, Mail, ShieldCheck, Webhook } from 'lucide-react';
 import type { UserPublic } from '../shared/types';
 import { apiRequest, ApiError } from '../lib/apiClient';
-import { signInWithGooglePopup, syncUserProfileToFirestore } from '../lib/firebase';
+import {
+  formatFirebaseAuthError,
+  getFirebaseErrorCode,
+  resendFirebaseVerificationEmail,
+  sendFirebasePasswordReset,
+  signInWithEmailFirebase,
+  signInWithGooglePopup,
+  signUpWithEmailFirebase,
+  syncUserProfileToFirestore,
+} from '../lib/firebase';
 
 interface AuthViewsProps {
   initialMode?: 'login' | 'register' | 'recover' | 'verify' | 'reset';
@@ -32,33 +41,97 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingVerifyToken, setPendingVerifyToken] = useState<string | null>(null);
   const [pendingResetToken, setPendingResetToken] = useState<string | null>(null);
+  const [canResendFirebaseVerify, setCanResendFirebaseVerify] = useState(false);
 
   useEffect(() => {
     setMode(initialMode);
     if (initialToken) setTokenInput(initialToken);
   }, [initialMode, initialToken]);
 
+  const handleResendFirebaseVerification = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      const sent = await resendFirebaseVerificationEmail();
+      if (sent) {
+        setNotice('Novo e-mail de confirmação enviado pelo Firebase. Verifique também a pasta de spam.');
+      } else {
+        setError('Inicie sessão novamente com o seu e-mail e palavra-passe para reenviar a confirmação.');
+      }
+    } catch (err) {
+      setError(formatFirebaseAuthError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setNotice(null);
+    setCanResendFirebaseVerify(false);
     setLoading(true);
     try {
-      const res = await apiRequest<{ user?: UserPublic; requires2fa?: boolean; message?: string }>(
-        '/api/auth/login',
-        {
+      let firebaseAuthSuccess = false;
+      try {
+        const { idToken } = await signInWithEmailFirebase(email, password);
+        firebaseAuthSuccess = true;
+        const res = await apiRequest<{
+          user?: UserPublic;
+          requires2fa?: boolean;
+          requiresEmailVerification?: boolean;
+          message?: string;
+        }>('/api/auth/firebase-sync', {
           method: 'POST',
-          body: { email, password, totpCode: requires2fa ? totpCode : undefined },
+          body: {
+            idToken,
+            provider: 'password',
+            totpCode: requires2fa ? totpCode : undefined,
+          },
+        });
+        if (res.requires2fa) {
+          setRequires2fa(true);
+          setNotice(res.message || 'Introduza o código de 6 dígitos da sua aplicação 2FA.');
+        } else if (res.user) {
+          void syncUserProfileToFirestore({ fullName: res.user.fullName, email: res.user.email });
+          onAuthenticated(res.user);
         }
-      );
-      if (res.requires2fa) {
-        setRequires2fa(true);
-        setNotice(res.message || 'Introduza o código de 6 dígitos da sua aplicação 2FA.');
-      } else if (res.user) {
-        onAuthenticated(res.user);
+        return;
+      } catch (fbErr) {
+        if (firebaseAuthSuccess) {
+          if (fbErr instanceof ApiError && fbErr.status === 403) {
+            setCanResendFirebaseVerify(true);
+            setNotice(fbErr.message);
+            return;
+          }
+          throw fbErr;
+        }
+        const fbCode = getFirebaseErrorCode(fbErr);
+        const canTryLegacy =
+          fbCode === 'auth/user-not-found' ||
+          fbCode === 'auth/invalid-credential' ||
+          fbCode === 'auth/operation-not-allowed';
+        if (!canTryLegacy) {
+          setError(formatFirebaseAuthError(fbErr));
+          return;
+        }
+        // Fallback for pre-existing local ApiGrade accounts not yet registered in Firebase Auth
+        const legacyRes = await apiRequest<{ user?: UserPublic; requires2fa?: boolean; message?: string }>(
+          '/api/auth/login',
+          {
+            method: 'POST',
+            body: { email, password, totpCode: requires2fa ? totpCode : undefined },
+          }
+        );
+        if (legacyRes.requires2fa) {
+          setRequires2fa(true);
+          setNotice(legacyRes.message || 'Introduza o código de 6 dígitos da sua aplicação 2FA.');
+        } else if (legacyRes.user) {
+          onAuthenticated(legacyRes.user);
+        }
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Erro ao iniciar sessão.');
+      setError(err instanceof ApiError ? err.message : formatFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -67,21 +140,26 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
   const handleGoogleSignIn = async () => {
     setError(null);
     setNotice(null);
+    setCanResendFirebaseVerify(false);
     setLoading(true);
     try {
       const { idToken } = await signInWithGooglePopup();
-      const res = await apiRequest<{ user: UserPublic }>('/api/auth/firebase-sync', {
-        method: 'POST',
-        body: { idToken },
-      });
-      void syncUserProfileToFirestore({ fullName: res.user.fullName, email: res.user.email });
-      onAuthenticated(res.user);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível concluir a autenticação com Google.'
+      const res = await apiRequest<{ user?: UserPublic; requires2fa?: boolean; message?: string }>(
+        '/api/auth/firebase-sync',
+        {
+          method: 'POST',
+          body: { idToken, provider: 'google', totpCode: requires2fa ? totpCode : undefined },
+        }
       );
+      if (res.requires2fa) {
+        setRequires2fa(true);
+        setNotice(res.message || 'Introduza o código de 6 dígitos da sua aplicação 2FA.');
+      } else if (res.user) {
+        void syncUserProfileToFirestore({ fullName: res.user.fullName, email: res.user.email });
+        onAuthenticated(res.user);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : formatFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -92,22 +170,40 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
     setError(null);
     setNotice(null);
     setPendingVerifyToken(null);
+    setCanResendFirebaseVerify(false);
     setLoading(true);
     try {
-      const res = await apiRequest<{
-        message: string;
-        verificationToken?: string;
-      }>('/api/auth/register', {
+      const hasUpper = /[A-Z]/.test(password);
+      const hasLower = /[a-z]/.test(password);
+      const hasNumber = /\d/.test(password);
+      if (password.length < 8 || !hasUpper || !hasLower || !hasNumber) {
+        setError('A palavra-passe deve ter pelo menos 8 caracteres, incluindo maiúscula, minúscula e número.');
+        return;
+      }
+
+      const { idToken } = await signUpWithEmailFirebase(fullName, email, password);
+      const syncRes = await apiRequest<{
+        user?: UserPublic;
+        requiresEmailVerification?: boolean;
+        message?: string;
+      }>('/api/auth/firebase-sync', {
         method: 'POST',
-        body: { fullName, email, password },
+        body: { idToken, fullName, provider: 'password', isSignup: true },
       });
-      setNotice(res.message);
-      if (res.verificationToken) {
-        setPendingVerifyToken(res.verificationToken);
-        setTokenInput(res.verificationToken);
+
+      if (syncRes.user) {
+        void syncUserProfileToFirestore({ fullName: syncRes.user.fullName, email: syncRes.user.email });
+        onAuthenticated(syncRes.user);
+      } else {
+        setCanResendFirebaseVerify(true);
+        setNotice(
+          syncRes.message ||
+            'Conta criada no Firebase Authentication. Verifique o seu e-mail e clique no link de confirmação antes de iniciar sessão.'
+        );
+        setMode('login');
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Erro ao criar conta.');
+      setError(err instanceof ApiError ? err.message : formatFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -142,8 +238,23 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
     setError(null);
     setNotice(null);
     setPendingResetToken(null);
+    setCanResendFirebaseVerify(false);
     setLoading(true);
     try {
+      try {
+        await sendFirebasePasswordReset(email);
+        setNotice(
+          'Se o endereço existir no Firebase Authentication, enviámos um e-mail com o link seguro para redefinir a sua palavra-passe.'
+        );
+        return;
+      } catch (fbErr) {
+        const fbCode = getFirebaseErrorCode(fbErr);
+        if (fbCode !== 'auth/user-not-found' && fbCode !== 'auth/operation-not-allowed') {
+          setError(formatFirebaseAuthError(fbErr));
+          return;
+        }
+      }
+      // Fallback for legacy non-Firebase accounts
       const res = await apiRequest<{ message: string; resetToken?: string }>('/api/auth/recover', {
         method: 'POST',
         body: { email },
@@ -154,7 +265,7 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
         setTokenInput(res.resetToken);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Erro ao solicitar recuperação.');
+      setError(err instanceof ApiError ? err.message : formatFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -382,6 +493,18 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
                       className="w-full py-2 px-3 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors"
                     >
                       Confirmar E-mail Agora
+                    </button>
+                  </div>
+                )}
+                {canResendFirebaseVerify && (
+                  <div className="pt-2 border-t border-emerald-200 space-y-2">
+                    <button
+                      type="button"
+                      onClick={handleResendFirebaseVerification}
+                      disabled={loading}
+                      className="w-full py-2 px-3 text-xs font-medium text-emerald-900 bg-white border border-emerald-300 hover:bg-emerald-100 rounded-md transition-colors"
+                    >
+                      Reenviar E-mail de Confirmação
                     </button>
                   </div>
                 )}

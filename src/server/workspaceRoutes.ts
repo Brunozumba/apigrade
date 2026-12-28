@@ -9,11 +9,14 @@ import type {
 } from '../shared/types.ts';
 import { getBaseOrigin, getClientIp, requireUserAuth, verifyCsrf, type AuthedRequest } from './authRoutes.ts';
 import {
+  decryptSecret,
   encryptSecret,
   generateOpaqueToken,
   generatePrefixedKey,
   maskSecretHint,
+  signHmacPayload,
   validateExternalUrl,
+  validateExternalUrlWithDns,
 } from './crypto.ts';
 import {
   dispatchEvent,
@@ -618,7 +621,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     res.json({ webhooks: list });
   });
 
-  app.post('/api/webhooks', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.post('/api/webhooks', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     if (!hasPermission(user.role, 'user:manage_own_apis')) {
       res.status(403).json({ error: 'Sem permissão para criar Webhooks.' });
@@ -651,17 +654,25 @@ export function registerWorkspaceRoutes(app: Express): void {
     }
     let validatedTargetUrl = '';
     if (direction === 'outbound') {
-      const check = validateExternalUrl(targetUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
+      const check = await validateExternalUrlWithDns(targetUrl, {
+        requireHttps: store.state.settings.enforceHttpsOutbound,
+      });
       if (!check.ok) {
-        res.status(400).json({ error: check.error });
+        res.status(400).json({
+          error: `Domínio de webhook inválido ou sem resposta DNS: ${check.error}`,
+        });
         return;
       }
       validatedTargetUrl = check.url.toString();
     } else if (targetUrl) {
       // Optional direct forwarding destination on a generated ApiGrade webhook
-      const check = validateExternalUrl(targetUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
+      const check = await validateExternalUrlWithDns(targetUrl, {
+        requireHttps: store.state.settings.enforceHttpsOutbound,
+      });
       if (!check.ok) {
-        res.status(400).json({ error: `Endereço de reencaminhamento inválido: ${check.error}` });
+        res.status(400).json({
+          error: `Endereço de reencaminhamento inválido ou sem resposta DNS: ${check.error}`,
+        });
         return;
       }
       validatedTargetUrl = check.url.toString();
@@ -724,8 +735,8 @@ export function registerWorkspaceRoutes(app: Express): void {
     });
   });
 
-  // Generate up to 10 ApiGrade-branded variant webhooks from ANY principal webhook (generated OR inserted)
-  app.post('/api/webhooks/:id/generate-variants', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  // Generate up to 10 live ApiGrade variant webhooks from ANY principal webhook (generated OR inserted)
+  app.post('/api/webhooks/:id/generate-variants', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     if (!hasPermission(user.role, 'user:manage_own_apis')) {
       res.status(403).json({ error: 'Sem permissão para gerar variantes de Webhook.' });
@@ -783,10 +794,12 @@ export function registerWorkspaceRoutes(app: Express): void {
         validatedTargets.push('');
         continue;
       }
-      const check = validateExternalUrl(candidateUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
+      const check = await validateExternalUrlWithDns(candidateUrl, {
+        requireHttps: store.state.settings.enforceHttpsOutbound,
+      });
       if (!check.ok) {
         res.status(400).json({
-          error: `URL de destino inválido na variante #${i + 1}: ${check.error}`,
+          error: `URL de destino inválido ou domínio inexistente na variante #${i + 1}: ${check.error}`,
         });
         return;
       }
@@ -875,7 +888,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     });
   });
 
-  app.patch('/api/webhooks/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.patch('/api/webhooks/:id', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const wh = store.state.webhooks.find((w) => w.id === req.params.id && w.ownerId === user.id);
     if (!wh) {
@@ -892,7 +905,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       );
       if (collision) {
         res.status(409).json({
-          error: `O endereço api.apigrade.com/webhooks/${desiredSlug} já está a ser utilizado. Escolha outro nome.`,
+          error: `O endereço /webhooks/${desiredSlug} já está a ser utilizado. Escolha outro nome.`,
         });
         return;
       }
@@ -911,9 +924,13 @@ export function registerWorkspaceRoutes(app: Express): void {
           wh.direction = 'inbound';
         }
       } else {
-        const check = validateExternalUrl(trimmedUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
+        const check = await validateExternalUrlWithDns(trimmedUrl, {
+          requireHttps: store.state.settings.enforceHttpsOutbound,
+        });
         if (!check.ok) {
-          res.status(400).json({ error: check.error });
+          res.status(400).json({
+            error: `Domínio de destino inválido ou sem resposta DNS: ${check.error}`,
+          });
           return;
         }
         wh.targetUrl = check.url.toString();
@@ -943,22 +960,152 @@ export function registerWorkspaceRoutes(app: Express): void {
       res.status(404).json({ error: 'Webhook não encontrado.' });
       return;
     }
+    if (wh.status !== 'active') {
+      res.status(400).json({ error: 'Active este Webhook antes de executar testes.' });
+      return;
+    }
     const eventName = String(req.body?.eventName ?? wh.subscribedEvents.find((e) => e !== '*') ?? 'webhook.test');
-    const result = await dispatchEvent({
-      ownerId: user.id,
-      eventName,
-      payload: {
-        test: true,
-        webhook_id: wh.id,
-        webhook_name: wh.name,
-        webhook_slug: wh.slug || wh.ingestToken,
-        message: 'Evento de teste disparado a partir do painel ApiGrade.',
-      },
-      sourceType: 'webhook_test',
-      sourceId: wh.id,
-      explicitWebhookId: wh.id,
+    const origin = getBaseOrigin(req);
+    const activeSlug = wh.slug || wh.ingestToken;
+    const verifiedLiveUrl = `${origin}/webhooks/${activeSlug}`;
+
+    // External target webhook: verify DNS & SSRF BEFORE testing (never test broken/non-existent domains)
+    if (wh.targetUrl && wh.targetUrl.trim()) {
+      const dnsCheck = await validateExternalUrlWithDns(wh.targetUrl, {
+        requireHttps: store.state.settings.enforceHttpsOutbound,
+      });
+      if (!dnsCheck.ok) {
+        res.status(400).json({
+          error: `Teste bloqueado: o domínio de destino "${wh.targetUrl}" não existe ou não funciona (${dnsCheck.error}). Actualize para um URL HTTPS válido e activo.`,
+        });
+        return;
+      }
+      const result = await dispatchEvent({
+        ownerId: user.id,
+        eventName,
+        payload: {
+          test: true,
+          webhook_id: wh.id,
+          webhook_name: wh.name,
+          webhook_slug: activeSlug,
+          verified_url: wh.targetUrl,
+          message: 'Evento de teste assinado disparado a partir do painel ApiGrade.',
+        },
+        sourceType: 'webhook_test',
+        sourceId: wh.id,
+        explicitWebhookId: wh.id,
+        publicOrigin: origin,
+      });
+      res.json({
+        verifiedUrl: wh.targetUrl,
+        securityCheck: {
+          authType: wh.authType,
+          dnsValidated: true,
+          signedRequestAccepted: result.deliveries[0]?.status === 'delivered',
+          signedStatus: result.deliveries[0]?.httpStatus ?? 0,
+        },
+        result,
+      });
+      return;
+    }
+
+    // Generated ApiGrade Webhook: perform REAL live HTTP security + signed event delivery test against /webhooks/:slug
+    const localPort = Number(process.env['PORT']) || 3000;
+    const localEndpoint = `http://127.0.0.1:${localPort}/webhooks/${encodeURIComponent(activeSlug)}`;
+    const idempotencyKey = `test_${crypto.randomBytes(8).toString('hex')}`;
+    const testPayload = {
+      test: true,
+      webhook_id: wh.id,
+      webhook_name: wh.name,
+      webhook_slug: activeSlug,
+      webhook_url: verifiedLiveUrl,
+      event: eventName,
+      timestamp: new Date().toISOString(),
+      message: 'Teste real de evento e segurança executado no endpoint activo ApiGrade.',
+    };
+    const bodyString = JSON.stringify(testPayload);
+
+    // 1. Verify liveness via GET /webhooks/:slug
+    const livenessRes = await fetch(localEndpoint, { method: 'GET' });
+    const livenessOk = livenessRes.ok;
+
+    // 2. Verify security enforcement (unauthorized POST must be rejected with 401 when authType !== 'none')
+    let unauthorizedRejected = false;
+    let unauthorizedStatus = 0;
+    if (wh.authType === 'hmac' || wh.authType === 'bearer') {
+      const unauthRes = await fetch(localEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-ApiGrade-Event': eventName,
+        },
+        body: bodyString,
+      });
+      unauthorizedStatus = unauthRes.status;
+      unauthorizedRejected = unauthRes.status === 401;
+    }
+
+    // 3. Send real authenticated/signed POST event to /webhooks/:slug
+    const signedHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-ApiGrade-Event': eventName,
+      'X-ApiGrade-Idempotency-Key': idempotencyKey,
+    };
+
+    if (wh.signingSecretEncrypted && (wh.authType === 'hmac' || wh.authType === 'bearer')) {
+      let secret: string;
+      try {
+        secret = decryptSecret(wh.signingSecretEncrypted);
+      } catch {
+        res.status(503).json({
+          error:
+            'O segredo criptográfico deste Webhook não pôde ser desencriptado com a chave actual. Crie um novo segredo antes de testar.',
+        });
+        return;
+      }
+      if (wh.authType === 'hmac') {
+        const signed = signHmacPayload(secret, bodyString);
+        signedHeaders['X-ApiGrade-Signature'] = signed.signatureHeader;
+      } else {
+        signedHeaders['Authorization'] = `Bearer ${secret}`;
+      }
+    }
+
+    const startedAt = Date.now();
+    const livePostRes = await fetch(localEndpoint, {
+      method: 'POST',
+      headers: signedHeaders,
+      body: bodyString,
     });
-    res.json({ result });
+    const latencyMs = Date.now() - startedAt;
+    const signedAccepted = livePostRes.status >= 200 && livePostRes.status < 300;
+    const postJson = (await livePostRes.json().catch(() => ({}))) as {
+      matchedWebhooks?: number;
+      idempotencyKey?: string;
+    };
+
+    const recordedDeliveries = store.state.deliveryLogs.filter(
+      (d) => d.ownerId === user.id && d.idempotencyKey === (postJson.idempotencyKey || idempotencyKey)
+    );
+
+    res.json({
+      verifiedUrl: verifiedLiveUrl,
+      securityCheck: {
+        authType: wh.authType,
+        livenessOk,
+        unauthorizedRejected,
+        unauthorizedStatus,
+        signedAccepted,
+        signedStatus: livePostRes.status,
+        latencyMs,
+      },
+      result: {
+        idempotencyKey: postJson.idempotencyKey || idempotencyKey,
+        deduplicated: false,
+        matchedWebhooks: postJson.matchedWebhooks ?? recordedDeliveries.length,
+        deliveries: recordedDeliveries,
+      },
+    });
   });
 
   // Simulate receiving an event on a Generated or Inserted Webhook and distributing it to all linked variants
@@ -969,13 +1116,16 @@ export function registerWorkspaceRoutes(app: Express): void {
       res.status(404).json({ error: 'Webhook não encontrado.' });
       return;
     }
+    const origin = getBaseOrigin(req);
+    const activeSlug = wh.slug || wh.ingestToken;
+    const liveUrl = `${origin}/webhooks/${activeSlug}`;
     const eventName =
       String(req.body?.eventName ?? wh.subscribedEvents.find((e) => e !== '*') ?? 'payment.created').trim() ||
       'payment.created';
     let payload: Record<string, unknown> = {
       simulacao: true,
       origem_webhook: wh.name,
-      apigrade_url: `https://api.apigrade.com/webhooks/${wh.slug || wh.ingestToken}`,
+      webhook_url: liveUrl,
       evento: eventName,
       recebido_em: new Date().toISOString(),
       exemplo_dados: { pedido_id: 'ped_2026_01', valor: 49.9, moeda: 'EUR', estado: 'pago' },
@@ -996,10 +1146,12 @@ export function registerWorkspaceRoutes(app: Express): void {
       sourceType: 'webhook_ingest',
       sourceId: wh.id,
       sourceWebhookId: wh.id,
+      publicOrigin: origin,
     });
     res.json({
       received: true,
       eventName,
+      liveUrl,
       forwardedCount: result.matchedWebhooks,
       result,
     });

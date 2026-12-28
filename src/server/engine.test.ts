@@ -84,7 +84,16 @@ test('branded ApiGrade webhook slug & URL builders avoid random tokens and resol
   assert.equal(buildUniqueWebhookSlug('Encomendas App', existing), 'encomendas-app');
 
   assert.deepEqual(buildBrandedWebhookUrls('pagamentos-loja', 'https://preview.example.com///'), {
-    brandedWebhookUrl: 'https://api.apigrade.com/webhooks/pagamentos-loja',
+    brandedWebhookUrl: 'https://preview.example.com/webhooks/pagamentos-loja',
     liveIngestUrl: 'https://preview.example.com/webhooks/pagamentos-loja',
   });
+
+  assert.deepEqual(
+    buildBrandedWebhookUrls('pagamentos-loja', 'https://preview.example.com///', 'https://hooks.meudominio.pt/'),
+    {
+      brandedWebhookUrl: 'https://hooks.meudominio.pt/webhooks/pagamentos-loja',
+      liveIngestUrl: 'https://preview.example.com/webhooks/pagamentos-loja',
+    }
+  );
 });
+

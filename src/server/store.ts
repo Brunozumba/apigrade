@@ -23,6 +23,7 @@ import type {
 } from '../shared/types.ts';
 import { canDecryptSecret, encryptSecret, hashPassword, maskSecretHint } from './crypto.ts';
 import { buildBrandedWebhookUrls, slugifyWebhookSlug } from './engine.ts';
+import { FirestoreStateSync, getFirebaseAdminContext } from './firestoreAdapter.ts';
 
 export interface UserInternal {
   id: string;
@@ -178,6 +179,20 @@ export interface LoginAttemptRecord {
   createdAt: string;
 }
 
+export interface RetryJobInternal {
+  id: string;
+  ownerId: string;
+  deliveryId: string;
+  webhookId: string;
+  attempt: number;
+  maxAttempts: number;
+  nextRetryAt: string;
+  status: 'pending' | 'processing' | 'done' | 'dead_letter';
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DatabaseState {
   users: UserInternal[];
   sessions: SessionInternal[];
@@ -195,6 +210,7 @@ export interface DatabaseState {
   requestLogs: RequestLogPublic[];
   auditLogs: AuditLogPublic[];
   supportTickets: SupportTicketPublic[];
+  retryJobs: RetryJobInternal[];
   idempotencyKeys: Record<string, string>;
   settings: PlatformSettings;
 }
@@ -381,6 +397,7 @@ function createInitialState(): DatabaseState {
     requestLogs: [],
     auditLogs: [],
     supportTickets: [],
+    retryJobs: [],
     idempotencyKeys: {},
     settings: { ...DEFAULT_SETTINGS },
   };
@@ -388,13 +405,79 @@ function createInitialState(): DatabaseState {
 
 class ApiGradeStore {
   public state: DatabaseState;
+  private firestoreSync: FirestoreStateSync | null = null;
+  private initialized = false;
 
   constructor() {
-    this.state = this.load();
+    this.state = this.loadLocalFile();
     this.bootstrapAdminFromEnvIfConfigured();
   }
 
-  private load(): DatabaseState {
+  public async init(): Promise<void> {
+    if (this.initialized) return;
+    this.initialized = true;
+
+    try {
+      const ctx = getFirebaseAdminContext();
+      if (!ctx) {
+        console.log('[ApiGrade Store] Modo local (.apigrade-data/state.json) — configure FIREBASE_SERVICE_ACCOUNT_BASE64 para persistência Firestore.');
+        return;
+      }
+
+      const sync = new FirestoreStateSync(ctx);
+      const loaded = await sync.loadState(createInitialState());
+      this.firestoreSync = sync;
+
+      if (loaded.hasRemoteData) {
+        this.state = loaded.state;
+        console.log(
+          `[ApiGrade Store] Firestore activo (${ctx.projectId}/${ctx.databaseId}) — ${this.state.users.length} utilizador(es), ${this.state.primaryApis.length} API(s) principal(is), ${this.state.webhooks.length} webhook(s).`
+        );
+      } else {
+        // Initialize base plans/system events in Firestore without overwriting existing data
+        this.state = createInitialState();
+        this.bootstrapAdminFromEnvIfConfigured();
+        await sync.commitDiff(this.state);
+        console.log(
+          `[ApiGrade Store] Firestore inicializado (${ctx.projectId}/${ctx.databaseId}) com planos e eventos base.`
+        );
+      }
+      this.bootstrapAdminFromEnvIfConfigured();
+    } catch (err) {
+      if (process.env['NODE_ENV'] === 'production' && process.env['FIREBASE_SERVICE_ACCOUNT_BASE64']) {
+        throw err;
+      }
+      console.error('[ApiGrade Store] Falha ao inicializar Firestore; a manter fallback local em desenvolvimento:', err);
+    }
+  }
+
+  public getPersistenceStatus(): {
+    mode: 'firestore' | 'local_json';
+    projectId?: string;
+    databaseId?: string;
+    trackedDocuments?: number;
+    totalWritesThisProcess?: number;
+    lastSyncedAt?: string | null;
+  } {
+    if (this.firestoreSync) {
+      return this.firestoreSync.getDiagnostics();
+    }
+    return { mode: 'local_json' };
+  }
+
+  public async flush(): Promise<void> {
+    if (this.firestoreSync) {
+      await this.firestoreSync.flush();
+    }
+  }
+
+  public exportStateSnapshot(): { json: string; sha256: string } {
+    const json = JSON.stringify(this.state, null, 2);
+    const sha256 = crypto.createHash('sha256').update(json, 'utf8').digest('hex');
+    return { json, sha256 };
+  }
+
+  private loadLocalFile(): DatabaseState {
     try {
       if (fs.existsSync(DATA_FILE)) {
         const raw = fs.readFileSync(DATA_FILE, 'utf8');
@@ -403,6 +486,7 @@ class ApiGradeStore {
         return {
           ...initial,
           ...parsed,
+          retryJobs: Array.isArray(parsed.retryJobs) ? parsed.retryJobs : [],
           settings: { ...initial.settings, ...(parsed.settings ?? {}) },
         };
       }
@@ -463,6 +547,10 @@ class ApiGradeStore {
   }
 
   public save(): void {
+    if (this.firestoreSync) {
+      void this.firestoreSync.enqueueSync(this.state);
+      return;
+    }
     try {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });

@@ -14,6 +14,7 @@ import {
   verifyTotpCode,
 } from './crypto.ts';
 import { isAdminRole, SlidingWindowRateLimiter, validatePasswordStrength } from './engine.ts';
+import { verifyIdTokenWithFirebaseAdmin } from './firestoreAdapter.ts';
 import { DEFAULT_PLANS, store, type SessionInternal, type UserInternal } from './store.ts';
 
 export const USER_COOKIE_NAME = 'apigrade_session';
@@ -163,7 +164,28 @@ export function resolveSession(req: Request, scope: 'user' | 'admin'): { user: U
   return { user, session };
 }
 
-export function requireUserAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+async function resolveUserFromFirebaseBearer(req: Request): Promise<UserInternal | null> {
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const idToken = authHeader.slice('Bearer '.length).trim();
+  if (!idToken || idToken.split('.').length !== 3) return null;
+
+  const verified = await verifyFirebaseIdToken(idToken);
+  if (!verified || !verified.emailVerified) return null;
+
+  const user = store.state.users.find(
+    (u) =>
+      u.status !== 'deleted' &&
+      u.status !== 'suspended' &&
+      u.status !== 'blocked' &&
+      (u.firebaseUid === verified.uid || (u.email === verified.email && u.emailVerified))
+  );
+  if (!user) return null;
+  user.lastActivityAt = new Date().toISOString();
+  return user;
+}
+
+export async function requireUserAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
   if (store.state.settings.maintenanceMode) {
     res.status(503).json({
       error: 'A plataforma encontra-se temporariamente em modo de manutenção.',
@@ -172,13 +194,19 @@ export function requireUserAuth(req: AuthedRequest, res: Response, next: NextFun
     return;
   }
   const resolved = resolveSession(req, 'user');
-  if (!resolved) {
-    res.status(401).json({ error: 'Sessão inválida ou expirada. Inicie sessão novamente.' });
+  if (resolved) {
+    req.currentUser = resolved.user;
+    req.currentSession = resolved.session;
+    next();
     return;
   }
-  req.currentUser = resolved.user;
-  req.currentSession = resolved.session;
-  next();
+  const fbUser = await resolveUserFromFirebaseBearer(req);
+  if (fbUser) {
+    req.currentUser = fbUser;
+    next();
+    return;
+  }
+  res.status(401).json({ error: 'Sessão inválida ou expirada. Inicie sessão novamente.' });
 }
 
 export function requireAdminAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
@@ -222,6 +250,12 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<{
   name: string;
   picture?: string;
 } | null> {
+  // Prefer Firebase Admin SDK when configured (production / Render Free)
+  const adminVerified = await verifyIdTokenWithFirebaseAdmin(idToken);
+  if (adminVerified) {
+    return adminVerified;
+  }
+
   try {
     const projectId = process.env['FIREBASE_PROJECT_ID']?.trim() || firebaseConfig.projectId;
     if (!projectId) return null;
@@ -546,16 +580,21 @@ export function registerAuthRoutes(app: Express): void {
     res.json({ user: store.toPublicUser(user) });
   });
 
-  // Firebase Auth Google Sign-In cryptographic bridge
+  // Firebase Auth cryptographic bridge (Google & Email/Password)
   app.post('/api/auth/firebase-sync', verifyCsrf, async (req, res) => {
     const idToken = String(req.body?.idToken ?? '').trim();
+    const requestedFullName = String(req.body?.fullName ?? '').trim().slice(0, 120);
+    const provider = req.body?.provider === 'password' ? 'password' : 'google';
+    const isSignup = Boolean(req.body?.isSignup);
+    const totpCode = String(req.body?.totpCode ?? '').trim();
+
     if (!idToken) {
       res.status(400).json({ error: 'Token Firebase ausente.' });
       return;
     }
     const verified = await verifyFirebaseIdToken(idToken);
     if (!verified || !verified.email) {
-      res.status(401).json({ error: 'Não foi possível validar o token de autenticação Google.' });
+      res.status(401).json({ error: 'Não foi possível validar o token de autenticação Firebase.' });
       return;
     }
 
@@ -575,12 +614,13 @@ export function registerAuthRoutes(app: Express): void {
       }
     }
     const now = new Date().toISOString();
+    let createdNew = false;
 
     if (!user) {
       const starter = store.state.plans.find((p) => p.id === 'starter') ?? DEFAULT_PLANS[0];
       user = {
         id: `usr_${crypto.randomBytes(8).toString('hex')}`,
-        fullName: verified.name,
+        fullName: requestedFullName || verified.name,
         email: verified.email,
         passwordHash: hashPassword(generateOpaqueToken(24)),
         avatarUrl: verified.picture ?? null,
@@ -610,6 +650,7 @@ export function registerAuthRoutes(app: Express): void {
         lastActivityAt: now,
       };
       store.state.users.push(user);
+      createdNew = true;
     } else {
       if (user.status === 'suspended' || user.status === 'blocked') {
         res.status(403).json({ error: 'Esta conta encontra-se suspensa ou bloqueada.' });
@@ -618,6 +659,45 @@ export function registerAuthRoutes(app: Express): void {
       user.firebaseUid = verified.uid;
       if (verified.emailVerified) user.emailVerified = true;
       if (verified.picture) user.avatarUrl = verified.picture;
+      if (requestedFullName && !user.fullName) user.fullName = requestedFullName;
+    }
+
+    // Require email verification before opening a session on password-based accounts
+    if (provider === 'password' && !verified.emailVerified && !user.emailVerified) {
+      store.addAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        scope: 'user',
+        action: createdNew ? 'auth.firebase_email_register' : 'auth.firebase_email_unverified_login',
+        targetType: 'user',
+        targetId: user.id,
+        metadata: { firebaseUid: verified.uid, provider },
+        ipAddress: getClientIp(req),
+      });
+      res.status(isSignup ? 201 : 403).json({
+        requiresEmailVerification: true,
+        message: isSignup
+          ? 'Conta criada no Firebase Authentication. Verifique a sua caixa de entrada e clique no link de confirmação antes de iniciar sessão.'
+          : 'Confirme primeiro o seu endereço de e-mail através do link enviado pelo Firebase antes de iniciar sessão.',
+      });
+      return;
+    }
+
+    // Enforce 2FA TOTP if enabled on the account
+    if (user.twoFactorEnabled && user.twoFactorSecretEncrypted) {
+      if (!totpCode) {
+        res.json({
+          requires2fa: true,
+          message: 'Introduza o código de 6 dígitos da sua aplicação 2FA.',
+        });
+        return;
+      }
+      const secret = decryptSecret(user.twoFactorSecretEncrypted);
+      if (!verifyTotpCode(secret, totpCode)) {
+        res.status(401).json({ error: 'Código 2FA inválido ou expirado.' });
+        return;
+      }
     }
 
     createSessionForUser(req, res, user, 'user');
@@ -626,10 +706,10 @@ export function registerAuthRoutes(app: Express): void {
       actorEmail: user.email,
       actorRole: user.role,
       scope: 'user',
-      action: 'auth.firebase_google_login',
+      action: provider === 'password' ? 'auth.firebase_email_login' : 'auth.firebase_google_login',
       targetType: 'user',
       targetId: user.id,
-      metadata: { firebaseUid: verified.uid },
+      metadata: { firebaseUid: verified.uid, provider, twoFactorUsed: user.twoFactorEnabled },
       ipAddress: getClientIp(req),
     });
 
@@ -650,13 +730,18 @@ export function registerAuthRoutes(app: Express): void {
     res.json({ ok: true });
   });
 
-  app.get('/api/auth/me', (req, res) => {
+  app.get('/api/auth/me', async (req, res) => {
     const resolved = resolveSession(req, 'user');
-    if (!resolved) {
-      res.json({ authenticated: false, user: null });
+    if (resolved) {
+      res.json({ authenticated: true, user: store.toPublicUser(resolved.user) });
       return;
     }
-    res.json({ authenticated: true, user: store.toPublicUser(resolved.user) });
+    const fbUser = await resolveUserFromFirebaseBearer(req);
+    if (fbUser) {
+      res.json({ authenticated: true, user: store.toPublicUser(fbUser) });
+      return;
+    }
+    res.json({ authenticated: false, user: null });
   });
 
   // Password recovery request

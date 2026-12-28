@@ -316,5 +316,40 @@ service cloud.firestore {
         );
       allow delete: if isAdmin() && isValidId(ticketId);
     }
+
+    // Server-Only Operational & Security Collections (Firebase Admin SDK Exclusive — Never Accessible from Browser)
+    match /sessions/{sessionId} {
+      allow read, write: if false;
+    }
+    match /verification_tokens/{tokenId} {
+      allow read, write: if false;
+    }
+    match /password_reset_tokens/{tokenId} {
+      allow read, write: if false;
+    }
+    match /login_attempts/{attemptId} {
+      allow read, write: if false;
+    }
+    match /plans/{planId} {
+      allow read, write: if false;
+    }
+    match /promo_codes/{promoId} {
+      allow read, write: if false;
+    }
+    match /invoices/{invoiceId} {
+      allow read, write: if false;
+    }
+    match /request_logs/{logId} {
+      allow read, write: if false;
+    }
+    match /audit_logs/{auditId} {
+      allow read, write: if false;
+    }
+    match /retry_jobs/{jobId} {
+      allow read, write: if false;
+    }
+    match /platform_meta/{docId} {
+      allow read, write: if false;
+    }
   }
 }

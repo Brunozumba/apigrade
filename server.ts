@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import path from 'node:path';
@@ -7,18 +8,64 @@ import { registerAuthRoutes } from './src/server/authRoutes.ts';
 import { registerWorkspaceRoutes } from './src/server/workspaceRoutes.ts';
 import { registerAdminRoutes } from './src/server/adminRoutes.ts';
 import { assertEncryptionKeyReady, decryptSecret, verifyHmacSignature, verifyTokenHash } from './src/server/crypto.ts';
-import { dispatchEvent, proxySecondaryApiRequest, runPollingForPrimaryApi } from './src/server/dispatcher.ts';
+import {
+  dispatchEvent,
+  processCronTick,
+  proxySecondaryApiRequest,
+  runPollingForPrimaryApi,
+} from './src/server/dispatcher.ts';
 import { SlidingWindowRateLimiter } from './src/server/engine.ts';
+import { verifyCronSecret } from './src/server/firestoreAdapter.ts';
 import { store } from './src/server/store.ts';
 
 const PORT = Number(process.env['PORT']) || 3000;
 const gatewayRateLimiter = new SlidingWindowRateLimiter();
 
+function getAllowedOrigins(): Set<string> {
+  const defaults = [
+    'https://apigrade-001.web.app',
+    'https://apigrade-001.firebaseapp.com',
+  ];
+  const configured = (process.env['ALLOWED_ORIGINS'] ?? '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  const appUrl = (process.env['APP_URL'] ?? '').trim().replace(/\/+$/, '');
+  const all = [...defaults, ...configured];
+  if (appUrl && /^https?:\/\//i.test(appUrl) && !appUrl.includes('MY_APP_URL')) {
+    all.push(appUrl);
+  }
+  return new Set(all);
+}
+
 async function startServer() {
   assertEncryptionKeyReady();
+  await store.init();
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+
+  const allowedOrigins = getAllowedOrigins();
+
+  // Strict CORS for Firebase Hosting -> Render Free cross-origin requests
+  app.use((req, res, next) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
+    if (origin && (allowedOrigins.has(origin) || process.env['NODE_ENV'] !== 'production')) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type,Authorization,X-Requested-With,X-ApiGrade-Key,X-ApiGrade-Event,X-ApiGrade-Signature,X-ApiGrade-Idempotency-Key,X-Cron-Secret'
+      );
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
 
   app.use(cookieParser());
   app.use(
@@ -37,9 +84,35 @@ async function startServer() {
     next();
   });
 
-  // Healthcheck
+  // Healthcheck (used by Render Free health check & uptime probes)
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'ApiGrade', timestamp: new Date().toISOString() });
+    const persistence = store.getPersistenceStatus();
+    res.json({
+      status: 'ok',
+      service: 'ApiGrade',
+      persistence: persistence.mode,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Authenticated Cron Tick Endpoint (triggered by cron-job.org / Cloudflare Workers Cron — zero cost)
+  app.post('/api/internal/cron-tick', async (req, res) => {
+    const expectedSecret = process.env['CRON_SECRET']?.trim() ?? '';
+    if (!expectedSecret || expectedSecret.length < 16) {
+      res.status(503).json({
+        error: 'CRON_SECRET não configurado no servidor (mínimo 16 caracteres).',
+      });
+      return;
+    }
+    const provided =
+      typeof req.headers['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'] : undefined;
+    if (!verifyCronSecret(provided, expectedSecret)) {
+      res.status(401).json({ error: 'Cabeçalho X-Cron-Secret ausente ou inválido.' });
+      return;
+    }
+    const summary = await processCronTick();
+    await store.flush();
+    res.json({ ok: true, summary });
   });
 
   // LIVE SECONDARY API GATEWAY: /v1/:slug and /v1/:slug/*
@@ -149,6 +222,17 @@ async function startServer() {
       return;
     }
 
+    // Per-webhook rate limit protection
+    const whRateKey = webhook ? `wh:${webhook.id}` : `wh_tok:${normalizedToken}`;
+    const whRate = gatewayRateLimiter.check(whRateKey, 120, 60_000);
+    res.setHeader('X-RateLimit-Limit', '120');
+    res.setHeader('X-RateLimit-Remaining', String(whRate.remaining));
+    if (!whRate.allowed) {
+      res.setHeader('Retry-After', String(whRate.retryAfterSec));
+      res.status(429).json({ error: 'Limite de requisições excedido para este Webhook.' });
+      return;
+    }
+
     // Mandatory signature / token verification based on endpoint configuration
     const sigHeader = typeof req.headers['x-apigrade-signature'] === 'string' ? req.headers['x-apigrade-signature'].trim() : '';
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
@@ -207,7 +291,13 @@ async function startServer() {
         return;
       }
       const provided = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
-      if (!provided || provided !== secret) {
+      const providedBuf = Buffer.from(provided, 'utf8');
+      const expectedBuf = Buffer.from(secret, 'utf8');
+      const tokenMatches =
+        providedBuf.length === expectedBuf.length &&
+        providedBuf.length > 0 &&
+        crypto.timingSafeEqual(providedBuf, expectedBuf);
+      if (!tokenMatches) {
         res.status(401).json({ error: 'Token Bearer ausente ou inválido.' });
         return;
       }
@@ -226,6 +316,14 @@ async function startServer() {
     const payload =
       req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : { raw: rawBody };
 
+    const requestOrigin = (() => {
+      const envOrigin = (process.env['PUBLIC_WEBHOOK_ORIGIN'] ?? process.env['APP_URL'] ?? '').trim().replace(/\/+$/, '');
+      if (envOrigin && /^https?:\/\//i.test(envOrigin) && !envOrigin.includes('MY_APP_URL')) return envOrigin;
+      const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+      const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || `localhost:${PORT}`;
+      return `${proto}://${host}`;
+    })();
+
     const result = await dispatchEvent({
       ownerId,
       eventName,
@@ -235,6 +333,7 @@ async function startServer() {
       idempotencyKey,
       secondaryApiId: secondary?.id ?? null,
       sourceWebhookId: webhook?.id ?? null,
+      publicOrigin: requestOrigin,
     });
 
     res.status(202).json({
@@ -246,6 +345,27 @@ async function startServer() {
       dispatchedDeliveries: result.deliveries.length,
     });
   };
+
+  // Liveness verification for generated webhooks (GET /webhooks/:slug)
+  app.get('/webhooks/:ingestToken', (req, res) => {
+    const token = String(req.params.ingestToken ?? '').trim();
+    const normalized = token.toLowerCase();
+    const webhook = store.state.webhooks.find(
+      (w) => w.slug === normalized || w.ingestToken === token || w.ingestToken === normalized
+    );
+    if (!webhook) {
+      res.status(404).json({ ok: false, error: 'Endpoint de Webhook não encontrado.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      service: 'ApiGrade Webhook Endpoint',
+      slug: webhook.slug || webhook.ingestToken,
+      status: webhook.status,
+      authType: webhook.authType,
+      securityRequired: webhook.authType !== 'none',
+    });
+  });
 
   app.post('/webhooks/:ingestToken', handleWebhookIngest);
   app.post('/api/webhooks/ingest/:ingestToken', handleWebhookIngest);
@@ -285,9 +405,22 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`ApiGrade server running on http://0.0.0.0:${PORT}`);
   });
+
+  // Graceful shutdown: flush any pending Firestore WriteBatch before Render Free spin-down/deploy
+  const gracefulShutdown = async (signal: string) => {
+    console.log(`[ApiGrade] Sinal ${signal} recebido — a sincronizar persistência...`);
+    try {
+      await store.flush();
+    } finally {
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 5000).unref();
+    }
+  };
+  process.once('SIGTERM', () => void gracefulShutdown('SIGTERM'));
+  process.once('SIGINT', () => void gracefulShutdown('SIGINT'));
 }
 
 startServer().catch((err) => {
