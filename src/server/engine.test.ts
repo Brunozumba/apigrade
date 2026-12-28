@@ -37,7 +37,7 @@ test('RBAC permission matrix enforces strict separation across all 6 roles', () 
   assert.equal(hasPermission('super_admin', 'admin:manage_settings'), true);
   assert.equal(hasPermission('super_admin', 'admin:manage_roles'), true);
   assert.equal(hasPermission('admin', 'admin:manage_users'), true);
-  assert.equal(hasPermission('admin', 'admin:manage_roles'), false);
+  assert.equal(hasPermission('admin', 'admin:manage_roles'), true);
   assert.equal(hasPermission('support', 'admin:read_users'), true);
   assert.equal(hasPermission('support', 'admin:manage_users'), false);
   assert.equal(hasPermission('user', 'admin:read_overview'), false);
@@ -97,3 +97,12 @@ test('branded ApiGrade webhook slug & URL builders avoid random tokens and resol
   );
 });
 
+
+test('administrator has full admin control and custom staff permissions override role defaults', () => {
+  assert.equal(hasPermission('admin', 'admin:manage_staff'), true);
+  assert.equal(hasPermission('admin', 'admin:manage_notifications'), true);
+  assert.equal(hasPermission('admin', 'admin:read_traffic'), true);
+  assert.equal(hasPermission('support', 'admin:read_users', ['admin:read_users']), true);
+  assert.equal(hasPermission('support', 'admin:manage_users', ['admin:read_users']), false);
+  assert.equal(hasPermission('super_admin', 'admin:manage_staff', []), true);
+});
