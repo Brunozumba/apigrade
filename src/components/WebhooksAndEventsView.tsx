@@ -61,10 +61,11 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [targetUrl, setTargetUrl] = useState('');
   const [primaryApiId, setPrimaryApiId] = useState('');
   const [secondaryApiId, setSecondaryApiId] = useState('');
-  const [authType, setAuthType] = useState<'hmac' | 'bearer' | 'none' | 'basic'>('hmac');
+  const [authType, setAuthType] = useState<'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header'>('hmac');
   const [httpMethod, setHttpMethod] = useState<HttpMethod>('POST');
   const [customHeadersText, setCustomHeadersText] = useState('{}');
   const [authSecret, setAuthSecret] = useState('');
+  const [authHeaderName, setAuthHeaderName] = useState('X-API-Key');
   const [discovery, setDiscovery] = useState<{ reachable: boolean; probeMethod: string; httpStatus: number; latencyMs: number; methods: string[]; methodsDetected: boolean; auth: string; authChallenge: string | null; contentType: string | null; redirectUrl: string | null; warning: string | null; note: string } | null>(null);
   const [discovering, setDiscovering] = useState(false);
   const [subscribedEvents, setSubscribedEvents] = useState<string[]>(['payment.created', 'payment.success']);
@@ -89,7 +90,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [variantCount, setVariantCount] = useState(3);
   const [variantPrefix, setVariantPrefix] = useState('');
   const [variantTargetUrlsText, setVariantTargetUrlsText] = useState('');
-  const [variantAuthType, setVariantAuthType] = useState<'hmac' | 'bearer' | 'none' | 'basic'>('hmac');
+  const [variantAuthType, setVariantAuthType] = useState<'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header'>('hmac');
   const [variantSaving, setVariantSaving] = useState(false);
   const [variantError, setVariantError] = useState<string | null>(null);
 
@@ -136,6 +137,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     setHttpMethod('POST');
     setCustomHeadersText('{}');
     setAuthSecret('');
+    setAuthHeaderName('X-API-Key');
     setDiscovery(null);
     setSubscribedEvents(['payment.created', 'payment.success']);
     setMaxRetries(3);
@@ -210,6 +212,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
           secondaryApiId: secondaryApiId || null,
           authType,
           signingSecret: authSecret || undefined,
+          authHeaderName,
           method: httpMethod,
           customHeaders: (() => { try { const value = JSON.parse(customHeadersText); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; } catch { return {}; } })(),
           subscribedEvents,
@@ -1123,13 +1126,19 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   </div>
                 </div>
               )}
-              {((modalMode === 'outbound' && authType === 'bearer') || authType === 'basic') && (
+              {((modalMode === 'outbound' && authType !== 'hmac' && authType !== 'none') || authType === 'basic') && (
                 <div>
                   <label htmlFor="wh-auth-secret" className="block text-xs font-medium text-slate-700 mb-1">
-                    {authType === 'basic' ? 'Utilizador:senha (Basic Auth)' : 'Token Bearer'}
+                    {authType === 'basic' ? 'Utilizador:senha (Basic Auth)' : authType === 'bearer' ? 'Token Bearer' : 'Valor da chave de API'}
                   </label>
-                  <input id="wh-auth-secret" type="password" value={authSecret} onChange={(e) => setAuthSecret(e.target.value)} required={modalMode === 'outbound' || authType === 'basic'} placeholder={authType === 'basic' ? 'utilizador:senha' : 'Cole o token de acesso'} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" autoComplete="off" />
+                  <input id="wh-auth-secret" type="password" value={authSecret} onChange={(e) => setAuthSecret(e.target.value)} required={modalMode === 'outbound' || authType === 'basic'} placeholder={authType === 'basic' ? 'utilizador:senha' : authType === 'bearer' ? 'Cole o token de acesso' : 'Cole a chave de API'} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" autoComplete="off" />
                   <p className="text-[11px] text-slate-500 mt-1">A credencial é cifrada no servidor e nunca é devolvida ao painel depois de guardada.</p>
+                </div>
+              )}
+              {modalMode === 'outbound' && (authType === 'api_key' || authType === 'custom_header') && (
+                <div>
+                  <label htmlFor="wh-auth-header-name" className="block text-xs font-medium text-slate-700 mb-1">Nome do cabeçalho de autenticação</label>
+                  <input id="wh-auth-header-name" value={authHeaderName} onChange={(e) => setAuthHeaderName(e.target.value)} placeholder="X-API-Key" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
                 </div>
               )}
               <div className="grid grid-cols-2 gap-3">
@@ -1140,12 +1149,14 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   <select
                     id="wh-auth"
                     value={authType}
-                    onChange={(e) => setAuthType(e.target.value as 'hmac' | 'bearer' | 'none' | 'basic' | 'basic')}
+                    onChange={(e) => setAuthType(e.target.value as 'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header' | 'api_key' | 'custom_header' | 'basic')}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="hmac">Assinatura HMAC-SHA256</option>
                     <option value="bearer">Bearer Token</option>
                     <option value="basic">Basic Auth (utilizador:senha)</option>
+                    <option value="api_key">API Key (cabeçalho)</option>
+                    <option value="custom_header">Cabeçalho de autenticação personalizado</option>
                     <option value="none">Nenhuma (aberta)</option>
                   </select>
                 </div>
@@ -1317,6 +1328,8 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                     <option value="hmac">Assinatura HMAC-SHA256</option>
                     <option value="bearer">Bearer Token</option>
                     <option value="basic">Basic Auth</option>
+                    <option value="api_key">API Key</option>
+                    <option value="custom_header">Cabeçalho personalizado</option>
                     <option value="none">Nenhuma</option>
                   </select>
                 </div>
