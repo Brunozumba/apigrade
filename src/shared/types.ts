@@ -166,6 +166,11 @@ export interface WebhookPublic {
   deliveredCount: number;
   failedCount: number;
   lastTriggeredAt: string | null;
+  lastTestAt?: string | null;
+  lastTestStatus?: 'passed' | 'failed';
+  lastTestHttpStatus?: number;
+  lastTestLatencyMs?: number;
+  lastTestError?: string | null;
   createdAt: string;
   updatedAt: string;
 }
