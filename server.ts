@@ -54,7 +54,7 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS,PROPFIND,PROPPATCH,MKCOL,COPY,MOVE,LOCK,UNLOCK,SEARCH,REPORT,PURGE');
       res.setHeader(
         'Access-Control-Allow-Headers',
         'Content-Type,Authorization,X-Requested-With,X-ApiGrade-Key,X-ApiGrade-Event,X-ApiGrade-Signature,X-ApiGrade-Idempotency-Key,X-Webhook-Id,X-Webhook-Signature,X-Webhook-Timestamp,X-Webhook-Redelivery,X-Cron-Secret'
