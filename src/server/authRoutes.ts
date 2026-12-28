@@ -319,6 +319,19 @@ export function registerAuthRoutes(app: Express): void {
     res.json({ page: { path: page.path, title: page.title, body: page.body, metaDescription: page.metaDescription, updatedAt: page.updatedAt } });
   });
 
+  app.post('/api/public/track-view', (req, res) => {
+    const ip = getClientIp(req);
+    const rate = authRateLimiter.check(`pageview:${ip}`, 90, 60_000);
+    if (!rate.allowed) { res.status(429).json({ error: 'Limite de registo de visitas excedido.' }); return; }
+    const path = String(req.body?.path ?? '').trim();
+    if (!path.startsWith('/') || path.startsWith('/api/') || path.length > 300) { res.status(400).json({ error: 'Caminho inválido.' }); return; }
+    const visitorHash = crypto.createHash('sha256').update(`${process.env['ANALYTICS_SALT'] || 'apigrade-analytics-v1'}:${ip}:${req.headers['user-agent'] || ''}`).digest('hex');
+    store.state.pageViews.unshift({ id: `pv_${crypto.randomBytes(6).toString('hex')}`, path, visitorHash, referrer: String(req.body?.referrer ?? '').slice(0,500), userAgent: String(req.headers['user-agent'] || '').slice(0,300), createdAt: new Date().toISOString() });
+    if (store.state.pageViews.length > 10000) store.state.pageViews.length = 10000;
+    store.save();
+    res.status(202).json({ accepted: true });
+  });
+
   // Public platform status (for maintenance banner & branding)
   app.get('/api/public/config', (_req, res) => {
     res.json({
