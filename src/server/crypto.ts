@@ -196,7 +196,7 @@ export function verifyHmacSignature(
     return { valid: false, reason: 'Timestamp ausente, inválido ou expirado (protecção contra replay attack).' };
   }
   const candidates = hasTimestamp
-    ? [crypto.createHmac('sha256', secret).update(`${timestamp}.${payloadString}`).digest('hex')]
+    ? [crypto.createHmac('sha256', secret).update(`${timestamp}.${payloadString}`).digest('hex'), crypto.createHmac('sha256', secret).update(payloadString).digest('hex')]
     : [crypto.createHmac('sha256', secret).update(payloadString).digest('hex')];
   const candidateBuf = Buffer.from(signatureValue, 'hex');
   if (candidateBuf.length !== 32 || !/^[a-f0-9]{64}$/i.test(signatureValue)) {
