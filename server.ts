@@ -313,6 +313,8 @@ async function startServer() {
 
     const eventName =
       (typeof req.headers['x-apigrade-event'] === 'string' && req.headers['x-apigrade-event'].trim()) ||
+      (typeof req.headers['x-webhook-event'] === 'string' && req.headers['x-webhook-event'].trim()) ||
+      (typeof req.headers['x-event-type'] === 'string' && req.headers['x-event-type'].trim()) ||
       (typeof req.body?.event === 'string' && req.body.event.trim()) ||
       primary?.pollingEventName ||
       webhook?.subscribedEvents.find((e) => e !== '*') ||
@@ -322,6 +324,9 @@ async function startServer() {
     const idempotencyKey =
       (typeof req.headers['x-apigrade-idempotency-key'] === 'string' && req.headers['x-apigrade-idempotency-key'].trim()) ||
       (typeof req.headers['x-webhook-id'] === 'string' && req.headers['x-webhook-id'].trim()) ||
+      (typeof req.headers['x-event-id'] === 'string' && req.headers['x-event-id'].trim()) ||
+      (typeof req.headers['x-delivery-id'] === 'string' && req.headers['x-delivery-id'].trim()) ||
+      (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
       (typeof req.body?.merchantTransactionId === 'string' && req.body.merchantTransactionId.trim()) ||
       undefined;
 
