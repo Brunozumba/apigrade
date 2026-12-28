@@ -63,6 +63,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [authType, setAuthType] = useState<'hmac' | 'bearer' | 'none' | 'basic'>('hmac');
   const [httpMethod, setHttpMethod] = useState<'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS'>('POST');
   const [customHeadersText, setCustomHeadersText] = useState('{}');
+  const [authSecret, setAuthSecret] = useState('');
   const [discovery, setDiscovery] = useState<{ reachable: boolean; probeMethod: string; httpStatus: number; latencyMs: number; methods: string[]; methodsDetected: boolean; auth: string; authChallenge: string | null; contentType: string | null; redirectUrl: string | null; warning: string | null; note: string } | null>(null);
   const [discovering, setDiscovering] = useState(false);
   const [subscribedEvents, setSubscribedEvents] = useState<string[]>(['payment.created', 'payment.success']);
@@ -87,7 +88,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [variantCount, setVariantCount] = useState(3);
   const [variantPrefix, setVariantPrefix] = useState('');
   const [variantTargetUrlsText, setVariantTargetUrlsText] = useState('');
-  const [variantAuthType, setVariantAuthType] = useState<'hmac' | 'bearer' | 'none'>('hmac');
+  const [variantAuthType, setVariantAuthType] = useState<'hmac' | 'bearer' | 'none' | 'basic'>('hmac');
   const [variantSaving, setVariantSaving] = useState(false);
   const [variantError, setVariantError] = useState<string | null>(null);
 
@@ -133,6 +134,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     setAuthType('hmac');
     setHttpMethod('POST');
     setCustomHeadersText('{}');
+    setAuthSecret('');
     setDiscovery(null);
     setSubscribedEvents(['payment.created', 'payment.success']);
     setMaxRetries(3);
@@ -206,6 +208,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
           primaryApiId: primaryApiId || null,
           secondaryApiId: secondaryApiId || null,
           authType,
+          signingSecret: authSecret || undefined,
           method: httpMethod,
           customHeaders: (() => { try { const value = JSON.parse(customHeadersText); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; } catch { return {}; } })(),
           subscribedEvents,
@@ -1119,6 +1122,15 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   </div>
                 </div>
               )}
+              {modalMode === 'outbound' && (authType === 'bearer' || authType === 'basic') && (
+                <div>
+                  <label htmlFor="wh-auth-secret" className="block text-xs font-medium text-slate-700 mb-1">
+                    {authType === 'basic' ? 'Utilizador:senha (Basic Auth)' : 'Token Bearer'}
+                  </label>
+                  <input id="wh-auth-secret" type="password" value={authSecret} onChange={(e) => setAuthSecret(e.target.value)} required placeholder={authType === 'basic' ? 'utilizador:senha' : 'Cole o token de acesso'} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" autoComplete="off" />
+                  <p className="text-[11px] text-slate-500 mt-1">A credencial é cifrada no servidor e nunca é devolvida ao painel depois de guardada.</p>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="wh-auth" className="block text-xs font-medium text-slate-700 mb-1">
@@ -1303,6 +1315,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   >
                     <option value="hmac">Assinatura HMAC-SHA256</option>
                     <option value="bearer">Bearer Token</option>
+                    <option value="basic">Basic Auth</option>
                     <option value="none">Nenhuma</option>
                   </select>
                 </div>
