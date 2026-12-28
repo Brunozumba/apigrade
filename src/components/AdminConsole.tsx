@@ -14,6 +14,7 @@ import {
   FileText,
   Eye,
   Trash2,
+  MessageSquare,
 } from 'lucide-react';
 import type {
   AccountStatus,
@@ -305,7 +306,7 @@ interface AdminDashboardProps {
   onBackToApp: () => void;
 }
 
-type AdminTab = 'overview' | 'users' | 'platform' | 'commercial' | 'audit' | 'settings' | 'staff' | 'communications' | 'content' | 'traffic';
+type AdminTab = 'overview' | 'users' | 'platform' | 'commercial' | 'audit' | 'settings' | 'staff' | 'communications' | 'content' | 'traffic' | 'support';
 
 export const AdminConsole: React.FC<AdminDashboardProps> = ({
   admin,
@@ -452,6 +453,7 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
     { id: 'communications', label: 'Notificações & Anúncios', icon: <Megaphone className="w-4 h-4" />, permission: 'admin:manage_notifications' },
     { id: 'content', label: 'Conteúdos do Site', icon: <FileText className="w-4 h-4" />, permission: 'admin:manage_content' },
     { id: 'traffic', label: 'Visitas & Tráfego', icon: <Eye className="w-4 h-4" />, permission: 'admin:read_traffic' },
+    { id: 'support', label: 'Apoio ao Cliente', icon: <MessageSquare className="w-4 h-4" />, permission: 'admin:manage_support' },
     { id: 'commercial', label: 'Gestão Comercial', icon: <CreditCard className="w-4 h-4" />, permission: 'admin:manage_billing' },
     { id: 'audit', label: 'Auditoria & Segurança', icon: <ShieldAlert className="w-4 h-4" />, permission: 'admin:read_audit' },
     { id: 'settings', label: 'Configurações Gerais', icon: <Settings className="w-4 h-4" />, permission: 'admin:manage_settings' },
@@ -550,6 +552,13 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
         {tab === 'traffic' && can('admin:read_traffic') && traffic && (
           <div className="space-y-5"><h1 className="font-display text-2xl font-bold text-slate-900">Visitas e tráfego do sistema</h1><div className="grid sm:grid-cols-2 gap-4"><div className="bg-white border rounded-xl p-5"><div className="text-xs text-slate-500">Visualizações registadas</div><div className="text-3xl font-semibold">{traffic.totalViews}</div></div><div className="bg-white border rounded-xl p-5"><div className="text-xs text-slate-500">Visitantes únicos aproximados</div><div className="text-3xl font-semibold">{traffic.uniqueVisitors}</div></div></div><div className="bg-white border rounded-xl p-5"><h2 className="font-semibold mb-3">Páginas mais visitadas</h2>{traffic.byPath.map((x:any)=><div key={x.path} className="flex justify-between border-b py-2 text-sm"><span>{x.path}</span><b>{x.count}</b></div>)}</div></div>
         )}
+        {tab === 'support' && can('admin:manage_support') && platformData && (
+          <div className="space-y-5">
+            <h1 className="font-display text-2xl font-bold text-slate-900">Tickets de suporte</h1>
+            <div className="space-y-3">{platformData.supportTickets.map(ticket=><div key={ticket.id} className="bg-white border rounded-xl p-4 space-y-2"><div className="flex justify-between gap-3"><div><b>{ticket.subject}</b><div className="text-xs text-slate-500">{ticket.ownerEmail} · {ticket.category}</div></div><span className="text-xs">{ticket.status}</span></div><p className="text-sm text-slate-700 whitespace-pre-wrap">{ticket.message}</p>{ticket.adminReply && <p className="text-xs text-blue-800 bg-blue-50 p-2 rounded">Resposta: {ticket.adminReply}</p>}<div className="flex flex-wrap gap-2"><button onClick={async()=>{const reply=window.prompt('Resposta ao cliente',ticket.adminReply||'');if(reply!==null){await apiRequest('/api/admin/support-tickets/'+ticket.id,{method:'PATCH',body:{adminReply:reply,status:'in_progress'}});await loadAll();}}} className="text-xs underline">Responder</button><button onClick={async()=>{await apiRequest('/api/admin/support-tickets/'+ticket.id,{method:'PATCH',body:{status:'resolved'}});await loadAll();}} className="text-xs underline">Marcar resolvido</button></div></div>)}</div>
+          </div>
+        )}
+
         {/* TAB: OVERVIEW */}
         {tab === 'overview' && overview && (
           <div className="space-y-6">
