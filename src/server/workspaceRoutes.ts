@@ -988,6 +988,7 @@ export function registerWorkspaceRoutes(app: Express): void {
 
       const targetUrl = validatedTargets[i] || '';
       const generatedSecret = generatePrefixedKey('whsec');
+      const variantSecret = authType === 'basic' ? `basic_${crypto.randomBytes(8).toString('hex')}:${crypto.randomBytes(16).toString('hex')}` : generatedSecret.rawKey;
 
       const variant: WebhookInternal = {
         id: `wh_${crypto.randomBytes(8).toString('hex')}`,
@@ -1005,8 +1006,8 @@ export function registerWorkspaceRoutes(app: Express): void {
         customHeaders: { ...parent.customHeaders },
         authType,
         authHeaderName: parent.authHeaderName || 'X-API-Key',
-        signingSecretEncrypted: encryptSecret(generatedSecret.rawKey),
-        signingSecretHint: maskSecretHint(generatedSecret.rawKey),
+        signingSecretEncrypted: encryptSecret(variantSecret),
+        signingSecretHint: maskSecretHint(variantSecret),
         maxRetries: parent.maxRetries,
         retryBackoffMs: parent.retryBackoffMs,
         status: 'active',
@@ -1020,7 +1021,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       store.state.webhooks.push(variant);
       created.push({
         webhook: store.toPublicWebhook(variant, origin),
-        plainSigningSecret: generatedSecret.rawKey,
+        plainSigningSecret: variantSecret,
       });
     }
 
