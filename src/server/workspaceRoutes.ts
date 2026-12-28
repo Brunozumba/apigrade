@@ -729,9 +729,109 @@ export function registerWorkspaceRoutes(app: Express): void {
       ipAddress: getClientIp(req),
     });
 
+    // Automatic live verification: creation succeeds independently, but the endpoint is
+    // explicitly marked as verified only after a real HTTP 2xx response.
+    let automaticTest: {
+      ok: boolean;
+      httpStatus: number;
+      latencyMs: number;
+      testedUrl: string;
+      error?: string;
+    };
+    const testEventName = 'webhook.test';
+    const testPayload = {
+      event: testEventName,
+      test: true,
+      webhookId: wh.id,
+      webhookSlug: wh.slug,
+      message: 'Teste automático ApiGrade. Não representa um pagamento nem deve gerar movimentos financeiros.',
+      sentAt: new Date().toISOString(),
+    };
+
+    try {
+      if (wh.targetUrl) {
+        const dispatched = await dispatchEvent({
+          ownerId: user.id,
+          eventName: testEventName,
+          payload: testPayload,
+          sourceType: 'webhook_test',
+          sourceId: wh.id,
+          explicitWebhookId: wh.id,
+          publicOrigin: getBaseOrigin(req),
+        });
+        const delivery = dispatched.deliveries[0];
+        automaticTest = {
+          ok: delivery?.status === 'delivered' && delivery.httpStatus >= 200 && delivery.httpStatus < 300,
+          httpStatus: delivery?.httpStatus ?? 0,
+          latencyMs: delivery?.latencyMs ?? 0,
+          testedUrl: wh.targetUrl,
+          ...(delivery?.errorMessage ? { error: delivery.errorMessage } : {}),
+        };
+      } else {
+        const localPort = Number(process.env['PORT']) || 3000;
+        const testedUrl = `http://127.0.0.1:${localPort}/webhooks/${encodeURIComponent(wh.slug)}`;
+        const liveUrl = `${getBaseOrigin(req)}/webhooks/${wh.slug}`;
+        const live = await fetch(testedUrl, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(5000) });
+        if (!live.ok) {
+          automaticTest = { ok: false, httpStatus: live.status, latencyMs: 0, testedUrl: liveUrl, error: 'O endpoint gerado não passou no teste de disponibilidade.' };
+        } else {
+          const bodyString = JSON.stringify({ ...testPayload, webhookUrl: liveUrl });
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+            'X-ApiGrade-Event': testEventName,
+            'X-ApiGrade-Idempotency-Key': `create_test_${crypto.randomBytes(10).toString('hex')}`,
+          };
+          if (wh.authType === 'hmac' || wh.authType === 'bearer') {
+            const secret = decryptSecret(wh.signingSecretEncrypted);
+            if (wh.authType === 'hmac') {
+              headers['X-ApiGrade-Signature'] = signHmacPayload(secret, bodyString).signatureHeader;
+            } else {
+              headers.Authorization = `Bearer ${secret}`;
+            }
+          }
+          const startedAt = Date.now();
+          const response = await fetch(testedUrl, {
+            method: 'POST',
+            headers,
+            body: bodyString,
+            redirect: 'manual',
+            signal: AbortSignal.timeout(8000),
+          });
+          automaticTest = {
+            ok: response.status >= 200 && response.status < 300,
+            httpStatus: response.status,
+            latencyMs: Date.now() - startedAt,
+            testedUrl: liveUrl,
+            ...((response.status < 200 || response.status >= 300) ? { error: `O endpoint respondeu HTTP ${response.status}.` } : {}),
+          };
+        }
+      }
+    } catch (error) {
+      automaticTest = {
+        ok: false,
+        httpStatus: 0,
+        latencyMs: 0,
+        testedUrl: wh.targetUrl || `${getBaseOrigin(req)}/webhooks/${wh.slug}`,
+        error: error instanceof Error ? error.message : 'Falha no teste automático do webhook.',
+      };
+    }
+
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'user',
+      action: automaticTest.ok ? 'webhook.auto_test_passed' : 'webhook.auto_test_failed',
+      targetType: 'webhook',
+      targetId: wh.id,
+      metadata: automaticTest,
+      ipAddress: getClientIp(req),
+    });
+
     res.status(201).json({
       webhook: store.toPublicWebhook(wh, getBaseOrigin(req)),
       plainSigningSecret: rawSigningSecret,
+      automaticTest,
     });
   });
 
