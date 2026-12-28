@@ -6,6 +6,8 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthViews } from './components/AuthViews';
 import { UserWorkspace } from './components/UserWorkspace';
 import { AdminConsole, AdminLoginView } from './components/AdminConsole';
+import { UserCommunications } from './components/UserCommunications';
+import { LockKeyhole } from 'lucide-react';
 
 function getPathInfo() {
   const path = window.location.pathname;
@@ -105,11 +107,17 @@ export default function App() {
           />
         )
       ) : user ? (
-        <UserWorkspace
-          user={user}
-          onUserUpdated={setUser}
-          onLogout={handleUserLogout}
-        />
+        <>
+          <UserWorkspace
+            user={user}
+            onUserUpdated={setUser}
+            onLogout={handleUserLogout}
+          />
+          <UserCommunications />
+          <button type="button" onClick={() => navigate('/admin/login')} aria-label="Acesso administrativo" title="Acesso administrativo" className="fixed bottom-3 right-3 z-30 rounded-full border border-slate-200 bg-white/90 p-2 text-slate-400 shadow-sm hover:text-slate-700">
+            <LockKeyhole className="h-4 w-4" />
+          </button>
+        </>
       ) : (
         <AuthViews
           initialMode={
