@@ -1,3 +1,5 @@
+> **Deployment target update:** Cloud Run is the definitive backend. The Render-specific instructions below are legacy reference only. Use [CLOUD-RUN-DEPLOYMENT.md](./CLOUD-RUN-DEPLOYMENT.md) for the current deployment procedure.
+
 # ApiGrade — configuração de produção
 
 ## Arquitectura
