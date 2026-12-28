@@ -24,3 +24,5 @@ jobs:
         run: npm test
       - name: Production build
         run: npm run build:render
+      - name: Docker image build
+        run: docker build --tag apigrade:ci .
