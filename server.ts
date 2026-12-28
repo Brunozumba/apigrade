@@ -287,6 +287,22 @@ async function startServer() {
         res.status(401).json({ error: check.reason ?? 'Assinatura HMAC inválida.' });
         return;
       }
+    } else if (webhook && webhook.signingSecretEncrypted && webhook.authType === 'basic') {
+      let secret: string;
+      try {
+        secret = decryptSecret(webhook.signingSecretEncrypted);
+      } catch {
+        res.status(503).json({ error: 'As credenciais Basic Auth deste webhook precisam de ser reintroduzidas.', code: 'WEBHOOK_SECRET_REENTRY_REQUIRED' });
+        return;
+      }
+      const provided = authHeader.startsWith('Basic ') ? authHeader.slice('Basic '.length).trim() : '';
+      const expected = Buffer.from(secret, 'utf8').toString('base64');
+      const providedBuf = Buffer.from(provided, 'utf8');
+      const expectedBuf = Buffer.from(expected, 'utf8');
+      if (!providedBuf.length || providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+        res.status(401).json({ error: 'Credenciais Basic Auth ausentes ou inválidas.' });
+        return;
+      }
     } else if (webhook && webhook.signingSecretEncrypted && webhook.authType === 'bearer') {
       let secret: string;
       try {
