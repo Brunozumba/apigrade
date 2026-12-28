@@ -431,19 +431,22 @@ async function startServer() {
   registerWorkspaceRoutes(app);
   registerAdminRoutes(app);
 
-  // Background Polling Worker (checks eligible primary APIs every 30s)
-  setInterval(() => {
-    const now = Date.now();
-    for (const primary of store.state.primaryApis) {
-      if (!primary.pollingEnabled || primary.status !== 'active' || primary.pollingIntervalSec <= 0) {
-        continue;
+  // Local/Render background polling worker. Cloud Run uses Cloud Scheduler -> cron-tick,
+  // because instances may scale to zero and background CPU is not guaranteed while idle.
+  if (!process.env['K_SERVICE']) {
+    setInterval(() => {
+      const now = Date.now();
+      for (const primary of store.state.primaryApis) {
+        if (!primary.pollingEnabled || primary.status !== 'active' || primary.pollingIntervalSec <= 0) {
+          continue;
+        }
+        const lastMs = primary.lastPolledAt ? Date.parse(primary.lastPolledAt) : 0;
+        if (now - lastMs >= primary.pollingIntervalSec * 1000) {
+          void runPollingForPrimaryApi(primary);
+        }
       }
-      const lastMs = primary.lastPolledAt ? Date.parse(primary.lastPolledAt) : 0;
-      if (now - lastMs >= primary.pollingIntervalSec * 1000) {
-        void runPollingForPrimaryApi(primary);
-      }
-    }
-  }, 30_000).unref();
+    }, 30_000).unref();
+  }
 
   // Frontend Serving (Vite middleware in dev, dist/ in production)
   if (process.env['NODE_ENV'] !== 'production') {
