@@ -321,9 +321,9 @@ async function deliverToWebhookOnce(
     const res = await safeExternalFetch(
       check.url.toString(),
       {
-        method: 'POST',
+        method: webhook.method ?? 'POST',
         headers,
-        body: bodyStr,
+        ...((webhook.method ?? 'POST') === 'GET' || (webhook.method ?? 'POST') === 'HEAD' || (webhook.method ?? 'POST') === 'OPTIONS' ? {} : { body: bodyStr }),
         signal: AbortSignal.timeout(store.state.settings.webhookTimeoutMs || 8000),
       },
       { requireHttps: store.state.settings.enforceHttpsOutbound }
