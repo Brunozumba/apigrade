@@ -846,48 +846,35 @@ export function registerWorkspaceRoutes(app: Express): void {
           ...(delivery?.errorMessage ? { error: delivery.errorMessage } : {}),
         };
       } else {
-        const localPort = Number(process.env['PORT']) || 3000;
-        const activeSlug = wh.slug || wh.ingestToken;
-        const testedUrl = `http://127.0.0.1:${localPort}/webhooks/${encodeURIComponent(activeSlug)}`;
-        const liveUrl = `${getBaseOrigin(req)}/webhooks/${activeSlug}`;
-        const live = await fetch(testedUrl, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(5000) });
-        if (!live.ok) {
-          automaticTest = { ok: false, httpStatus: live.status, latencyMs: 0, testedUrl: liveUrl, error: 'O endpoint gerado não passou no teste de disponibilidade.' };
-        } else {
-          const bodyString = JSON.stringify({ ...testPayload, webhookUrl: liveUrl });
-          const headers: Record<string, string> = {
-            'Content-Type': 'application/json',
-            'X-ApiGrade-Event': testEventName,
-            'X-ApiGrade-Idempotency-Key': `create_test_${crypto.randomBytes(10).toString('hex')}`,
-          };
-          if (wh.authType !== 'none') {
-            const secret = decryptSecret(wh.signingSecretEncrypted);
-            if (wh.authType === 'hmac') {
-              headers['X-ApiGrade-Signature'] = signHmacPayload(secret, bodyString).signatureHeader;
-            } else if (wh.authType === 'bearer') {
-              headers.Authorization = `Bearer ${secret}`;
-            } else if (wh.authType === 'basic') {
-              headers.Authorization = `Basic ${Buffer.from(secret, 'utf8').toString('base64')}`;
-            } else {
-              headers[wh.authHeaderName || 'X-API-Key'] = secret;
-            }
-          }
-          const startedAt = Date.now();
-          const response = await fetch(testedUrl, {
-            method: 'POST',
-            headers,
-            body: bodyString,
-            redirect: 'manual',
-            signal: AbortSignal.timeout(8000),
-          });
-          automaticTest = {
-            ok: response.status >= 200 && response.status < 300,
-            httpStatus: response.status,
-            latencyMs: Date.now() - startedAt,
-            testedUrl: liveUrl,
-            ...((response.status < 200 || response.status >= 300) ? { error: `O endpoint respondeu HTTP ${response.status}.` } : {}),
-          };
+        // Test the externally advertised URL, not a loopback-only route. Redirects are
+        // deliberately not followed: a 3xx is not a verified webhook endpoint.
+        const publicOrigin = (process.env['PUBLIC_WEBHOOK_ORIGIN'] || getBaseOrigin(req)).trim().replace(/\\/+$/, '');
+        const liveUrl = `${publicOrigin}/webhooks/${encodeURIComponent(wh.slug || wh.ingestToken)}`;
+        const bodyString = JSON.stringify({ ...testPayload, webhookUrl: liveUrl });
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-ApiGrade-Event': testEventName,
+          'X-ApiGrade-Idempotency-Key': `create_test_${crypto.randomBytes(10).toString('hex')}`,
+        };
+        if (wh.authType !== 'none') {
+          const secret = decryptSecret(wh.signingSecretEncrypted);
+          if (wh.authType === 'hmac') headers['X-ApiGrade-Signature'] = signHmacPayload(secret, bodyString).signatureHeader;
+          else if (wh.authType === 'bearer') headers.Authorization = `Bearer ${secret}`;
+          else if (wh.authType === 'basic') headers.Authorization = `Basic ${Buffer.from(secret, 'utf8').toString('base64')}`;
+          else headers[wh.authHeaderName || 'X-API-Key'] = secret;
         }
+        const startedAt = Date.now();
+        const response = await fetch(liveUrl, {
+          method: 'POST', headers, body: bodyString, redirect: 'manual',
+          signal: AbortSignal.timeout(10000),
+        });
+        automaticTest = {
+          ok: response.status >= 200 && response.status < 300,
+          httpStatus: response.status,
+          latencyMs: Date.now() - startedAt,
+          testedUrl: liveUrl,
+          ...((response.status < 200 || response.status >= 300) ? { error: response.status >= 300 && response.status < 400 ? `O endpoint devolveu redireccionamento HTTP ${response.status}; configure o URL final sem redireccionamento.` : `O endpoint respondeu HTTP ${response.status}.` } : {}),
+        };
       }
     } catch (error) {
       automaticTest = {
