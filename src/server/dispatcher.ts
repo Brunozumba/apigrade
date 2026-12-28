@@ -301,17 +301,19 @@ async function deliverToWebhookOnce(
         error: 'O segredo HMAC deste webhook precisa de ser reintroduzido antes de enviar entregas assinadas.',
       };
     }
-  } else if (webhook.authType === 'bearer' && webhook.signingSecretEncrypted) {
+  } else if ((webhook.authType === 'bearer' || webhook.authType === 'basic') && webhook.signingSecretEncrypted) {
     try {
-      const token = decryptSecret(webhook.signingSecretEncrypted);
-      headers['Authorization'] = `Bearer ${token}`;
+      const credential = decryptSecret(webhook.signingSecretEncrypted);
+      headers['Authorization'] = webhook.authType === 'bearer'
+        ? `Bearer ${credential}`
+        : `Basic ${Buffer.from(credential, 'utf8').toString('base64')}`;
     } catch {
       return {
         ok: false,
         httpStatus: 0,
         latencyMs: 0,
         responseBody: '',
-        error: 'O token Bearer deste webhook precisa de ser reintroduzido antes de enviar entregas.',
+        error: 'A credencial de autenticação deste webhook precisa de ser reintroduzida antes de enviar entregas.',
       };
     }
   }
