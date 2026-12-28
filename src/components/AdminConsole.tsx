@@ -48,6 +48,7 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [totpSecret, setTotpSecret] = useState('');
+  const [bootstrapSecret, setBootstrapSecret] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [totpPreview, setTotpPreview] = useState('');
 
@@ -71,7 +72,7 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
     setError(null);
     const res = await apiRequest<{ secret: string; currentCodePreview: string }>(
       '/api/admin/bootstrap/totp-init',
-      { method: 'POST', body: { email: email || 'superadmin@apigrade.com' } }
+      { method: 'POST', body: { email: email || 'superadmin@apigrade.com', bootstrapSecret } }
     );
     setTotpSecret(res.secret);
     setTotpPreview(res.currentCodePreview);
@@ -84,7 +85,7 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
     try {
       const res = await apiRequest<{ admin: UserPublic }>('/api/admin/bootstrap', {
         method: 'POST',
-        body: { fullName, email, password, totpSecret, totpCode },
+        body: { fullName, email, password, totpSecret, totpCode, bootstrapSecret },
       });
       onAdminAuthenticated(res.admin);
     } catch (err) {
@@ -165,6 +166,10 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                 placeholder="Ex: Administrador Principal"
                 className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white"
               />
+            </div>
+            <div>
+              <label htmlFor="boot-secret" className="block text-xs font-medium text-slate-300 mb-1">Segredo de bootstrap (configurado no servidor)</label>
+              <input id="boot-secret" type="password" required minLength={32} value={bootstrapSecret} onChange={(e) => setBootstrapSecret(e.target.value)} placeholder="APIGRADE_ADMIN_BOOTSTRAP_SECRET" className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white" />
             </div>
             <div>
               <label htmlFor="boot-email" className="block text-xs font-medium text-slate-300 mb-1">
