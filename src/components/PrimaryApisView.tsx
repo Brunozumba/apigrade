@@ -62,7 +62,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
   // Probe state
   const [probing, setProbing] = useState(false);
   const [discovering, setDiscovering] = useState(false);
-  const [discoveryResult, setDiscoveryResult] = useState<{ httpStatus: number; latencyMs: number; methods: string[]; auth: string; contentType: string | null; warning: string | null } | null>(null);
+  const [discoveryResult, setDiscoveryResult] = useState<{ httpStatus: number; latencyMs: number; methods: string[]; methodsDetected: boolean; auth: string; contentType: string | null; warning: string | null } | null>(null);
   const [probeResult, setProbeResult] = useState<{
     ok: boolean;
     httpStatus: number;
