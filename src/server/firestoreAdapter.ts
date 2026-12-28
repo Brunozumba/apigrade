@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { cert, getApp, getApps, initializeApp, type App, type ServiceAccount } from 'firebase-admin/app';
+import { applicationDefault, cert, getApp, getApps, initializeApp, type App, type ServiceAccount } from 'firebase-admin/app';
 import { getAuth, type Auth } from 'firebase-admin/auth';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -43,6 +43,10 @@ const ARRAY_COLLECTIONS: ReadonlyArray<{
   { stateKey: 'supportTickets', collectionName: 'support_tickets', idField: 'id' },
   { stateKey: 'retryJobs', collectionName: 'retry_jobs', idField: 'id' },
 ];
+
+export function isCloudRunRuntime(env: Record<string, string | undefined> = process.env): boolean {
+  return Boolean(env['K_SERVICE']?.trim());
+}
 
 export function parseFirebaseServiceAccountFromEnv(
   env: Record<string, string | undefined> = process.env
@@ -106,10 +110,12 @@ export function getFirebaseAdminContext(): FirebaseAdminContext | null {
   if (cachedContext) return cachedContext;
 
   const serviceAccount = parseFirebaseServiceAccountFromEnv();
-  if (!serviceAccount) return null;
+  // Cloud Run supplies an attached service identity through the metadata server.
+  // Prefer Application Default Credentials there; never ship a service-account key in the image.
+  if (!serviceAccount && !isCloudRunRuntime()) return null;
 
   const projectId =
-    process.env['FIREBASE_PROJECT_ID']?.trim() || serviceAccount.projectId || firebaseConfig.projectId;
+    process.env['FIREBASE_PROJECT_ID']?.trim() || serviceAccount?.projectId || firebaseConfig.projectId;
   const databaseId =
     process.env['FIREBASE_DATABASE_ID']?.trim() || firebaseConfig.firestoreDatabaseId || '(default)';
 
@@ -117,7 +123,7 @@ export function getFirebaseAdminContext(): FirebaseAdminContext | null {
     getApps().length > 0
       ? getApp()
       : initializeApp({
-          credential: cert(serviceAccount),
+          credential: serviceAccount ? cert(serviceAccount) : applicationDefault(),
           projectId,
         });
 
