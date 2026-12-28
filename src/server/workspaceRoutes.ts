@@ -36,7 +36,7 @@ import {
 } from './engine.ts';
 import { store, type PrimaryApiInternal, type SecondaryApiInternal, type WebhookInternal } from './store.ts';
 
-const VALID_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
+const VALID_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'PROPFIND', 'PROPPATCH', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'SEARCH', 'REPORT', 'PURGE'];
 const VALID_AUTH_TYPES: PrimaryAuthType[] = ['none', 'api_key', 'bearer', 'basic', 'custom_header'];
 
 function parseStringRecord(input: unknown): Record<string, string> {
@@ -95,6 +95,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       httpStatus: response?.status ?? 0,
       latencyMs: Date.now() - startedAt,
       methods: methods.length ? methods : ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+      methodsDetected: methods.length > 0,
       auth: detectedAuth,
       authChallenge: challenge || null,
       contentType: contentType || null,
