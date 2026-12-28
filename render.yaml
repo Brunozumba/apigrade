@@ -1,3 +1,5 @@
+# DEPRECATED: ApiGrade backend production target is Google Cloud Run.
+# This Render blueprint is retained only for historical reference; do not deploy it.
 # Render Free Blueprint for ApiGrade Express Backend (0 EUR / No Credit Card)
 services:
   - type: web
