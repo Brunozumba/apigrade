@@ -463,6 +463,9 @@ class ApiGradeStore {
           `[ApiGrade Store] Firestore inicializado (${ctx.projectId}/${ctx.databaseId}) com planos e eventos base.`
         );
       }
+      this.state.notifications ??= [];
+      this.state.contentPages ??= [];
+      this.state.pageViews ??= [];
       this.bootstrapAdminFromEnvIfConfigured();
     } catch (err) {
       if (process.env['NODE_ENV'] === 'production' && process.env['FIREBASE_SERVICE_ACCOUNT_BASE64']) {
