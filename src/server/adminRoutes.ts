@@ -870,8 +870,10 @@ export function registerAdminRoutes(app: Express): void {
     const title = String(req.body?.title ?? '').trim().slice(0, 140);
     const message = String(req.body?.message ?? '').trim().slice(0, 5000);
     const kind = req.body?.kind;
+    const actionUrl = typeof req.body?.actionUrl === 'string' && req.body.actionUrl.trim() ? req.body.actionUrl.trim() : null;
+    if (actionUrl) { try { const parsed = new URL(actionUrl); if (!['http:','https:'].includes(parsed.protocol)) throw new Error('invalid'); } catch { res.status(400).json({ error: 'URL da CTA inválido.' }); return; } }
     if (!title || !message || !['notification','popup','announcement','advertisement','cta'].includes(kind)) { res.status(400).json({ error: 'Título, mensagem e tipo são obrigatórios.' }); return; }
-    const item = { id: `msg_${crypto.randomBytes(8).toString('hex')}`, title, message, kind, audience: ['all','users','staff'].includes(req.body?.audience) ? req.body.audience : 'all', active: req.body?.active !== false, startsAt: typeof req.body?.startsAt === 'string' ? req.body.startsAt : null, endsAt: typeof req.body?.endsAt === 'string' ? req.body.endsAt : null, createdAt: new Date().toISOString() };
+    const item = { id: `msg_${crypto.randomBytes(8).toString('hex')}`, title, message, kind, audience: ['all','users','staff'].includes(req.body?.audience) ? req.body.audience : 'all', actionUrl, active: req.body?.active !== false, startsAt: typeof req.body?.startsAt === 'string' ? req.body.startsAt : null, endsAt: typeof req.body?.endsAt === 'string' ? req.body.endsAt : null, createdAt: new Date().toISOString() };
     store.state.notifications.unshift(item);
     store.addAudit({ actorId: req.currentUser!.id, actorEmail: req.currentUser!.email, actorRole: req.currentUser!.role, scope: 'admin', action: 'admin.communication_created', targetType: 'communication', targetId: item.id, metadata: { kind, audience: item.audience }, ipAddress: getClientIp(req) });
     res.status(201).json({ notification: item });
@@ -882,6 +884,7 @@ export function registerAdminRoutes(app: Express): void {
     if (typeof req.body?.title === 'string') item.title = req.body.title.trim().slice(0,140);
     if (typeof req.body?.message === 'string') item.message = req.body.message.trim().slice(0,5000);
     if (typeof req.body?.active === 'boolean') item.active = req.body.active;
+    if (typeof req.body?.actionUrl === 'string') { const candidate = req.body.actionUrl.trim(); if (candidate) { try { const parsed = new URL(candidate); if (!['http:','https:'].includes(parsed.protocol)) throw new Error('invalid'); item.actionUrl = parsed.toString(); } catch { res.status(400).json({ error: 'URL da CTA inválido.' }); return; } } else item.actionUrl = null; }
     if (['notification','popup','announcement','advertisement','cta'].includes(req.body?.kind)) item.kind = req.body.kind;
     if (['all','users','staff'].includes(req.body?.audience)) item.audience = req.body.audience;
     store.save(); res.json({ notification: item });
