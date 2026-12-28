@@ -91,7 +91,7 @@ export async function executeHttpProbe(params: HttpProbeParams): Promise<HttpPro
     signal: AbortSignal.timeout(store.state.settings.webhookTimeoutMs || 8000),
   };
 
-  if (params.method !== 'GET' && params.payload && params.payload.trim().length > 0) {
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(params.method) && params.payload && params.payload.trim().length > 0) {
     if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
       headers['Content-Type'] = 'application/json';
     }
