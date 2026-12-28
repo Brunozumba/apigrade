@@ -241,7 +241,7 @@ test('safeExternalFetch returns a 3xx response without following it when maxRedi
     { method: 'POST', body: '{}' },
     {
       maxRedirects: 0,
-      validateUrlFn: async (value) => ({ ok: true, url: new URL(value) }),
+      validateUrlFn: async (value) => ({ ok: true, url: new URL(value), resolvedIps: ['203.0.113.1'] }),
       fetchImpl: async () => {
         calls += 1;
         return new Response('', { status: 302, headers: { location: 'https://hooks.example.test/final' } });
