@@ -8,7 +8,7 @@ export function CmsPageView({ path }: { path: string }) {
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     let active = true;
-    const slug = path.replace(/^\\/+/, '').split('/').map(encodeURIComponent).join('/');
+    const slug = path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
     void apiRequest<{page:Page}>('/api/public/pages/' + slug)
       .then(result => { if (active) setPage(result.page); })
       .catch(() => { if (active) setPage(null); })
