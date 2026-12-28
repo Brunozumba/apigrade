@@ -1,0 +1,344 @@
+import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
+
+let cachedKey: Buffer | null = null;
+
+function getEncryptionKey(): Buffer {
+  if (cachedKey) return cachedKey;
+  const envKey = process.env['APIGRADE_ENCRYPTION_KEY']?.trim();
+  if (envKey && envKey.length >= 16) {
+    cachedKey = crypto.createHash('sha256').update(envKey).digest();
+  } else {
+    // Ephemeral fallback only when env var is not configured
+    cachedKey = crypto.randomBytes(32);
+  }
+  return cachedKey;
+}
+
+export function encryptSecret(plaintext: string): string {
+  if (!plaintext) return '';
+  const key = getEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1:${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
+}
+
+export function decryptSecret(ciphertext: string): string {
+  if (!ciphertext) return '';
+  const parts = ciphertext.split(':');
+  if (parts.length !== 4 || parts[0] !== 'v1') {
+    throw new Error('Invalid encrypted secret format');
+  }
+  const key = getEncryptionKey();
+  const iv = Buffer.from(parts[1], 'base64');
+  const tag = Buffer.from(parts[2], 'base64');
+  const data = Buffer.from(parts[3], 'base64');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+}
+
+export function maskSecretHint(secret: string): string {
+  if (!secret) return 'Não configurada';
+  if (secret.length <= 6) return '••••••';
+  return `${secret.slice(0, 4)}••••${secret.slice(-3)}`;
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, originalHex] = parts;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const original = Buffer.from(originalHex, 'hex');
+  if (derived.length !== original.length) return false;
+  return crypto.timingSafeEqual(derived, original);
+}
+
+export function hashToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+export function verifyTokenHash(rawToken: string, storedHash: string): boolean {
+  const candidate = Buffer.from(hashToken(rawToken), 'hex');
+  const expected = Buffer.from(storedHash, 'hex');
+  if (candidate.length !== expected.length) return false;
+  return crypto.timingSafeEqual(candidate, expected);
+}
+
+export function generatePrefixedKey(prefix: 'ag_live' | 'whsec' | 'ing'): {
+  rawKey: string;
+  keyHash: string;
+  keyPrefix: string;
+} {
+  const random = crypto.randomBytes(24).toString('base64url');
+  const rawKey = `${prefix}_${random}`;
+  return {
+    rawKey,
+    keyHash: hashToken(rawKey),
+    keyPrefix: `${rawKey.slice(0, prefix.length + 7)}...`,
+  };
+}
+
+export function generateOpaqueToken(bytes = 32): string {
+  return crypto.randomBytes(bytes).toString('base64url');
+}
+
+export function signHmacPayload(
+  secret: string,
+  payloadString: string,
+  timestampSec = Math.floor(Date.now() / 1000)
+): { signatureHeader: string; timestamp: number; digest: string } {
+  const signedPayload = `${timestampSec}.${payloadString}`;
+  const digest = crypto.createHmac('sha256', secret).update(signedPayload).digest('hex');
+  return {
+    signatureHeader: `t=${timestampSec},v1=${digest}`,
+    timestamp: timestampSec,
+    digest,
+  };
+}
+
+export function verifyHmacSignature(
+  secret: string,
+  payloadString: string,
+  signatureHeader: string,
+  maxSkewSec = 300,
+  nowSec = Math.floor(Date.now() / 1000)
+): { valid: boolean; reason?: string } {
+  if (!signatureHeader) return { valid: false, reason: 'Assinatura HMAC ausente.' };
+  const parts = Object.fromEntries(
+    signatureHeader
+      .split(',')
+      .map((kv) => kv.trim().split('='))
+      .filter((pair) => pair.length === 2)
+  );
+  const t = Number(parts['t']);
+  const v1 = parts['v1'];
+  if (!Number.isFinite(t) || !v1) {
+    return { valid: false, reason: 'Formato de assinatura HMAC inválido.' };
+  }
+  if (Math.abs(nowSec - t) > maxSkewSec) {
+    return { valid: false, reason: 'Timestamp expirado (protecção contra replay attack).' };
+  }
+  const expected = crypto.createHmac('sha256', secret).update(`${t}.${payloadString}`).digest('hex');
+  const candidateBuf = Buffer.from(v1, 'hex');
+  const expectedBuf = Buffer.from(expected, 'hex');
+  if (candidateBuf.length !== expectedBuf.length) {
+    return { valid: false, reason: 'Assinatura HMAC inválida.' };
+  }
+  const valid = crypto.timingSafeEqual(candidateBuf, expectedBuf);
+  return valid ? { valid: true } : { valid: false, reason: 'Assinatura HMAC não corresponde.' };
+}
+
+// RFC 6238 TOTP (Base32)
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+export function base32Encode(buffer: Buffer): string {
+  let bits = 0;
+  let value = 0;
+  let output = '';
+  for (const byte of buffer) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return output;
+}
+
+export function base32Decode(input: string): Buffer {
+  const clean = input.toUpperCase().replace(/[^A-Z2-7]/g, '');
+  let bits = 0;
+  let value = 0;
+  const bytes: number[] = [];
+  for (const char of clean) {
+    const idx = BASE32_ALPHABET.indexOf(char);
+    if (idx === -1) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+export function generateTotpSecret(): string {
+  return base32Encode(crypto.randomBytes(20));
+}
+
+export function generateTotpCode(secret: string, timeMs = Date.now(), stepSec = 30): string {
+  const counter = Math.floor(timeMs / 1000 / stepSec);
+  const counterBuf = Buffer.alloc(8);
+  counterBuf.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
+  counterBuf.writeUInt32BE(counter >>> 0, 4);
+  const key = base32Decode(secret);
+  const hmac = crypto.createHmac('sha1', key).update(counterBuf).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const binary =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
+  return String(binary % 1_000_000).padStart(6, '0');
+}
+
+export function verifyTotpCode(secret: string, code: string, timeMs = Date.now()): boolean {
+  const clean = code.replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(clean)) return false;
+  for (const offset of [-1, 0, 1]) {
+    const expected = generateTotpCode(secret, timeMs + offset * 30_000);
+    if (crypto.timingSafeEqual(Buffer.from(clean), Buffer.from(expected))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildTotpUri(secret: string, email: string, issuer = 'ApiGrade'): string {
+  const label = encodeURIComponent(`${issuer}:${email}`);
+  return `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
+}
+
+// SSRF Protection
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const normalized = ip.replace(/^::ffff:/i, '');
+  const version = net.isIP(normalized);
+  if (version === 4) {
+    const parts = normalized.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (version === 6) {
+    const lower = normalized.toLowerCase();
+    if (lower === '::1' || lower === '::') return true;
+    if (lower.startsWith('fc') || lower.startsWith('fd')) return true;
+    if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) {
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+export function validateExternalUrl(
+  rawUrl: string,
+  options: { requireHttps?: boolean } = {}
+): { ok: true; url: URL } | { ok: false; error: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { ok: false, error: 'URL inválido.' };
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { ok: false, error: 'Apenas protocolos HTTP/HTTPS são permitidos.' };
+  }
+  if (options.requireHttps && parsed.protocol !== 'https:') {
+    return { ok: false, error: 'HTTPS é obrigatório para este destino.' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'Credenciais embutidas no URL não são permitidas.' };
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  const blockedHosts = new Set([
+    'localhost',
+    'localhost.localdomain',
+    'ip6-localhost',
+    'metadata.google.internal',
+    'metadata',
+    '169.254.169.254',
+    '0.0.0.0',
+  ]);
+  if (
+    blockedHosts.has(hostname) ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname.endsWith('.localhost')
+  ) {
+    return { ok: false, error: 'Acesso a endereços internos ou locais bloqueado (protecção SSRF).' };
+  }
+  const bareHost = hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(bareHost) && isPrivateOrReservedIp(bareHost)) {
+    return { ok: false, error: 'Acesso a IPs privados ou reservados bloqueado (protecção SSRF).' };
+  }
+  return { ok: true, url: parsed };
+}
+
+export async function validateExternalUrlWithDns(
+  rawUrl: string,
+  options: { requireHttps?: boolean } = {}
+): Promise<{ ok: true; url: URL } | { ok: false; error: string }> {
+  const staticCheck = validateExternalUrl(rawUrl, options);
+  if (!staticCheck.ok) return staticCheck;
+  const bareHost = staticCheck.url.hostname.replace(/^\[|\]$/g, '');
+  if (!net.isIP(bareHost)) {
+    try {
+      const addresses = await dns.lookup(bareHost, { all: true });
+      for (const addr of addresses) {
+        if (isPrivateOrReservedIp(addr.address)) {
+          return {
+            ok: false,
+            error: 'O domínio resolve para um endereço IP privado ou interno (protecção SSRF).',
+          };
+        }
+      }
+    } catch {
+      // Allow fetch to return a clear network resolution error if DNS fails temporarily
+    }
+  }
+  return staticCheck;
+}
+
+const SENSITIVE_KEY_PATTERN =
+  /(authorization|api[-_]?key|x-apigrade-key|token|secret|password|passwd|cookie|set-cookie|credential|private[-_]?key|bearer)/i;
+
+export function redactHeaders(headers: Record<string, string>): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    result[k] = SENSITIVE_KEY_PATTERN.test(k) ? '[REDACTED]' : v;
+  }
+  return result;
+}
+
+export function redactSensitiveData(input: unknown, depth = 0): unknown {
+  if (depth > 8 || input === null || input === undefined) return input;
+  if (typeof input === 'string') {
+    return input.replace(/(Bearer\s+)[A-Za-z0-9._\-]+/gi, '$1[REDACTED]');
+  }
+  if (Array.isArray(input)) {
+    return input.map((item) => redactSensitiveData(item, depth + 1));
+  }
+  if (typeof input === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+      if (SENSITIVE_KEY_PATTERN.test(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = redactSensitiveData(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return input;
+}

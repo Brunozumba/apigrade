@@ -1,0 +1,729 @@
+import crypto from 'node:crypto';
+import type { Express, NextFunction, Response } from 'express';
+import type { AccountStatus, PlanRecord, PromoCodeRecord, RoleName } from '../shared/types.ts';
+import {
+  ADMIN_COOKIE_NAME,
+  clearSessionCookie,
+  createSessionForUser,
+  getBaseOrigin,
+  getClientIp,
+  requireAdminAuth,
+  resolveSession,
+  verifyCsrf,
+  type AuthedRequest,
+} from './authRoutes.ts';
+import {
+  buildTotpUri,
+  decryptSecret,
+  encryptSecret,
+  generateTotpCode,
+  generateTotpSecret,
+  hashPassword,
+  verifyPassword,
+  verifyTotpCode,
+} from './crypto.ts';
+import {
+  hasPermission,
+  isAdminRole,
+  SlidingWindowRateLimiter,
+  validatePasswordStrength,
+  type Permission,
+} from './engine.ts';
+import { retryDeliveryManually } from './dispatcher.ts';
+import { DEFAULT_PLANS, store, type UserInternal } from './store.ts';
+
+const adminLoginLimiter = new SlidingWindowRateLimiter();
+const VALID_ROLES: RoleName[] = ['super_admin', 'admin', 'support', 'developer', 'user', 'read_only'];
+const VALID_STATUSES: AccountStatus[] = ['active', 'pending', 'suspended', 'blocked', 'deleted'];
+
+function requirePerm(permission: Permission) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    const user = req.currentUser;
+    if (!user || !hasPermission(user.role, permission)) {
+      res.status(403).json({ error: 'Permissões insuficientes para esta operação administrativa.' });
+      return;
+    }
+    next();
+  };
+}
+
+export function registerAdminRoutes(app: Express): void {
+  // Check if first-run Super Admin bootstrap is required
+  app.get('/api/admin/bootstrap-status', (_req, res) => {
+    const hasSuperAdmin = store.hasSuperAdmin();
+    res.json({
+      needsBootstrap: !hasSuperAdmin,
+      platformName: store.state.settings.platformName,
+    });
+  });
+
+  // Generate temporary TOTP secret for first-run Super Admin bootstrap (only works when NO Super Admin exists)
+  app.post('/api/admin/bootstrap/totp-init', verifyCsrf, (req, res) => {
+    if (store.hasSuperAdmin()) {
+      res.status(403).json({ error: 'Bootstrap administrativo já concluído e bloqueado.' });
+      return;
+    }
+    const email = String(req.body?.email ?? 'admin@apigrade.com').trim().toLowerCase();
+    const secret = generateTotpSecret();
+    res.json({
+      secret,
+      otpauthUrl: buildTotpUri(secret, email, 'ApiGrade Admin'),
+      currentCodePreview: generateTotpCode(secret),
+    });
+  });
+
+  // One-time atomic Super Admin bootstrap (locked permanently once claimed)
+  app.post('/api/admin/bootstrap', verifyCsrf, (req, res) => {
+    if (store.hasSuperAdmin()) {
+      res.status(403).json({ error: 'O Super Admin já foi configurado. Esta rota está permanentemente bloqueada.' });
+      return;
+    }
+
+    const fullName = String(req.body?.fullName ?? '').trim();
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const password = String(req.body?.password ?? '');
+    const totpSecret = String(req.body?.totpSecret ?? '').trim().toUpperCase();
+    const totpCode = String(req.body?.totpCode ?? '').trim();
+
+    if (fullName.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Introduza nome e e-mail válidos para o Super Admin.' });
+      return;
+    }
+    const pwdCheck = validatePasswordStrength(password);
+    if (!pwdCheck.valid) {
+      res.status(400).json({ error: pwdCheck.reason });
+      return;
+    }
+    if (!totpSecret || !verifyTotpCode(totpSecret, totpCode)) {
+      res.status(400).json({
+        error: '2FA obrigatório para Super Admin: valide o código TOTP de 6 dígitos antes de concluir.',
+      });
+      return;
+    }
+
+    const enterprise = store.state.plans.find((p) => p.id === 'enterprise') ?? DEFAULT_PLANS[2];
+    const now = new Date().toISOString();
+    const adminUser: UserInternal = {
+      id: `adm_${crypto.randomBytes(8).toString('hex')}`,
+      fullName,
+      email,
+      passwordHash: hashPassword(password),
+      avatarUrl: null,
+      role: 'super_admin',
+      status: 'active',
+      emailVerified: true,
+      twoFactorEnabled: true,
+      twoFactorSecretEncrypted: encryptSecret(totpSecret),
+      planId: enterprise.id,
+      quotas: {
+        maxPrimaryApis: enterprise.maxPrimaryApis,
+        maxSecondaryPerPrimary: enterprise.maxSecondaryPerPrimary,
+        maxWebhooks: enterprise.maxWebhooks,
+        maxEventsPerMonth: enterprise.maxEventsPerMonth,
+        maxRequestsPerMonth: enterprise.maxRequestsPerMonth,
+      },
+      preferences: {
+        emailAlerts: true,
+        webhookFailureAlerts: true,
+        timezone: 'Europe/Lisbon',
+      },
+      firebaseUid: null,
+      failedLoginCount: 0,
+      lockedUntil: null,
+      createdAt: now,
+      lastLoginAt: now,
+      lastActivityAt: now,
+    };
+
+    store.state.users.push(adminUser);
+    createSessionForUser(req, res, adminUser, 'admin');
+    store.addAudit({
+      actorId: adminUser.id,
+      actorEmail: adminUser.email,
+      actorRole: 'super_admin',
+      scope: 'admin',
+      action: 'admin.bootstrap_completed',
+      targetType: 'user',
+      targetId: adminUser.id,
+      metadata: { twoFactorEnforced: true },
+      ipAddress: getClientIp(req),
+    });
+
+    res.status(201).json({ admin: store.toPublicUser(adminUser) });
+  });
+
+  // Independent Admin Login (strictly separate session cookie, mandatory 2FA for super_admin)
+  app.post('/api/admin/login', verifyCsrf, (req, res) => {
+    const ip = getClientIp(req);
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const password = String(req.body?.password ?? '');
+    const totpCode = String(req.body?.totpCode ?? '').trim();
+
+    const rate = adminLoginLimiter.check(`admin_login:${ip}:${email}`, 10, 60_000);
+    if (!rate.allowed) {
+      res.status(429).json({ error: `Demasiadas tentativas administrativas. Aguarde ${rate.retryAfterSec}s.` });
+      return;
+    }
+
+    const user = store.state.users.find(
+      (u) => u.email === email && isAdminRole(u.role) && u.status !== 'deleted'
+    );
+
+    const recordAttempt = (success: boolean, reason: string) => {
+      store.state.loginAttempts.unshift({
+        id: `att_${crypto.randomBytes(6).toString('hex')}`,
+        email,
+        ipAddress: ip,
+        scope: 'admin',
+        success,
+        reason,
+        createdAt: new Date().toISOString(),
+      });
+      if (store.state.loginAttempts.length > 300) store.state.loginAttempts.length = 300;
+      store.save();
+    };
+
+    if (!user || !verifyPassword(password, user.passwordHash)) {
+      if (user) {
+        user.failedLoginCount += 1;
+        if (user.failedLoginCount >= 5) {
+          user.lockedUntil = new Date(Date.now() + 15 * 60_000).toISOString();
+          user.failedLoginCount = 0;
+        }
+      }
+      recordAttempt(false, 'Credenciais administrativas inválidas');
+      res.status(401).json({ error: 'Credenciais administrativas inválidas.' });
+      return;
+    }
+
+    if (user.lockedUntil && Date.parse(user.lockedUntil) > Date.now()) {
+      recordAttempt(false, 'Conta administrativa bloqueada');
+      res.status(423).json({ error: 'Conta administrativa temporariamente bloqueada.' });
+      return;
+    }
+
+    if (user.status !== 'active') {
+      recordAttempt(false, `Conta ${user.status}`);
+      res.status(403).json({ error: 'Conta administrativa inactiva.' });
+      return;
+    }
+
+    if (user.twoFactorEnabled && user.twoFactorSecretEncrypted) {
+      if (!totpCode) {
+        res.json({ requires2fa: true, message: 'Código 2FA obrigatório para acesso administrativo.' });
+        return;
+      }
+      const secret = decryptSecret(user.twoFactorSecretEncrypted);
+      if (!verifyTotpCode(secret, totpCode)) {
+        recordAttempt(false, 'Código 2FA administrativo inválido');
+        res.status(401).json({ error: 'Código 2FA inválido.' });
+        return;
+      }
+    }
+
+    user.failedLoginCount = 0;
+    user.lockedUntil = null;
+    recordAttempt(true, 'Login administrativo bem-sucedido');
+    createSessionForUser(req, res, user, 'admin');
+
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'admin',
+      action: 'admin.login',
+      targetType: 'session',
+      targetId: user.id,
+      metadata: {},
+      ipAddress: ip,
+    });
+
+    res.json({ admin: store.toPublicUser(user) });
+  });
+
+  app.post('/api/admin/logout', verifyCsrf, (req, res) => {
+    clearSessionCookie(req, res, ADMIN_COOKIE_NAME);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/me', (req, res) => {
+    const resolved = resolveSession(req, 'admin');
+    if (!resolved) {
+      res.json({ authenticated: false, admin: null });
+      return;
+    }
+    res.json({ authenticated: true, admin: store.toPublicUser(resolved.user) });
+  });
+
+  // Global Platform Overview
+  app.get('/api/admin/overview', requireAdminAuth, requirePerm('admin:read_overview'), (_req, res) => {
+    const activeUsers = store.state.users.filter((u) => u.status === 'active').length;
+    const totalUsers = store.state.users.filter((u) => u.status !== 'deleted').length;
+    const totalPrimaryApis = store.state.primaryApis.length;
+    const totalSecondaryApis = store.state.secondaryApis.length;
+    const totalWebhooks = store.state.webhooks.length;
+    const totalRequests = store.state.requestLogs.length;
+    const totalDeliveries = store.state.deliveryLogs.length;
+    const failedDeliveries = store.state.deliveryLogs.filter((d) => d.status !== 'delivered').length;
+    const deadLetters = store.state.deliveryLogs.filter((d) => d.status === 'dead_letter').length;
+    const suspiciousLogins = store.state.loginAttempts.filter((a) => !a.success).slice(0, 20);
+    const totalRevenueEur = store.state.invoices
+      .filter((i) => i.status === 'paid')
+      .reduce((sum, i) => sum + i.amountEur, 0);
+
+    res.json({
+      stats: {
+        totalUsers,
+        activeUsers,
+        totalPrimaryApis,
+        totalSecondaryApis,
+        totalWebhooks,
+        totalRequests,
+        totalDeliveries,
+        failedDeliveries,
+        deadLetters,
+        totalRevenueEur,
+        openSupportTickets: store.state.supportTickets.filter((t) => t.status !== 'resolved').length,
+      },
+      suspiciousLogins,
+      settings: store.state.settings,
+    });
+  });
+
+  // User Management (Never exposes password hashes or primary API secrets!)
+  app.get('/api/admin/users', requireAdminAuth, requirePerm('admin:read_users'), (req, res) => {
+    const q = String(req.query.q ?? '').trim().toLowerCase();
+    const users = store.state.users
+      .filter((u) => u.status !== 'deleted')
+      .filter((u) => {
+        if (!q) return true;
+        return (
+          u.fullName.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          u.id.toLowerCase().includes(q)
+        );
+      })
+      .map((u) => ({
+        ...store.toPublicUser(u),
+        usage: {
+          primaryApis: store.state.primaryApis.filter((p) => p.ownerId === u.id).length,
+          secondaryApis: store.state.secondaryApis.filter((s) => s.ownerId === u.id).length,
+          webhooks: store.state.webhooks.filter((w) => w.ownerId === u.id).length,
+          requests: store.state.requestLogs.filter((r) => r.ownerId === u.id).length,
+        },
+      }));
+    res.json({ users });
+  });
+
+  app.patch(
+    '/api/admin/users/:id/status',
+    verifyCsrf,
+    requireAdminAuth,
+    requirePerm('admin:manage_users'),
+    (req: AuthedRequest, res) => {
+      const actor = req.currentUser!;
+      const target = store.state.users.find((u) => u.id === req.params.id);
+      if (!target) {
+        res.status(404).json({ error: 'Utilizador não encontrado.' });
+        return;
+      }
+      if (target.id === actor.id) {
+        res.status(400).json({ error: 'Não pode alterar o estado da sua própria conta administrativa.' });
+        return;
+      }
+      if (target.role === 'super_admin' && actor.role !== 'super_admin') {
+        res.status(403).json({ error: 'Apenas um Super Admin pode gerir outro Super Admin.' });
+        return;
+      }
+      const nextStatus = req.body?.status as AccountStatus;
+      if (!VALID_STATUSES.includes(nextStatus)) {
+        res.status(400).json({ error: 'Estado de conta inválido.' });
+        return;
+      }
+      const prevStatus = target.status;
+      target.status = nextStatus;
+      if (nextStatus === 'active') {
+        target.lockedUntil = null;
+        target.failedLoginCount = 0;
+      }
+      if (nextStatus === 'suspended' || nextStatus === 'blocked') {
+        for (const s of store.state.sessions) {
+          if (s.userId === target.id && !s.revokedAt) s.revokedAt = new Date().toISOString();
+        }
+      }
+      store.addAudit({
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        scope: 'admin',
+        action: 'admin.user_status_changed',
+        targetType: 'user',
+        targetId: target.id,
+        metadata: { from: prevStatus, to: nextStatus, targetEmail: target.email },
+        ipAddress: getClientIp(req),
+      });
+      res.json({ user: store.toPublicUser(target) });
+    }
+  );
+
+  app.patch(
+    '/api/admin/users/:id/role',
+    verifyCsrf,
+    requireAdminAuth,
+    requirePerm('admin:manage_roles'),
+    (req: AuthedRequest, res) => {
+      const actor = req.currentUser!;
+      const target = store.state.users.find((u) => u.id === req.params.id);
+      if (!target) {
+        res.status(404).json({ error: 'Utilizador não encontrado.' });
+        return;
+      }
+      if (target.id === actor.id) {
+        res.status(400).json({ error: 'Não pode alterar o seu próprio nível de acesso.' });
+        return;
+      }
+      const nextRole = req.body?.role as RoleName;
+      if (!VALID_ROLES.includes(nextRole)) {
+        res.status(400).json({ error: 'Nível de permissão RBAC inválido.' });
+        return;
+      }
+      const prevRole = target.role;
+      target.role = nextRole;
+      store.addAudit({
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        scope: 'admin',
+        action: 'admin.user_role_changed',
+        targetType: 'user',
+        targetId: target.id,
+        metadata: { from: prevRole, to: nextRole, targetEmail: target.email },
+        ipAddress: getClientIp(req),
+      });
+      res.json({ user: store.toPublicUser(target) });
+    }
+  );
+
+  app.patch(
+    '/api/admin/users/:id/quotas',
+    verifyCsrf,
+    requireAdminAuth,
+    requirePerm('admin:manage_users'),
+    (req: AuthedRequest, res) => {
+      const actor = req.currentUser!;
+      const target = store.state.users.find((u) => u.id === req.params.id);
+      if (!target) {
+        res.status(404).json({ error: 'Utilizador não encontrado.' });
+        return;
+      }
+      const q = req.body?.quotas ?? {};
+      target.quotas = {
+        maxPrimaryApis: Math.max(1, Number(q.maxPrimaryApis) || target.quotas.maxPrimaryApis),
+        maxSecondaryPerPrimary: Math.max(1, Math.min(10, Number(q.maxSecondaryPerPrimary) || target.quotas.maxSecondaryPerPrimary)),
+        maxWebhooks: Math.max(1, Number(q.maxWebhooks) || target.quotas.maxWebhooks),
+        maxEventsPerMonth: Math.max(100, Number(q.maxEventsPerMonth) || target.quotas.maxEventsPerMonth),
+        maxRequestsPerMonth: Math.max(100, Number(q.maxRequestsPerMonth) || target.quotas.maxRequestsPerMonth),
+      };
+      store.addAudit({
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        scope: 'admin',
+        action: 'admin.user_quotas_updated',
+        targetType: 'user',
+        targetId: target.id,
+        metadata: { quotas: target.quotas },
+        ipAddress: getClientIp(req),
+      });
+      res.json({ user: store.toPublicUser(target) });
+    }
+  );
+
+  app.post(
+    '/api/admin/users/:id/revoke-sessions',
+    verifyCsrf,
+    requireAdminAuth,
+    requirePerm('admin:manage_users'),
+    (req: AuthedRequest, res) => {
+      const actor = req.currentUser!;
+      const target = store.state.users.find((u) => u.id === req.params.id);
+      if (!target) {
+        res.status(404).json({ error: 'Utilizador não encontrado.' });
+        return;
+      }
+      const now = new Date().toISOString();
+      let revoked = 0;
+      for (const s of store.state.sessions) {
+        if (s.userId === target.id && !s.revokedAt) {
+          s.revokedAt = now;
+          revoked += 1;
+        }
+      }
+      store.addAudit({
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        scope: 'admin',
+        action: 'admin.user_sessions_revoked',
+        targetType: 'user',
+        targetId: target.id,
+        metadata: { revokedCount: revoked },
+        ipAddress: getClientIp(req),
+      });
+      res.json({ revokedCount: revoked });
+    }
+  );
+
+  // Platform Operations (All APIs, Webhooks, Deliveries — metadata only, zero credentials!)
+  app.get('/api/admin/platform', requireAdminAuth, requirePerm('admin:read_platform'), (req, res) => {
+    const origin = getBaseOrigin(req);
+    const ownerMap = new Map(store.state.users.map((u) => [u.id, u.email]));
+    res.json({
+      primaryApis: store.state.primaryApis.map((p) => ({
+        ...store.toPublicPrimaryApi(p, origin),
+        ownerEmail: ownerMap.get(p.ownerId) ?? 'desconhecido',
+      })),
+      secondaryApis: store.state.secondaryApis.map((s) => ({
+        ...store.toPublicSecondaryApi(s, origin),
+        ownerEmail: ownerMap.get(s.ownerId) ?? 'desconhecido',
+      })),
+      webhooks: store.state.webhooks.map((w) => ({
+        ...store.toPublicWebhook(w, origin),
+        ownerEmail: ownerMap.get(w.ownerId) ?? 'desconhecido',
+      })),
+      deliveries: store.state.deliveryLogs.slice(0, 100),
+      requestLogs: store.state.requestLogs.slice(0, 100),
+      supportTickets: store.state.supportTickets,
+    });
+  });
+
+  app.post(
+    '/api/admin/primary-apis/:id/toggle-suspend',
+    verifyCsrf,
+    requireAdminAuth,
+    requirePerm('admin:suspend_integrations'),
+    (req: AuthedRequest, res) => {
+      const actor = req.currentUser!;
+      const api = store.state.primaryApis.find((p) => p.id === req.params.id);
+      if (!api) {
+        res.status(404).json({ error: 'Integração não encontrada.' });
+        return;
+      }
+      api.status = api.status === 'active' ? 'suspended' : 'active';
+      api.updatedAt = new Date().toISOString();
+      store.addAudit({
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        scope: 'admin',
+        action: 'admin.integration_status_toggled',
+        targetType: 'primary_api',
+        targetId: api.id,
+        metadata: { status: api.status, name: api.name },
+        ipAddress: getClientIp(req),
+      });
+      res.json({ primaryApi: store.toPublicPrimaryApi(api, getBaseOrigin(req)) });
+    }
+  );
+
+  app.post(
+    '/api/admin/deliveries/:id/retry',
+    verifyCsrf,
+    requireAdminAuth,
+    requirePerm('admin:suspend_integrations'),
+    async (req: AuthedRequest, res) => {
+      const result = await retryDeliveryManually(req.currentUser!.id, String(req.params.id), true);
+      if (!result.ok) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.json({ delivery: result.delivery });
+    }
+  );
+
+  app.patch(
+    '/api/admin/support-tickets/:id',
+    verifyCsrf,
+    requireAdminAuth,
+    requirePerm('admin:read_users'),
+    (req: AuthedRequest, res) => {
+      const ticket = store.state.supportTickets.find((t) => t.id === req.params.id);
+      if (!ticket) {
+        res.status(404).json({ error: 'Ticket não encontrado.' });
+        return;
+      }
+      if (['open', 'in_progress', 'resolved'].includes(req.body?.status)) {
+        ticket.status = req.body.status;
+      }
+      if (typeof req.body?.adminReply === 'string') {
+        ticket.adminReply = req.body.adminReply.trim().slice(0, 2000);
+      }
+      ticket.updatedAt = new Date().toISOString();
+      store.save();
+      res.json({ ticket });
+    }
+  );
+
+  // Commercial Management (Plans, Promo Codes, Invoices)
+  app.get('/api/admin/commercial', requireAdminAuth, requirePerm('admin:manage_billing'), (_req, res) => {
+    res.json({
+      plans: store.state.plans,
+      promoCodes: store.state.promoCodes,
+      invoices: store.state.invoices,
+    });
+  });
+
+  app.post(
+    '/api/admin/plans',
+    verifyCsrf,
+    requireAdminAuth,
+    requirePerm('admin:manage_billing'),
+    (req: AuthedRequest, res) => {
+      const actor = req.currentUser!;
+      const name = String(req.body?.name ?? '').trim();
+      if (name.length < 2) {
+        res.status(400).json({ error: 'Nome do plano obrigatório.' });
+        return;
+      }
+      const plan: PlanRecord = {
+        id: String(req.body?.id ?? name.toLowerCase().replace(/[^a-z0-9]+/g, '_')).slice(0, 40),
+        name: name.slice(0, 80),
+        audience: String(req.body?.audience ?? 'Para equipas profissionais').trim().slice(0, 120),
+        priceMonthlyEur: Math.max(0, Number(req.body?.priceMonthlyEur) || 0),
+        maxPrimaryApis: Math.max(1, Number(req.body?.maxPrimaryApis) || 5),
+        maxSecondaryPerPrimary: Math.max(1, Math.min(10, Number(req.body?.maxSecondaryPerPrimary) || 10)),
+        maxWebhooks: Math.max(1, Number(req.body?.maxWebhooks) || 20),
+        maxEventsPerMonth: Math.max(1000, Number(req.body?.maxEventsPerMonth) || 100_000),
+        maxRequestsPerMonth: Math.max(1000, Number(req.body?.maxRequestsPerMonth) || 200_000),
+        trialDays: Math.max(0, Number(req.body?.trialDays) || 0),
+        active: true,
+      };
+      const existingIdx = store.state.plans.findIndex((p) => p.id === plan.id);
+      if (existingIdx >= 0) {
+        store.state.plans[existingIdx] = plan;
+      } else {
+        store.state.plans.push(plan);
+      }
+      store.addAudit({
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        scope: 'admin',
+        action: 'admin.plan_saved',
+        targetType: 'plan',
+        targetId: plan.id,
+        metadata: { name: plan.name, priceMonthlyEur: plan.priceMonthlyEur },
+        ipAddress: getClientIp(req),
+      });
+      res.status(201).json({ plan });
+    }
+  );
+
+  app.post(
+    '/api/admin/promo-codes',
+    verifyCsrf,
+    requireAdminAuth,
+    requirePerm('admin:manage_billing'),
+    (req: AuthedRequest, res) => {
+      const actor = req.currentUser!;
+      const code = String(req.body?.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+      const discountPercent = Math.max(1, Math.min(100, Number(req.body?.discountPercent) || 10));
+      const maxUses = Math.max(1, Number(req.body?.maxUses) || 50);
+      if (code.length < 3) {
+        res.status(400).json({ error: 'Código promocional deve ter pelo menos 3 caracteres.' });
+        return;
+      }
+      const promo: PromoCodeRecord = {
+        id: `promo_${crypto.randomBytes(4).toString('hex')}`,
+        code,
+        discountPercent,
+        maxUses,
+        usesCount: 0,
+        expiresAt: typeof req.body?.expiresAt === 'string' && req.body.expiresAt ? req.body.expiresAt : null,
+        active: true,
+        createdAt: new Date().toISOString(),
+      };
+      store.state.promoCodes.unshift(promo);
+      store.addAudit({
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        scope: 'admin',
+        action: 'admin.promo_created',
+        targetType: 'promo_code',
+        targetId: promo.id,
+        metadata: { code: promo.code, discountPercent },
+        ipAddress: getClientIp(req),
+      });
+      res.status(201).json({ promo });
+    }
+  );
+
+  // Audit & Security Logs
+  app.get('/api/admin/audit-logs', requireAdminAuth, requirePerm('admin:read_audit'), (_req, res) => {
+    res.json({
+      auditLogs: store.state.auditLogs.slice(0, 200),
+      loginAttempts: store.state.loginAttempts.slice(0, 100),
+    });
+  });
+
+  // Platform Settings (Super Admin)
+  app.get('/api/admin/settings', requireAdminAuth, requirePerm('admin:read_overview'), (_req, res) => {
+    res.json({ settings: store.state.settings });
+  });
+
+  app.patch(
+    '/api/admin/settings',
+    verifyCsrf,
+    requireAdminAuth,
+    requirePerm('admin:manage_settings'),
+    (req: AuthedRequest, res) => {
+      const actor = req.currentUser!;
+      const s = store.state.settings;
+      if (typeof req.body?.platformName === 'string' && req.body.platformName.trim()) {
+        s.platformName = req.body.platformName.trim().slice(0, 60);
+      }
+      if (typeof req.body?.supportEmail === 'string' && req.body.supportEmail.includes('@')) {
+        s.supportEmail = req.body.supportEmail.trim().slice(0, 120);
+      }
+      if (typeof req.body?.smtpFrom === 'string' && req.body.smtpFrom.includes('@')) {
+        s.smtpFrom = req.body.smtpFrom.trim().slice(0, 120);
+      }
+      if (typeof req.body?.maintenanceMode === 'boolean') s.maintenanceMode = req.body.maintenanceMode;
+      if (typeof req.body?.maxLoginAttempts === 'number') {
+        s.maxLoginAttempts = Math.max(3, Math.min(20, req.body.maxLoginAttempts));
+      }
+      if (typeof req.body?.lockoutMinutes === 'number') {
+        s.lockoutMinutes = Math.max(1, Math.min(120, req.body.lockoutMinutes));
+      }
+      if (typeof req.body?.defaultRateLimitPerMin === 'number') {
+        s.defaultRateLimitPerMin = Math.max(10, Math.min(10_000, req.body.defaultRateLimitPerMin));
+      }
+      if (typeof req.body?.defaultWebhookRetries === 'number') {
+        s.defaultWebhookRetries = Math.max(1, Math.min(10, req.body.defaultWebhookRetries));
+      }
+      if (typeof req.body?.webhookTimeoutMs === 'number') {
+        s.webhookTimeoutMs = Math.max(2000, Math.min(30_000, req.body.webhookTimeoutMs));
+      }
+      if (typeof req.body?.enforceHttpsOutbound === 'boolean') {
+        s.enforceHttpsOutbound = req.body.enforceHttpsOutbound;
+      }
+      if (typeof req.body?.notificationsEnabled === 'boolean') {
+        s.notificationsEnabled = req.body.notificationsEnabled;
+      }
+
+      store.addAudit({
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        scope: 'admin',
+        action: 'admin.settings_updated',
+        targetType: 'settings',
+        targetId: 'global',
+        metadata: { maintenanceMode: s.maintenanceMode, enforceHttpsOutbound: s.enforceHttpsOutbound },
+        ipAddress: getClientIp(req),
+      });
+      res.json({ settings: s });
+    }
+  );
+}

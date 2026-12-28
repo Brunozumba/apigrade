@@ -1,0 +1,280 @@
+export type RoleName = 'super_admin' | 'admin' | 'support' | 'developer' | 'user' | 'read_only';
+
+export type AccountStatus = 'active' | 'pending' | 'suspended' | 'blocked' | 'deleted';
+
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+export type PrimaryAuthType = 'none' | 'api_key' | 'bearer' | 'basic' | 'custom_header';
+
+export interface PlanRecord {
+  id: string;
+  name: string;
+  audience: string;
+  priceMonthlyEur: number;
+  maxPrimaryApis: number;
+  maxSecondaryPerPrimary: number;
+  maxWebhooks: number;
+  maxEventsPerMonth: number;
+  maxRequestsPerMonth: number;
+  trialDays: number;
+  active: boolean;
+}
+
+export interface PromoCodeRecord {
+  id: string;
+  code: string;
+  discountPercent: number;
+  maxUses: number;
+  usesCount: number;
+  expiresAt: string | null;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface UserQuotas {
+  maxPrimaryApis: number;
+  maxSecondaryPerPrimary: number;
+  maxWebhooks: number;
+  maxEventsPerMonth: number;
+  maxRequestsPerMonth: number;
+}
+
+export interface UserPublic {
+  id: string;
+  fullName: string;
+  email: string;
+  avatarUrl: string | null;
+  role: RoleName;
+  status: AccountStatus;
+  emailVerified: boolean;
+  twoFactorEnabled: boolean;
+  planId: string;
+  quotas: UserQuotas;
+  preferences: {
+    emailAlerts: boolean;
+    webhookFailureAlerts: boolean;
+    timezone: string;
+  };
+  firebaseUid: string | null;
+  createdAt: string;
+  lastLoginAt: string | null;
+  lastActivityAt: string | null;
+}
+
+export interface SessionPublic {
+  id: string;
+  scope: 'user' | 'admin';
+  userAgent: string;
+  ipAddress: string;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
+export interface PrimaryApiEndpoint {
+  id: string;
+  path: string;
+  method: HttpMethod;
+  description: string;
+}
+
+export interface PrimaryApiPublic {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  baseUrl: string;
+  authType: PrimaryAuthType;
+  authHeaderName: string;
+  hasSecretConfigured: boolean;
+  maskedSecretHint: string;
+  customHeaders: Record<string, string>;
+  allowedMethods: HttpMethod[];
+  defaultParams: Record<string, string>;
+  defaultPayload: string;
+  endpoints: PrimaryApiEndpoint[];
+  inboundWebhookUrl: string;
+  inboundWebhookToken: string;
+  hasWebhookSigningSecret: boolean;
+  pollingEnabled: boolean;
+  pollingIntervalSec: number;
+  pollingEventName: string;
+  lastPolledAt: string | null;
+  lastPollHash: string | null;
+  status: 'active' | 'suspended';
+  secondaryCount: number;
+  totalRequests: number;
+  avgLatencyMs: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SecondaryApiPublic {
+  id: string;
+  ownerId: string;
+  primaryApiId: string;
+  primaryApiName: string;
+  name: string;
+  slug: string;
+  endpointUrl: string;
+  webhookUrl: string;
+  webhookIngestToken: string;
+  keyPrefix: string;
+  status: 'active' | 'inactive';
+  subscribedEvents: string[];
+  allowedMethods: HttpMethod[];
+  rateLimitPerMin: number;
+  totalRequests: number;
+  successCount: number;
+  failureCount: number;
+  avgLatencyMs: number;
+  lastUsedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WebhookPublic {
+  id: string;
+  ownerId: string;
+  name: string;
+  direction: 'outbound' | 'inbound';
+  targetUrl: string;
+  generatedIngestUrl: string;
+  ingestToken: string;
+  primaryApiId: string | null;
+  secondaryApiId: string | null;
+  subscribedEvents: string[];
+  customHeaders: Record<string, string>;
+  authType: 'hmac' | 'bearer' | 'none';
+  signingSecretHint: string;
+  maxRetries: number;
+  retryBackoffMs: number;
+  status: 'active' | 'inactive';
+  deliveredCount: number;
+  failedCount: number;
+  lastTriggeredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EventDefinitionPublic {
+  id: string;
+  ownerId: string | null;
+  eventName: string;
+  category: string;
+  description: string;
+  isSystem: boolean;
+  samplePayload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface DeliveryLogPublic {
+  id: string;
+  ownerId: string;
+  eventName: string;
+  idempotencyKey: string;
+  sourceType: 'api_proxy' | 'webhook_ingest' | 'polling' | 'manual_dispatch' | 'webhook_test';
+  sourceId: string;
+  webhookId: string | null;
+  webhookName: string;
+  secondaryApiId: string | null;
+  targetUrl: string;
+  status: 'delivered' | 'retrying' | 'dead_letter';
+  httpStatus: number;
+  latencyMs: number;
+  attempts: number;
+  maxAttempts: number;
+  nextRetryAt: string | null;
+  requestPayload: Record<string, unknown>;
+  responseBody: string;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RequestLogPublic {
+  id: string;
+  ownerId: string;
+  primaryApiId: string;
+  secondaryApiId: string | null;
+  method: HttpMethod;
+  path: string;
+  httpStatus: number;
+  latencyMs: number;
+  requestHeaders: Record<string, string>;
+  responsePreview: string;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface AuditLogPublic {
+  id: string;
+  actorId: string | null;
+  actorEmail: string;
+  actorRole: string;
+  scope: 'user' | 'admin' | 'security';
+  action: string;
+  targetType: string;
+  targetId: string | null;
+  metadata: Record<string, unknown>;
+  ipAddress: string;
+  createdAt: string;
+}
+
+export interface SupportTicketPublic {
+  id: string;
+  ownerId: string;
+  ownerEmail: string;
+  subject: string;
+  category: 'tecnico' | 'facturacao' | 'seguranca' | 'geral';
+  message: string;
+  status: 'open' | 'in_progress' | 'resolved';
+  adminReply: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PlatformSettings {
+  platformName: string;
+  supportEmail: string;
+  smtpConfigured: boolean;
+  smtpFrom: string;
+  maintenanceMode: boolean;
+  maxLoginAttempts: number;
+  lockoutMinutes: number;
+  defaultRateLimitPerMin: number;
+  defaultWebhookRetries: number;
+  webhookTimeoutMs: number;
+  enforceHttpsOutbound: boolean;
+  notificationsEnabled: boolean;
+}
+
+export interface DashboardMetrics {
+  totalPrimaryApis: number;
+  totalSecondaryApis: number;
+  totalWebhooks: number;
+  totalEventsProcessed: number;
+  totalRequests: number;
+  successfulDeliveries: number;
+  failedDeliveries: number;
+  deadLetterCount: number;
+  successRate: number;
+  avgLatencyMs: number;
+  services: {
+    apiGateway: 'operational' | 'degraded';
+    eventEngine: 'operational' | 'degraded';
+    webhookDispatcher: 'operational' | 'degraded';
+    pollingWorker: 'operational' | 'degraded';
+  };
+  activitySeries: {
+    label: string;
+    requests: number;
+    delivered: number;
+    failed: number;
+  }[];
+  eventBreakdown: {
+    eventName: string;
+    count: number;
+  }[];
+}

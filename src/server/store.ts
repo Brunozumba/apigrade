@@ -1,0 +1,598 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import type {
+  AccountStatus,
+  AuditLogPublic,
+  DeliveryLogPublic,
+  EventDefinitionPublic,
+  HttpMethod,
+  PlanRecord,
+  PlatformSettings,
+  PrimaryApiEndpoint,
+  PrimaryApiPublic,
+  PrimaryAuthType,
+  PromoCodeRecord,
+  RequestLogPublic,
+  RoleName,
+  SecondaryApiPublic,
+  SupportTicketPublic,
+  UserPublic,
+  UserQuotas,
+  WebhookPublic,
+} from '../shared/types.ts';
+import { encryptSecret, hashPassword, maskSecretHint } from './crypto.ts';
+
+export interface UserInternal {
+  id: string;
+  fullName: string;
+  email: string;
+  passwordHash: string;
+  avatarUrl: string | null;
+  role: RoleName;
+  status: AccountStatus;
+  emailVerified: boolean;
+  twoFactorEnabled: boolean;
+  twoFactorSecretEncrypted: string | null;
+  planId: string;
+  quotas: UserQuotas;
+  preferences: {
+    emailAlerts: boolean;
+    webhookFailureAlerts: boolean;
+    timezone: string;
+  };
+  firebaseUid: string | null;
+  failedLoginCount: number;
+  lockedUntil: string | null;
+  createdAt: string;
+  lastLoginAt: string | null;
+  lastActivityAt: string | null;
+}
+
+export interface SessionInternal {
+  id: string;
+  tokenHash: string;
+  userId: string;
+  scope: 'user' | 'admin';
+  userAgent: string;
+  ipAddress: string;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  revokedAt: string | null;
+}
+
+export interface VerificationTokenInternal {
+  tokenHash: string;
+  userId: string;
+  expiresAt: string;
+  usedAt: string | null;
+  createdAt: string;
+}
+
+export interface PasswordResetTokenInternal {
+  tokenHash: string;
+  userId: string;
+  expiresAt: string;
+  usedAt: string | null;
+  createdAt: string;
+}
+
+export interface PrimaryApiInternal {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  baseUrl: string;
+  authType: PrimaryAuthType;
+  authHeaderName: string;
+  secretEncrypted: string;
+  maskedSecretHint: string;
+  customHeaders: Record<string, string>;
+  allowedMethods: HttpMethod[];
+  defaultParams: Record<string, string>;
+  defaultPayload: string;
+  endpoints: PrimaryApiEndpoint[];
+  inboundWebhookToken: string;
+  webhookSigningSecretEncrypted: string;
+  pollingEnabled: boolean;
+  pollingIntervalSec: number;
+  pollingEventName: string;
+  lastPolledAt: string | null;
+  lastPollHash: string | null;
+  status: 'active' | 'suspended';
+  totalRequests: number;
+  totalLatencyMs: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SecondaryApiInternal {
+  id: string;
+  ownerId: string;
+  primaryApiId: string;
+  name: string;
+  slug: string;
+  webhookIngestToken: string;
+  apiKeyHash: string;
+  keyPrefix: string;
+  status: 'active' | 'inactive';
+  subscribedEvents: string[];
+  allowedMethods: HttpMethod[];
+  rateLimitPerMin: number;
+  totalRequests: number;
+  successCount: number;
+  failureCount: number;
+  totalLatencyMs: number;
+  lastUsedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WebhookInternal {
+  id: string;
+  ownerId: string;
+  name: string;
+  direction: 'outbound' | 'inbound';
+  targetUrl: string;
+  ingestToken: string;
+  primaryApiId: string | null;
+  secondaryApiId: string | null;
+  subscribedEvents: string[];
+  customHeaders: Record<string, string>;
+  authType: 'hmac' | 'bearer' | 'none';
+  signingSecretEncrypted: string;
+  signingSecretHint: string;
+  maxRetries: number;
+  retryBackoffMs: number;
+  status: 'active' | 'inactive';
+  deliveredCount: number;
+  failedCount: number;
+  lastTriggeredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BillingInvoiceRecord {
+  id: string;
+  userId: string;
+  planId: string;
+  planName: string;
+  amountEur: number;
+  promoCode: string | null;
+  status: 'paid' | 'trial' | 'pending';
+  createdAt: string;
+}
+
+export interface LoginAttemptRecord {
+  id: string;
+  email: string;
+  ipAddress: string;
+  scope: 'user' | 'admin';
+  success: boolean;
+  reason: string;
+  createdAt: string;
+}
+
+export interface DatabaseState {
+  users: UserInternal[];
+  sessions: SessionInternal[];
+  verificationTokens: VerificationTokenInternal[];
+  passwordResetTokens: PasswordResetTokenInternal[];
+  loginAttempts: LoginAttemptRecord[];
+  plans: PlanRecord[];
+  promoCodes: PromoCodeRecord[];
+  invoices: BillingInvoiceRecord[];
+  primaryApis: PrimaryApiInternal[];
+  secondaryApis: SecondaryApiInternal[];
+  webhooks: WebhookInternal[];
+  eventDefinitions: EventDefinitionPublic[];
+  deliveryLogs: DeliveryLogPublic[];
+  requestLogs: RequestLogPublic[];
+  auditLogs: AuditLogPublic[];
+  supportTickets: SupportTicketPublic[];
+  idempotencyKeys: Record<string, string>;
+  settings: PlatformSettings;
+}
+
+const DATA_DIR = path.resolve(process.cwd(), '.apigrade-data');
+const DATA_FILE = path.join(DATA_DIR, 'state.json');
+
+export const DEFAULT_PLANS: PlanRecord[] = [
+  {
+    id: 'starter',
+    name: 'Starter',
+    audience: 'Para equipas em arranque',
+    priceMonthlyEur: 0,
+    maxPrimaryApis: 3,
+    maxSecondaryPerPrimary: 10,
+    maxWebhooks: 10,
+    maxEventsPerMonth: 25_000,
+    maxRequestsPerMonth: 50_000,
+    trialDays: 0,
+    active: true,
+  },
+  {
+    id: 'growth',
+    name: 'Growth',
+    audience: 'Para operações em escala',
+    priceMonthlyEur: 49,
+    maxPrimaryApis: 15,
+    maxSecondaryPerPrimary: 10,
+    maxWebhooks: 50,
+    maxEventsPerMonth: 500_000,
+    maxRequestsPerMonth: 1_000_000,
+    trialDays: 14,
+    active: true,
+  },
+  {
+    id: 'enterprise',
+    name: 'Enterprise',
+    audience: 'Para infraestrutura crítica',
+    priceMonthlyEur: 199,
+    maxPrimaryApis: 100,
+    maxSecondaryPerPrimary: 10,
+    maxWebhooks: 500,
+    maxEventsPerMonth: 10_000_000,
+    maxRequestsPerMonth: 25_000_000,
+    trialDays: 30,
+    active: true,
+  },
+];
+
+const SYSTEM_EVENTS: EventDefinitionPublic[] = [
+  {
+    id: 'evt_sys_payment_created',
+    ownerId: null,
+    eventName: 'payment.created',
+    category: 'Pagamentos',
+    description: 'Emitido quando uma nova intenção de pagamento é iniciada na API principal.',
+    isSystem: true,
+    samplePayload: { payment_id: 'pay_9021', amount: 14900, currency: 'EUR', status: 'pending' },
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'evt_sys_payment_success',
+    ownerId: null,
+    eventName: 'payment.success',
+    category: 'Pagamentos',
+    description: 'Emitido quando um pagamento é liquidado com sucesso.',
+    isSystem: true,
+    samplePayload: { payment_id: 'pay_9021', amount: 14900, currency: 'EUR', status: 'paid' },
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'evt_sys_payment_failed',
+    ownerId: null,
+    eventName: 'payment.failed',
+    category: 'Pagamentos',
+    description: 'Emitido quando uma cobrança é recusada ou falha no processamento.',
+    isSystem: true,
+    samplePayload: { payment_id: 'pay_9022', reason: 'insufficient_funds', status: 'failed' },
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'evt_sys_user_created',
+    ownerId: null,
+    eventName: 'user.created',
+    category: 'Utilizadores',
+    description: 'Emitido aquando da criação de uma nova conta de utilizador.',
+    isSystem: true,
+    samplePayload: { user_id: 'usr_482', email: 'cliente@empresa.pt' },
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'evt_sys_user_updated',
+    ownerId: null,
+    eventName: 'user.updated',
+    category: 'Utilizadores',
+    description: 'Emitido quando o perfil ou permissões de um utilizador são actualizados.',
+    isSystem: true,
+    samplePayload: { user_id: 'usr_482', changed_fields: ['email', 'plan'] },
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'evt_sys_order_created',
+    ownerId: null,
+    eventName: 'order.created',
+    category: 'Encomendas',
+    description: 'Emitido quando uma nova encomenda é registada.',
+    isSystem: true,
+    samplePayload: { order_id: 'ord_771', total_eur: 89.5, items: 3 },
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'evt_sys_order_completed',
+    ownerId: null,
+    eventName: 'order.completed',
+    category: 'Encomendas',
+    description: 'Emitido quando uma encomenda é concluída e entregue.',
+    isSystem: true,
+    samplePayload: { order_id: 'ord_771', status: 'completed' },
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'evt_sys_subscription_created',
+    ownerId: null,
+    eventName: 'subscription.created',
+    category: 'Subscrições',
+    description: 'Emitido quando uma subscrição recorrente é activada.',
+    isSystem: true,
+    samplePayload: { subscription_id: 'sub_301', plan: 'growth', cycle: 'monthly' },
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'evt_sys_subscription_cancelled',
+    ownerId: null,
+    eventName: 'subscription.cancelled',
+    category: 'Subscrições',
+    description: 'Emitido quando uma subscrição é cancelada pelo cliente ou sistema.',
+    isSystem: true,
+    samplePayload: { subscription_id: 'sub_301', cancelled_at: '2026-12-28T10:00:00Z' },
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+
+const DEFAULT_SETTINGS: PlatformSettings = {
+  platformName: 'ApiGrade',
+  supportEmail: 'suporte@apigrade.com',
+  smtpConfigured: Boolean(process.env['SMTP_HOST']),
+  smtpFrom: process.env['SMTP_FROM'] || 'no-reply@apigrade.com',
+  maintenanceMode: false,
+  maxLoginAttempts: 5,
+  lockoutMinutes: 15,
+  defaultRateLimitPerMin: 120,
+  defaultWebhookRetries: 3,
+  webhookTimeoutMs: 8000,
+  enforceHttpsOutbound: true,
+  notificationsEnabled: true,
+};
+
+function createInitialState(): DatabaseState {
+  return {
+    users: [],
+    sessions: [],
+    verificationTokens: [],
+    passwordResetTokens: [],
+    loginAttempts: [],
+    plans: structuredClone(DEFAULT_PLANS),
+    promoCodes: [
+      {
+        id: 'promo_launch20',
+        code: 'APIGRADE20',
+        discountPercent: 20,
+        maxUses: 100,
+        usesCount: 0,
+        expiresAt: null,
+        active: true,
+        createdAt: new Date().toISOString(),
+      },
+    ],
+    invoices: [],
+    primaryApis: [],
+    secondaryApis: [],
+    webhooks: [],
+    eventDefinitions: structuredClone(SYSTEM_EVENTS),
+    deliveryLogs: [],
+    requestLogs: [],
+    auditLogs: [],
+    supportTickets: [],
+    idempotencyKeys: {},
+    settings: { ...DEFAULT_SETTINGS },
+  };
+}
+
+class ApiGradeStore {
+  public state: DatabaseState;
+
+  constructor() {
+    this.state = this.load();
+    this.bootstrapAdminFromEnvIfConfigured();
+  }
+
+  private load(): DatabaseState {
+    try {
+      if (fs.existsSync(DATA_FILE)) {
+        const raw = fs.readFileSync(DATA_FILE, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<DatabaseState>;
+        const initial = createInitialState();
+        return {
+          ...initial,
+          ...parsed,
+          settings: { ...initial.settings, ...(parsed.settings ?? {}) },
+        };
+      }
+    } catch (err) {
+      console.error('Failed to load ApiGrade state file, starting fresh:', err);
+    }
+    return createInitialState();
+  }
+
+  private bootstrapAdminFromEnvIfConfigured(): void {
+    const email = process.env['APIGRADE_ADMIN_BOOTSTRAP_EMAIL']?.trim().toLowerCase();
+    const password = process.env['APIGRADE_ADMIN_BOOTSTRAP_PASSWORD']?.trim();
+    if (!email || !password) return;
+    const exists = this.state.users.some((u) => u.role === 'super_admin');
+    if (exists) return;
+
+    const enterprise = this.state.plans.find((p) => p.id === 'enterprise') ?? DEFAULT_PLANS[2];
+    const now = new Date().toISOString();
+    this.state.users.push({
+      id: `usr_${crypto.randomBytes(8).toString('hex')}`,
+      fullName: 'Super Administrador',
+      email,
+      passwordHash: hashPassword(password),
+      avatarUrl: null,
+      role: 'super_admin',
+      status: 'active',
+      emailVerified: true,
+      twoFactorEnabled: false,
+      twoFactorSecretEncrypted: null,
+      planId: enterprise.id,
+      quotas: {
+        maxPrimaryApis: enterprise.maxPrimaryApis,
+        maxSecondaryPerPrimary: enterprise.maxSecondaryPerPrimary,
+        maxWebhooks: enterprise.maxWebhooks,
+        maxEventsPerMonth: enterprise.maxEventsPerMonth,
+        maxRequestsPerMonth: enterprise.maxRequestsPerMonth,
+      },
+      preferences: {
+        emailAlerts: true,
+        webhookFailureAlerts: true,
+        timezone: 'Europe/Lisbon',
+      },
+      firebaseUid: null,
+      failedLoginCount: 0,
+      lockedUntil: null,
+      createdAt: now,
+      lastLoginAt: null,
+      lastActivityAt: null,
+    });
+    this.save();
+  }
+
+  public save(): void {
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      const tmp = `${DATA_FILE}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
+      fs.renameSync(tmp, DATA_FILE);
+    } catch (err) {
+      console.error('Failed to persist ApiGrade state:', err);
+    }
+  }
+
+  public hasSuperAdmin(): boolean {
+    return this.state.users.some((u) => u.role === 'super_admin' && u.status !== 'deleted');
+  }
+
+  public addAudit(entry: Omit<AuditLogPublic, 'id' | 'createdAt'>): AuditLogPublic {
+    const record: AuditLogPublic = {
+      ...entry,
+      id: `aud_${crypto.randomBytes(6).toString('hex')}`,
+      createdAt: new Date().toISOString(),
+    };
+    this.state.auditLogs.unshift(record);
+    if (this.state.auditLogs.length > 500) {
+      this.state.auditLogs.length = 500;
+    }
+    this.save();
+    return record;
+  }
+
+  public toPublicUser(u: UserInternal): UserPublic {
+    return {
+      id: u.id,
+      fullName: u.fullName,
+      email: u.email,
+      avatarUrl: u.avatarUrl,
+      role: u.role,
+      status: u.status,
+      emailVerified: u.emailVerified,
+      twoFactorEnabled: u.twoFactorEnabled,
+      planId: u.planId,
+      quotas: { ...u.quotas },
+      preferences: { ...u.preferences },
+      firebaseUid: u.firebaseUid,
+      createdAt: u.createdAt,
+      lastLoginAt: u.lastLoginAt,
+      lastActivityAt: u.lastActivityAt,
+    };
+  }
+
+  public toPublicPrimaryApi(api: PrimaryApiInternal, baseOrigin: string): PrimaryApiPublic {
+    const secondaryCount = this.state.secondaryApis.filter((s) => s.primaryApiId === api.id).length;
+    return {
+      id: api.id,
+      ownerId: api.ownerId,
+      name: api.name,
+      description: api.description,
+      baseUrl: api.baseUrl,
+      authType: api.authType,
+      authHeaderName: api.authHeaderName,
+      hasSecretConfigured: Boolean(api.secretEncrypted),
+      maskedSecretHint: api.maskedSecretHint,
+      customHeaders: { ...api.customHeaders },
+      allowedMethods: [...api.allowedMethods],
+      defaultParams: { ...api.defaultParams },
+      defaultPayload: api.defaultPayload,
+      endpoints: api.endpoints.map((e) => ({ ...e })),
+      inboundWebhookUrl: `${baseOrigin}/api/webhooks/ingest/${api.inboundWebhookToken}`,
+      inboundWebhookToken: api.inboundWebhookToken,
+      hasWebhookSigningSecret: Boolean(api.webhookSigningSecretEncrypted),
+      pollingEnabled: api.pollingEnabled,
+      pollingIntervalSec: api.pollingIntervalSec,
+      pollingEventName: api.pollingEventName,
+      lastPolledAt: api.lastPolledAt,
+      lastPollHash: api.lastPollHash,
+      status: api.status,
+      secondaryCount,
+      totalRequests: api.totalRequests,
+      avgLatencyMs: api.totalRequests > 0 ? Math.round(api.totalLatencyMs / api.totalRequests) : 0,
+      createdAt: api.createdAt,
+      updatedAt: api.updatedAt,
+    };
+  }
+
+  public toPublicSecondaryApi(sec: SecondaryApiInternal, baseOrigin: string): SecondaryApiPublic {
+    const parent = this.state.primaryApis.find((p) => p.id === sec.primaryApiId);
+    return {
+      id: sec.id,
+      ownerId: sec.ownerId,
+      primaryApiId: sec.primaryApiId,
+      primaryApiName: parent?.name ?? 'API Principal',
+      name: sec.name,
+      slug: sec.slug,
+      endpointUrl: `${baseOrigin}/v1/${sec.slug}`,
+      webhookUrl: `${baseOrigin}/api/webhooks/ingest/${sec.webhookIngestToken}`,
+      webhookIngestToken: sec.webhookIngestToken,
+      keyPrefix: sec.keyPrefix,
+      status: sec.status,
+      subscribedEvents: [...sec.subscribedEvents],
+      allowedMethods: [...sec.allowedMethods],
+      rateLimitPerMin: sec.rateLimitPerMin,
+      totalRequests: sec.totalRequests,
+      successCount: sec.successCount,
+      failureCount: sec.failureCount,
+      avgLatencyMs: sec.totalRequests > 0 ? Math.round(sec.totalLatencyMs / sec.totalRequests) : 0,
+      lastUsedAt: sec.lastUsedAt,
+      createdAt: sec.createdAt,
+      updatedAt: sec.updatedAt,
+    };
+  }
+
+  public toPublicWebhook(wh: WebhookInternal, baseOrigin: string): WebhookPublic {
+    return {
+      id: wh.id,
+      ownerId: wh.ownerId,
+      name: wh.name,
+      direction: wh.direction,
+      targetUrl: wh.targetUrl,
+      generatedIngestUrl: `${baseOrigin}/api/webhooks/ingest/${wh.ingestToken}`,
+      ingestToken: wh.ingestToken,
+      primaryApiId: wh.primaryApiId,
+      secondaryApiId: wh.secondaryApiId,
+      subscribedEvents: [...wh.subscribedEvents],
+      customHeaders: { ...wh.customHeaders },
+      authType: wh.authType,
+      signingSecretHint: wh.signingSecretHint,
+      maxRetries: wh.maxRetries,
+      retryBackoffMs: wh.retryBackoffMs,
+      status: wh.status,
+      deliveredCount: wh.deliveredCount,
+      failedCount: wh.failedCount,
+      lastTriggeredAt: wh.lastTriggeredAt,
+      createdAt: wh.createdAt,
+      updatedAt: wh.updatedAt,
+    };
+  }
+
+  public updatePrimarySecret(api: PrimaryApiInternal, rawSecret: string): void {
+    api.secretEncrypted = rawSecret ? encryptSecret(rawSecret) : '';
+    api.maskedSecretHint = maskSecretHint(rawSecret);
+  }
+}
+
+export const store = new ApiGradeStore();

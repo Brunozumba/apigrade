@@ -1,0 +1,130 @@
+import type { RoleName } from '../shared/types.ts';
+
+export type Permission =
+  | 'admin:read_overview'
+  | 'admin:read_users'
+  | 'admin:manage_users'
+  | 'admin:manage_roles'
+  | 'admin:read_platform'
+  | 'admin:suspend_integrations'
+  | 'admin:manage_billing'
+  | 'admin:manage_settings'
+  | 'admin:read_audit'
+  | 'user:manage_own_apis'
+  | 'user:read_own_data';
+
+const ROLE_PERMISSIONS: Record<RoleName, Set<Permission>> = {
+  super_admin: new Set<Permission>([
+    'admin:read_overview',
+    'admin:read_users',
+    'admin:manage_users',
+    'admin:manage_roles',
+    'admin:read_platform',
+    'admin:suspend_integrations',
+    'admin:manage_billing',
+    'admin:manage_settings',
+    'admin:read_audit',
+    'user:manage_own_apis',
+    'user:read_own_data',
+  ]),
+  admin: new Set<Permission>([
+    'admin:read_overview',
+    'admin:read_users',
+    'admin:manage_users',
+    'admin:read_platform',
+    'admin:suspend_integrations',
+    'admin:manage_billing',
+    'admin:read_audit',
+    'user:manage_own_apis',
+    'user:read_own_data',
+  ]),
+  support: new Set<Permission>([
+    'admin:read_overview',
+    'admin:read_users',
+    'admin:read_platform',
+    'admin:read_audit',
+    'user:read_own_data',
+  ]),
+  developer: new Set<Permission>([
+    'admin:read_overview',
+    'admin:read_platform',
+    'user:manage_own_apis',
+    'user:read_own_data',
+  ]),
+  user: new Set<Permission>(['user:manage_own_apis', 'user:read_own_data']),
+  read_only: new Set<Permission>(['user:read_own_data']),
+};
+
+export function hasPermission(role: RoleName, permission: Permission): boolean {
+  return ROLE_PERMISSIONS[role]?.has(permission) ?? false;
+}
+
+export function isAdminRole(role: RoleName): boolean {
+  return role === 'super_admin' || role === 'admin' || role === 'support' || role === 'developer';
+}
+
+export function calculateBackoffMs(attempt: number, baseMs = 1000, maxMs = 60_000): number {
+  const safeAttempt = Math.max(1, Math.floor(attempt));
+  const raw = baseMs * Math.pow(2, safeAttempt - 1);
+  return Math.min(raw, maxMs);
+}
+
+export function slugifyEndpointName(baseName: string, index: number): string {
+  const cleaned = baseName
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  const num = String(index).padStart(2, '0');
+  return `${cleaned || 'endpoint'}-${num}`;
+}
+
+export function matchesEventSubscription(subscribedEvents: string[], eventName: string): boolean {
+  if (!eventName) return false;
+  if (!subscribedEvents || subscribedEvents.length === 0) return false;
+  for (const pattern of subscribedEvents) {
+    if (pattern === '*' || pattern === eventName) return true;
+    if (pattern.endsWith('.*')) {
+      const prefix = pattern.slice(0, -1);
+      if (eventName.startsWith(prefix)) return true;
+    }
+  }
+  return false;
+}
+
+export class SlidingWindowRateLimiter {
+  private buckets = new Map<string, number[]>();
+
+  check(key: string, limit: number, windowMs = 60_000, nowMs = Date.now()): {
+    allowed: boolean;
+    remaining: number;
+    retryAfterSec: number;
+  } {
+    const cutoff = nowMs - windowMs;
+    const timestamps = (this.buckets.get(key) ?? []).filter((ts) => ts > cutoff);
+    if (timestamps.length >= limit) {
+      const oldest = timestamps[0] ?? nowMs;
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - nowMs) / 1000));
+      this.buckets.set(key, timestamps);
+      return { allowed: false, remaining: 0, retryAfterSec };
+    }
+    timestamps.push(nowMs);
+    this.buckets.set(key, timestamps);
+    return { allowed: true, remaining: Math.max(0, limit - timestamps.length), retryAfterSec: 0 };
+  }
+}
+
+export function validatePasswordStrength(password: string): { valid: boolean; reason?: string } {
+  if (password.length < 8) {
+    return { valid: false, reason: 'A palavra-passe deve ter pelo menos 8 caracteres.' };
+  }
+  if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/\d/.test(password)) {
+    return {
+      valid: false,
+      reason: 'A palavra-passe deve incluir letras maiúsculas, minúsculas e pelo menos um número.',
+    };
+  }
+  return { valid: true };
+}

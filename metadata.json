@@ -1,0 +1,6 @@
+{
+  "name": "ApiGrade",
+  "description": "Plataforma SaaS profissional de gestão, centralização, distribuição, replicação e monitorização de APIs e Webhooks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

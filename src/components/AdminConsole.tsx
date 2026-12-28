@@ -1,0 +1,970 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Activity,
+  CreditCard,
+  Globe,
+  LogOut,
+  Search,
+  Settings,
+  Shield,
+  ShieldAlert,
+  Users,
+} from 'lucide-react';
+import type {
+  AccountStatus,
+  AuditLogPublic,
+  DeliveryLogPublic,
+  PlanRecord,
+  PlatformSettings,
+  PrimaryApiPublic,
+  PromoCodeRecord,
+  RoleName,
+  SecondaryApiPublic,
+  SupportTicketPublic,
+  UserPublic,
+  WebhookPublic,
+} from '../shared/types';
+import { apiRequest, ApiError, formatDateTime } from '../lib/apiClient';
+
+interface AdminLoginProps {
+  onAdminAuthenticated: (admin: UserPublic) => void;
+  onBackToApp: () => void;
+}
+
+export const AdminLoginView: React.FC<AdminLoginProps> = ({
+  onAdminAuthenticated,
+  onBackToApp,
+}) => {
+  const [checking, setChecking] = useState(true);
+  const [needsBootstrap, setNeedsBootstrap] = useState(false);
+
+  // Bootstrap fields
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [totpSecret, setTotpSecret] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [totpPreview, setTotpPreview] = useState('');
+
+  // Standard admin login
+  const [requires2fa, setRequires2fa] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await apiRequest<{ needsBootstrap: boolean }>('/api/admin/bootstrap-status');
+        setNeedsBootstrap(res.needsBootstrap);
+      } finally {
+        setChecking(false);
+      }
+    })();
+  }, []);
+
+  const initBootstrapTotp = async () => {
+    setError(null);
+    const res = await apiRequest<{ secret: string; currentCodePreview: string }>(
+      '/api/admin/bootstrap/totp-init',
+      { method: 'POST', body: { email: email || 'superadmin@apigrade.com' } }
+    );
+    setTotpSecret(res.secret);
+    setTotpPreview(res.currentCodePreview);
+  };
+
+  const handleBootstrapSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await apiRequest<{ admin: UserPublic }>('/api/admin/bootstrap', {
+        method: 'POST',
+        body: { fullName, email, password, totpSecret, totpCode },
+      });
+      onAdminAuthenticated(res.admin);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Erro na inicialização do Super Admin.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAdminLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await apiRequest<{ admin?: UserPublic; requires2fa?: boolean; message?: string }>(
+        '/api/admin/login',
+        { method: 'POST', body: { email, password, totpCode: requires2fa ? totpCode : undefined } }
+      );
+      if (res.requires2fa) {
+        setRequires2fa(true);
+      } else if (res.admin) {
+        onAdminAuthenticated(res.admin);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Falha na autenticação administrativa.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#0F172A] text-slate-100 flex flex-col justify-center items-center p-6">
+      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-xl p-7 space-y-6">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+          <div className="flex items-center gap-2.5">
+            <Shield className="w-5 h-5 text-blue-400" />
+            <div>
+              <h1 className="font-display text-base font-bold text-white">ApiGrade Administração</h1>
+              <p className="text-xs text-slate-400">Sessão administrativa isolada</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onBackToApp}
+            className="text-xs text-slate-400 hover:text-white"
+          >
+            Voltar
+          </button>
+        </div>
+
+        {error && (
+          <div role="alert" className="p-3 bg-red-950/60 border border-red-800 rounded-lg text-xs text-red-200">
+            {error}
+          </div>
+        )}
+
+        {checking ? (
+          <p className="text-xs text-slate-400 text-center py-6">A verificar estado administrativo...</p>
+        ) : needsBootstrap ? (
+          <form onSubmit={handleBootstrapSubmit} className="space-y-4">
+            <div className="p-3 bg-blue-950/50 border border-blue-800/70 rounded-lg text-xs text-blue-200 space-y-1">
+              <div className="font-semibold text-white">Bootstrap Seguro do Primeiro Super Admin</div>
+              <p>
+                Nenhum Super Admin está configurado ainda. Complete esta inicialização única com 2FA obrigatório; a rota ficará permanentemente bloqueada após a criação.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="boot-name" className="block text-xs font-medium text-slate-300 mb-1">
+                Nome do Super Admin
+              </label>
+              <input
+                id="boot-name"
+                type="text"
+                required
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="Ex: Administrador Principal"
+                className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="boot-email" className="block text-xs font-medium text-slate-300 mb-1">
+                E-mail Administrativo
+              </label>
+              <input
+                id="boot-email"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="admin@apigrade.com"
+                className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="boot-pwd" className="block text-xs font-medium text-slate-300 mb-1">
+                Palavra-passe Forte
+              </label>
+              <input
+                id="boot-pwd"
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Mín. 8 caracteres, maiúscula e número"
+                className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white"
+              />
+            </div>
+
+            <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-slate-200">2FA TOTP Obrigatório (Super Admin)</span>
+                {!totpSecret && (
+                  <button
+                    type="button"
+                    onClick={initBootstrapTotp}
+                    className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs"
+                  >
+                    Gerar Chave 2FA
+                  </button>
+                )}
+              </div>
+              {totpSecret && (
+                <>
+                  <div className="font-mono text-emerald-300 break-all">Chave: {totpSecret}</div>
+                  <div className="font-mono text-slate-400">
+                    Código actual de validação: <strong className="text-white">{totpPreview}</strong>
+                  </div>
+                  <input
+                    type="text"
+                    required
+                    maxLength={6}
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value)}
+                    placeholder="Introduza o código de 6 dígitos"
+                    aria-label="Código 2FA do Super Admin"
+                    className="w-full px-3 py-2 text-sm font-mono bg-slate-900 border border-slate-700 rounded-lg text-white"
+                  />
+                </>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading || !totpSecret}
+              className="w-full py-2.5 px-4 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg"
+            >
+              {loading ? 'A inicializar...' : 'Concluir Bootstrap e Entrar'}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleAdminLogin} className="space-y-4">
+            <div>
+              <label htmlFor="adm-email" className="block text-xs font-medium text-slate-300 mb-1">
+                E-mail Administrativo
+              </label>
+              <input
+                id="adm-email"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="adm-pwd" className="block text-xs font-medium text-slate-300 mb-1">
+                Palavra-passe
+              </label>
+              <input
+                id="adm-pwd"
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white"
+              />
+            </div>
+            {requires2fa && (
+              <div>
+                <label htmlFor="adm-2fa" className="block text-xs font-medium text-slate-300 mb-1">
+                  Código 2FA (6 dígitos)
+                </label>
+                <input
+                  id="adm-2fa"
+                  type="text"
+                  required
+                  maxLength={6}
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono bg-slate-950 border border-slate-700 rounded-lg text-white"
+                />
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-2.5 px-4 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
+            >
+              {loading ? 'A validar...' : 'Entrar na Consola Administrativa'}
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+};
+
+interface AdminDashboardProps {
+  admin: UserPublic;
+  onLogout: () => void;
+  onBackToApp: () => void;
+}
+
+type AdminTab = 'overview' | 'users' | 'platform' | 'commercial' | 'audit' | 'settings';
+
+export const AdminConsole: React.FC<AdminDashboardProps> = ({
+  admin,
+  onLogout,
+  onBackToApp,
+}) => {
+  const [tab, setTab] = useState<AdminTab>('overview');
+  const [overview, setOverview] = useState<{
+    stats: Record<string, number>;
+    suspiciousLogins: Array<{ id: string; email: string; ipAddress: string; reason: string; createdAt: string }>;
+  } | null>(null);
+  const [users, setUsers] = useState<
+    Array<UserPublic & { usage: { primaryApis: number; secondaryApis: number; webhooks: number; requests: number } }>
+  >([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [platformData, setPlatformData] = useState<{
+    primaryApis: Array<PrimaryApiPublic & { ownerEmail: string }>;
+    secondaryApis: Array<SecondaryApiPublic & { ownerEmail: string }>;
+    webhooks: Array<WebhookPublic & { ownerEmail: string }>;
+    deliveries: DeliveryLogPublic[];
+    supportTickets: SupportTicketPublic[];
+  } | null>(null);
+  const [commercial, setCommercial] = useState<{
+    plans: PlanRecord[];
+    promoCodes: PromoCodeRecord[];
+    invoices: Array<{ id: string; planName: string; amountEur: number; status: string; createdAt: string }>;
+  } | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AuditLogPublic[]>([]);
+  const [settings, setSettings] = useState<PlatformSettings | null>(null);
+
+  // Commercial form state
+  const [newPromoCode, setNewPromoCode] = useState('');
+  const [newPromoDiscount, setNewPromoDiscount] = useState(15);
+  const [newPlanName, setNewPlanName] = useState('');
+  const [newPlanPrice, setNewPlanPrice] = useState(99);
+  const [newPlanMaxPri, setNewPlanMaxPri] = useState(25);
+
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{ title: string; run: () => Promise<void> } | null>(null);
+
+  const loadAll = async (q = userSearch) => {
+    try {
+      const [ov, us, pl, au, st] = await Promise.all([
+        apiRequest<{ stats: Record<string, number>; suspiciousLogins: Array<{ id: string; email: string; ipAddress: string; reason: string; createdAt: string }> }>('/api/admin/overview'),
+        apiRequest<{ users: Array<UserPublic & { usage: { primaryApis: number; secondaryApis: number; webhooks: number; requests: number } }> }>(`/api/admin/users?q=${encodeURIComponent(q)}`),
+        apiRequest<{
+          primaryApis: Array<PrimaryApiPublic & { ownerEmail: string }>;
+          secondaryApis: Array<SecondaryApiPublic & { ownerEmail: string }>;
+          webhooks: Array<WebhookPublic & { ownerEmail: string }>;
+          deliveries: DeliveryLogPublic[];
+          supportTickets: SupportTicketPublic[];
+        }>('/api/admin/platform'),
+        apiRequest<{ auditLogs: AuditLogPublic[] }>('/api/admin/audit-logs'),
+        apiRequest<{ settings: PlatformSettings }>('/api/admin/settings'),
+      ]);
+      setOverview(ov);
+      setUsers(us.users);
+      setPlatformData(pl);
+      setAuditLogs(au.auditLogs);
+      setSettings(st.settings);
+
+      if (admin.role === 'super_admin' || admin.role === 'admin') {
+        const com = await apiRequest<{
+          plans: PlanRecord[];
+          promoCodes: PromoCodeRecord[];
+          invoices: Array<{ id: string; planName: string; amountEur: number; status: string; createdAt: string }>;
+        }>('/api/admin/commercial');
+        setCommercial(com);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Erro ao carregar dados administrativos.');
+    }
+  };
+
+  useEffect(() => {
+    void loadAll('');
+  }, []);
+
+  const handleStatusChange = (targetUser: UserPublic, nextStatus: AccountStatus) => {
+    setConfirmAction({
+      title: `Confirmar alteração do estado de ${targetUser.email} para "${nextStatus}"?`,
+      run: async () => {
+        await apiRequest(`/api/admin/users/${targetUser.id}/status`, {
+          method: 'PATCH',
+          body: { status: nextStatus },
+        });
+        setNotice(`Estado de ${targetUser.email} actualizado para ${nextStatus}.`);
+        await loadAll();
+      },
+    });
+  };
+
+  const handleRoleChange = (targetUser: UserPublic, nextRole: RoleName) => {
+    setConfirmAction({
+      title: `Confirmar alteração de permissão RBAC de ${targetUser.email} para "${nextRole}"?`,
+      run: async () => {
+        await apiRequest(`/api/admin/users/${targetUser.id}/role`, {
+          method: 'PATCH',
+          body: { role: nextRole },
+        });
+        setNotice(`Permissão RBAC de ${targetUser.email} actualizada para ${nextRole}.`);
+        await loadAll();
+      },
+    });
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settings) return;
+    setError(null);
+    try {
+      await apiRequest('/api/admin/settings', { method: 'PATCH', body: settings });
+      setNotice('Configurações globais guardadas com auditoria.');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Erro ao guardar configurações.');
+    }
+  };
+
+  const navItems: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
+    { id: 'overview', label: 'Visão Global', icon: <Activity className="w-4 h-4" /> },
+    { id: 'users', label: 'Utilizadores & RBAC', icon: <Users className="w-4 h-4" /> },
+    { id: 'platform', label: 'Plataforma & APIs', icon: <Globe className="w-4 h-4" /> },
+    { id: 'commercial', label: 'Gestão Comercial', icon: <CreditCard className="w-4 h-4" /> },
+    { id: 'audit', label: 'Auditoria & Segurança', icon: <ShieldAlert className="w-4 h-4" /> },
+    { id: 'settings', label: 'Configurações Gerais', icon: <Settings className="w-4 h-4" /> },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] flex">
+      {/* Admin Sidebar */}
+      <aside className="w-60 bg-[#0F172A] text-slate-200 flex flex-col justify-between shrink-0 border-r border-slate-800">
+        <div className="p-4 space-y-6">
+          <div className="px-2 pt-1">
+            <div className="font-display text-base font-bold text-white">ApiGrade Admin</div>
+            <div className="text-[11px] text-slate-400 mt-0.5 font-mono uppercase">{admin.role}</div>
+          </div>
+          <nav className="space-y-1">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg transition-colors text-left ${
+                  tab === item.id
+                    ? 'bg-[#1D4ED8] text-white'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </nav>
+        </div>
+
+        <div className="p-4 border-t border-slate-800 space-y-2 text-xs">
+          <div className="px-2 text-slate-400 truncate">{admin.email}</div>
+          <button
+            type="button"
+            onClick={onBackToApp}
+            className="w-full px-3 py-1.5 text-left text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg"
+          >
+            Ir para Área de Cliente
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="w-full px-3 py-1.5 text-left text-red-300 hover:text-red-200 hover:bg-slate-800 rounded-lg flex items-center gap-2"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Terminar Sessão Admin</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Admin Content */}
+      <main className="flex-1 min-w-0 p-6 lg:p-8 space-y-6">
+        {error && (
+          <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+            {error}
+          </div>
+        )}
+        {notice && (
+          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900">
+            {notice}
+          </div>
+        )}
+
+        {/* TAB: OVERVIEW */}
+        {tab === 'overview' && overview && (
+          <div className="space-y-6">
+            <div>
+              <h1 className="font-display text-2xl font-bold text-slate-900">Visão Global da Plataforma</h1>
+              <p className="text-sm text-slate-600">
+                Monitorização operacional sem exposição de palavras-passe ou credenciais originais de clientes.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white border border-slate-200 rounded-xl p-4">
+                <div className="text-xs text-slate-500">Utilizadores Registados</div>
+                <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">{overview.stats.totalUsers}</div>
+                <div className="text-xs text-slate-500">{overview.stats.activeUsers} activos</div>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-xl p-4">
+                <div className="text-xs text-slate-500">APIs Principais / Secundárias</div>
+                <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
+                  {overview.stats.totalPrimaryApis} / {overview.stats.totalSecondaryApis}
+                </div>
+                <div className="text-xs text-slate-500">{overview.stats.totalWebhooks} Webhooks</div>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-xl p-4">
+                <div className="text-xs text-slate-500">Entregas / DLQ</div>
+                <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
+                  {overview.stats.totalDeliveries} / {overview.stats.deadLetters}
+                </div>
+                <div className="text-xs text-slate-500">{overview.stats.totalRequests} pedidos HTTP</div>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-xl p-4">
+                <div className="text-xs text-slate-500">Receita Facturada</div>
+                <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-emerald-700">
+                  €{(overview.stats.totalRevenueEur || 0).toFixed(2)}
+                </div>
+                <div className="text-xs text-slate-500">{overview.stats.openSupportTickets} tickets abertos</div>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 text-sm font-semibold text-slate-900">
+                Alertas de Acessos Falhados / Suspeitos
+              </div>
+              {overview.suspiciousLogins.length === 0 ? (
+                <div className="p-6 text-xs text-slate-500">Sem tentativas de autenticação suspeitas registadas.</div>
+              ) : (
+                <div className="divide-y divide-slate-100 text-xs">
+                  {overview.suspiciousLogins.map((att) => (
+                    <div key={att.id} className="px-5 py-2.5 flex items-center justify-between gap-4">
+                      <div>
+                        <span className="font-mono text-slate-900">{att.email}</span>
+                        <span className="text-slate-400 mx-2">·</span>
+                        <span className="text-red-700">{att.reason}</span>
+                      </div>
+                      <div className="font-mono text-slate-500">
+                        {att.ipAddress} · {formatDateTime(att.createdAt)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB: USERS */}
+        {tab === 'users' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h1 className="font-display text-2xl font-bold text-slate-900">Gestão de Utilizadores & RBAC</h1>
+              <div className="flex gap-2">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="Pesquisar nome, e-mail ou ID..."
+                    aria-label="Pesquisar utilizadores"
+                    className="pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => loadAll(userSearch)}
+                  className="px-3 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg"
+                >
+                  Pesquisar
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                    <th className="py-3 px-4">Utilizador</th>
+                    <th className="py-3 px-4">Perfil RBAC</th>
+                    <th className="py-3 px-4">Estado</th>
+                    <th className="py-3 px-4">Utilização</th>
+                    <th className="py-3 px-4">Último Acesso</th>
+                    <th className="py-3 px-4 text-right">Controlo</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {users.map((u) => (
+                    <tr key={u.id}>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-slate-900">{u.fullName}</div>
+                        <div className="text-slate-500 font-mono">{u.email} · {u.id}</div>
+                      </td>
+                      <td className="py-3 px-4">
+                        {admin.role === 'super_admin' && u.id !== admin.id ? (
+                          <select
+                            aria-label={`Alterar função de ${u.email}`}
+                            value={u.role}
+                            onChange={(e) => handleRoleChange(u, e.target.value as RoleName)}
+                            className="px-2 py-1 bg-white border border-slate-300 rounded font-mono text-xs"
+                          >
+                            {(['super_admin', 'admin', 'support', 'developer', 'user', 'read_only'] as const).map(
+                              (r) => (
+                                <option key={r} value={r}>
+                                  {r}
+                                </option>
+                              )
+                            )}
+                          </select>
+                        ) : (
+                          <span className="font-mono text-slate-700">{u.role}</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-medium">
+                        <span
+                          className={
+                            u.status === 'active'
+                              ? 'text-emerald-700'
+                              : u.status === 'pending'
+                              ? 'text-amber-700'
+                              : 'text-red-700'
+                          }
+                        >
+                          {u.status}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-slate-600">
+                        {u.usage.primaryApis} pri · {u.usage.secondaryApis} sec · {u.usage.webhooks} wh
+                      </td>
+                      <td className="py-3 px-4 text-slate-500">{formatDateTime(u.lastLoginAt)}</td>
+                      <td className="py-3 px-4 text-right">
+                        {u.id !== admin.id && (admin.role === 'super_admin' || admin.role === 'admin') && (
+                          <div className="inline-flex gap-1.5">
+                            {u.status !== 'active' ? (
+                              <button
+                                type="button"
+                                onClick={() => handleStatusChange(u, 'active')}
+                                className="px-2 py-1 text-emerald-700 border border-emerald-200 rounded hover:bg-emerald-50"
+                              >
+                                Activar
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(u, 'suspended')}
+                                  className="px-2 py-1 text-amber-700 border border-amber-200 rounded hover:bg-amber-50"
+                                >
+                                  Suspender
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(u, 'blocked')}
+                                  className="px-2 py-1 text-red-700 border border-red-200 rounded hover:bg-red-50"
+                                >
+                                  Bloquear
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* TAB: PLATFORM */}
+        {tab === 'platform' && platformData && (
+          <div className="space-y-6">
+            <h1 className="font-display text-2xl font-bold text-slate-900">Monitorização Global de APIs & Webhooks</h1>
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 text-sm font-semibold text-slate-900">
+                APIs Principais Registadas ({platformData.primaryApis.length}) — Credenciais Redigidas
+              </div>
+              {platformData.primaryApis.length === 0 ? (
+                <div className="p-6 text-xs text-slate-500">Nenhuma API principal registada na plataforma.</div>
+              ) : (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                      <th className="py-2.5 px-4">Nome & Proprietário</th>
+                      <th className="py-2.5 px-4">URL</th>
+                      <th className="py-2.5 px-4">Secundárias</th>
+                      <th className="py-2.5 px-4">Estado</th>
+                      <th className="py-2.5 px-4 text-right">Acção</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {platformData.primaryApis.map((api) => (
+                      <tr key={api.id}>
+                        <td className="py-2.5 px-4">
+                          <div className="font-medium text-slate-900">{api.name}</div>
+                          <div className="text-slate-500 font-mono">{api.ownerEmail}</div>
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-slate-600">{api.baseUrl}</td>
+                        <td className="py-2.5 px-4 font-mono tabular-nums">{api.secondaryCount}/10</td>
+                        <td className="py-2.5 px-4 font-medium">
+                          <span className={api.status === 'active' ? 'text-emerald-700' : 'text-red-700'}>
+                            {api.status}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiRequest(`/api/admin/primary-apis/${api.id}/toggle-suspend`, { method: 'POST' });
+                              await loadAll();
+                            }}
+                            className="px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50"
+                          >
+                            {api.status === 'active' ? 'Suspender' : 'Reactivar'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB: COMMERCIAL */}
+        {tab === 'commercial' && commercial && (
+          <div className="space-y-6">
+            <h1 className="font-display text-2xl font-bold text-slate-900">Gestão Comercial — Planos & Promoções</h1>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  await apiRequest('/api/admin/plans', {
+                    method: 'POST',
+                    body: { name: newPlanName, priceMonthlyEur: newPlanPrice, maxPrimaryApis: newPlanMaxPri },
+                  });
+                  setNewPlanName('');
+                  setNotice('Plano comercial guardado.');
+                  await loadAll();
+                }}
+                className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+              >
+                <h2 className="text-sm font-semibold text-slate-900">Criar / Actualizar Plano</h2>
+                <input
+                  type="text"
+                  required
+                  value={newPlanName}
+                  onChange={(e) => setNewPlanName(e.target.value)}
+                  placeholder="Nome do plano (ex: Business)"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+                <div className="grid grid-cols-2 gap-3">
+                  <input
+                    type="number"
+                    value={newPlanPrice}
+                    onChange={(e) => setNewPlanPrice(Number(e.target.value))}
+                    placeholder="Preço EUR/mês"
+                    className="px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                  <input
+                    type="number"
+                    value={newPlanMaxPri}
+                    onChange={(e) => setNewPlanMaxPri(Number(e.target.value))}
+                    placeholder="Máx. APIs Principais"
+                    className="px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <button type="submit" className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg">
+                  Guardar Plano
+                </button>
+              </form>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  await apiRequest('/api/admin/promo-codes', {
+                    method: 'POST',
+                    body: { code: newPromoCode, discountPercent: newPromoDiscount },
+                  });
+                  setNewPromoCode('');
+                  setNotice('Código promocional criado.');
+                  await loadAll();
+                }}
+                className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+              >
+                <h2 className="text-sm font-semibold text-slate-900">Criar Código Promocional</h2>
+                <div className="grid grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    required
+                    value={newPromoCode}
+                    onChange={(e) => setNewPromoCode(e.target.value.toUpperCase())}
+                    placeholder="EX: PRO30"
+                    className="px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={newPromoDiscount}
+                    onChange={(e) => setNewPromoDiscount(Number(e.target.value))}
+                    placeholder="Desconto %"
+                    className="px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <button type="submit" className="px-4 py-2 text-xs font-medium text-white bg-[#0F172A] rounded-lg">
+                  Criar Promoção
+                </button>
+                <div className="pt-2 border-t border-slate-100 text-xs text-slate-600 space-y-1">
+                  {commercial.promoCodes.map((c) => (
+                    <div key={c.id} className="font-mono">
+                      {c.code} — {c.discountPercent}% ({c.usesCount}/{c.maxUses} usos)
+                    </div>
+                  ))}
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* TAB: AUDIT */}
+        {tab === 'audit' && (
+          <div className="space-y-4">
+            <h1 className="font-display text-2xl font-bold text-slate-900">Registo de Auditoria & Segurança</h1>
+            <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                    <th className="py-2.5 px-4">Acção</th>
+                    <th className="py-2.5 px-4">Actor</th>
+                    <th className="py-2.5 px-4">Âmbito</th>
+                    <th className="py-2.5 px-4">IP</th>
+                    <th className="py-2.5 px-4">Data</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {auditLogs.map((a) => (
+                    <tr key={a.id}>
+                      <td className="py-2.5 px-4 font-mono text-slate-900">{a.action}</td>
+                      <td className="py-2.5 px-4 text-slate-700">
+                        {a.actorEmail} ({a.actorRole})
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-slate-500">{a.scope}</td>
+                      <td className="py-2.5 px-4 font-mono text-slate-500">{a.ipAddress}</td>
+                      <td className="py-2.5 px-4 text-slate-500">{formatDateTime(a.createdAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* TAB: SETTINGS */}
+        {tab === 'settings' && settings && (
+          <form onSubmit={handleSaveSettings} className="bg-white border border-slate-200 rounded-xl p-6 max-w-2xl space-y-5">
+            <h1 className="font-display text-xl font-bold text-slate-900">Configurações Gerais da Plataforma</h1>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+              <div>
+                <label htmlFor="set-name" className="block font-medium text-slate-700 mb-1">Nome da Plataforma</label>
+                <input
+                  id="set-name"
+                  type="text"
+                  value={settings.platformName}
+                  onChange={(e) => setSettings({ ...settings, platformName: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="set-email" className="block font-medium text-slate-700 mb-1">E-mail de Suporte</label>
+                <input
+                  id="set-email"
+                  type="email"
+                  value={settings.supportEmail}
+                  onChange={(e) => setSettings({ ...settings, supportEmail: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="set-rate" className="block font-medium text-slate-700 mb-1">Rate Limit Padrão (req/min)</label>
+                <input
+                  id="set-rate"
+                  type="number"
+                  value={settings.defaultRateLimitPerMin}
+                  onChange={(e) => setSettings({ ...settings, defaultRateLimitPerMin: Number(e.target.value) })}
+                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="set-lock" className="block font-medium text-slate-700 mb-1">Tentativas Máx. Login</label>
+                <input
+                  id="set-lock"
+                  type="number"
+                  value={settings.maxLoginAttempts}
+                  onChange={(e) => setSettings({ ...settings, maxLoginAttempts: Number(e.target.value) })}
+                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2.5 pt-3 border-t border-slate-100 text-xs">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={settings.enforceHttpsOutbound}
+                  onChange={(e) => setSettings({ ...settings, enforceHttpsOutbound: e.target.checked })}
+                  className="accent-[#1D4ED8]"
+                />
+                <span>Exigir HTTPS obrigatório para ligações externas e Webhooks</span>
+              </label>
+              <label className="flex items-center gap-2 text-red-700 font-medium">
+                <input
+                  type="checkbox"
+                  checked={settings.maintenanceMode}
+                  onChange={(e) => setSettings({ ...settings, maintenanceMode: e.target.checked })}
+                  className="accent-red-700"
+                />
+                <span>Activar Modo de Manutenção Global (bloqueia acesso de clientes)</span>
+              </label>
+            </div>
+
+            <button
+              type="submit"
+              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
+            >
+              Guardar Configurações Globais
+            </button>
+          </form>
+        )}
+
+        {/* Confirmation Modal for Critical Admin Actions */}
+        {confirmAction && (
+          <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+            <div className="bg-white border border-slate-200 rounded-xl p-6 max-w-md w-full space-y-4">
+              <h2 className="text-sm font-semibold text-slate-900">Confirmação de Operação Crítica</h2>
+              <p className="text-xs text-slate-600">{confirmAction.title}</p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const fn = confirmAction.run;
+                    setConfirmAction(null);
+                    await fn();
+                  }}
+                  className="px-3.5 py-2 text-xs font-medium text-white bg-red-700 hover:bg-red-800 rounded-lg"
+                >
+                  Confirmar Acção
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+};

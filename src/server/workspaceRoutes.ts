@@ -1,0 +1,965 @@
+import crypto from 'node:crypto';
+import type { Express } from 'express';
+import type {
+  DashboardMetrics,
+  EventDefinitionPublic,
+  HttpMethod,
+  PrimaryAuthType,
+  SupportTicketPublic,
+} from '../shared/types.ts';
+import { getBaseOrigin, getClientIp, requireUserAuth, verifyCsrf, type AuthedRequest } from './authRoutes.ts';
+import {
+  encryptSecret,
+  generateOpaqueToken,
+  generatePrefixedKey,
+  maskSecretHint,
+  validateExternalUrl,
+} from './crypto.ts';
+import {
+  dispatchEvent,
+  executeHttpProbe,
+  proxySecondaryApiRequest,
+  retryDeliveryManually,
+  runPollingForPrimaryApi,
+} from './dispatcher.ts';
+import { hasPermission, slugifyEndpointName } from './engine.ts';
+import { store, type PrimaryApiInternal, type SecondaryApiInternal, type WebhookInternal } from './store.ts';
+
+const VALID_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+const VALID_AUTH_TYPES: PrimaryAuthType[] = ['none', 'api_key', 'bearer', 'basic', 'custom_header'];
+
+function parseStringRecord(input: unknown): Record<string, string> {
+  if (!input || typeof input !== 'object') return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+    const key = k.trim();
+    if (key && typeof v === 'string') {
+      out[key] = v.trim();
+    }
+  }
+  return out;
+}
+
+export function registerWorkspaceRoutes(app: Express): void {
+  // Dashboard KPIs & Real Charts
+  app.get('/api/dashboard', requireUserAuth, (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    const primaries = store.state.primaryApis.filter((p) => p.ownerId === uid);
+    const secondaries = store.state.secondaryApis.filter((s) => s.ownerId === uid);
+    const webhooks = store.state.webhooks.filter((w) => w.ownerId === uid);
+    const deliveries = store.state.deliveryLogs.filter((d) => d.ownerId === uid);
+    const requests = store.state.requestLogs.filter((r) => r.ownerId === uid);
+
+    const successfulDeliveries = deliveries.filter((d) => d.status === 'delivered').length;
+    const failedDeliveries = deliveries.filter((d) => d.status !== 'delivered').length;
+    const deadLetterCount = deliveries.filter((d) => d.status === 'dead_letter').length;
+    const totalDeliveries = deliveries.length;
+    const successRate =
+      totalDeliveries > 0 ? Math.round((successfulDeliveries / totalDeliveries) * 1000) / 10 : 100;
+
+    const allLatencies = [
+      ...requests.map((r) => r.latencyMs),
+      ...deliveries.filter((d) => d.latencyMs > 0).map((d) => d.latencyMs),
+    ];
+    const avgLatencyMs =
+      allLatencies.length > 0
+        ? Math.round(allLatencies.reduce((acc, v) => acc + v, 0) / allLatencies.length)
+        : 0;
+
+    // 7-hour real activity series bucketed from actual logs
+    const now = Date.now();
+    const activitySeries = Array.from({ length: 7 }, (_, i) => {
+      const slotEnd = now - (6 - i) * 3_600_000;
+      const slotStart = slotEnd - 3_600_000;
+      const d = new Date(slotEnd);
+      const label = `${String(d.getHours()).padStart(2, '0')}h`;
+      const slotRequests = requests.filter((r) => {
+        const ts = Date.parse(r.createdAt);
+        return ts > slotStart && ts <= slotEnd;
+      }).length;
+      const slotDelivered = deliveries.filter((x) => {
+        const ts = Date.parse(x.createdAt);
+        return ts > slotStart && ts <= slotEnd && x.status === 'delivered';
+      }).length;
+      const slotFailed = deliveries.filter((x) => {
+        const ts = Date.parse(x.createdAt);
+        return ts > slotStart && ts <= slotEnd && x.status !== 'delivered';
+      }).length;
+      return { label, requests: slotRequests, delivered: slotDelivered, failed: slotFailed };
+    });
+
+    const eventCounts = new Map<string, number>();
+    for (const d of deliveries) {
+      eventCounts.set(d.eventName, (eventCounts.get(d.eventName) ?? 0) + 1);
+    }
+    const eventBreakdown = Array.from(eventCounts.entries())
+      .map(([eventName, count]) => ({ eventName, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+
+    const metrics: DashboardMetrics = {
+      totalPrimaryApis: primaries.length,
+      totalSecondaryApis: secondaries.length,
+      totalWebhooks: webhooks.length,
+      totalEventsProcessed: deliveries.length,
+      totalRequests: requests.length,
+      successfulDeliveries,
+      failedDeliveries,
+      deadLetterCount,
+      successRate,
+      avgLatencyMs,
+      services: {
+        apiGateway: 'operational',
+        eventEngine: 'operational',
+        webhookDispatcher: deadLetterCount > 10 ? 'degraded' : 'operational',
+        pollingWorker: 'operational',
+      },
+      activitySeries,
+      eventBreakdown,
+    };
+
+    res.json({ metrics });
+  });
+
+  // Test Primary API Connection before saving (Real HTTP Request)
+  app.post('/api/primary-apis/test', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const baseUrl = String(req.body?.baseUrl ?? '').trim();
+    const method = (VALID_METHODS.includes(req.body?.method) ? req.body.method : 'GET') as HttpMethod;
+    const authType = (VALID_AUTH_TYPES.includes(req.body?.authType) ? req.body.authType : 'none') as PrimaryAuthType;
+    const authHeaderName = String(req.body?.authHeaderName ?? 'X-API-Key').trim();
+    const rawSecret = String(req.body?.secret ?? '').trim();
+    const customHeaders = parseStringRecord(req.body?.customHeaders);
+    const queryParams = parseStringRecord(req.body?.defaultParams);
+    const payload = typeof req.body?.defaultPayload === 'string' ? req.body.defaultPayload : '';
+
+    const probe = await executeHttpProbe({
+      url: baseUrl,
+      method,
+      authType,
+      authHeaderName,
+      rawSecret,
+      customHeaders,
+      queryParams,
+      payload,
+      requireHttps: store.state.settings.enforceHttpsOutbound,
+    });
+
+    res.json({ probe });
+  });
+
+  // List Primary APIs (strict tenant isolation)
+  app.get('/api/primary-apis', requireUserAuth, (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    const origin = getBaseOrigin(req);
+    const apis = store.state.primaryApis
+      .filter((p) => p.ownerId === uid)
+      .map((p) => store.toPublicPrimaryApi(p, origin));
+    res.json({ primaryApis: apis });
+  });
+
+  // Create Primary API
+  app.post('/api/primary-apis', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+      res.status(403).json({ error: 'A sua conta está em modo apenas de leitura.' });
+      return;
+    }
+
+    const currentCount = store.state.primaryApis.filter((p) => p.ownerId === user.id).length;
+    if (currentCount >= user.quotas.maxPrimaryApis) {
+      res.status(403).json({
+        error: `Limite de ${user.quotas.maxPrimaryApis} APIs principais atingido no seu plano actual.`,
+      });
+      return;
+    }
+
+    const name = String(req.body?.name ?? '').trim();
+    const description = String(req.body?.description ?? '').trim().slice(0, 300);
+    const baseUrl = String(req.body?.baseUrl ?? '').trim();
+    const authType = (VALID_AUTH_TYPES.includes(req.body?.authType) ? req.body.authType : 'none') as PrimaryAuthType;
+    const authHeaderName = String(req.body?.authHeaderName ?? 'X-API-Key').trim().slice(0, 64);
+    const rawSecret = String(req.body?.secret ?? '').trim();
+    const rawWebhookSecret = String(req.body?.webhookSigningSecret ?? '').trim();
+    const customHeaders = parseStringRecord(req.body?.customHeaders);
+    const defaultParams = parseStringRecord(req.body?.defaultParams);
+    const defaultPayload = typeof req.body?.defaultPayload === 'string' ? req.body.defaultPayload.slice(0, 4000) : '';
+    const allowedMethods = Array.isArray(req.body?.allowedMethods)
+      ? (req.body.allowedMethods.filter((m: unknown) => VALID_METHODS.includes(m as HttpMethod)) as HttpMethod[])
+      : (['GET', 'POST'] as HttpMethod[]);
+    const pollingEnabled = Boolean(req.body?.pollingEnabled);
+    const pollingIntervalSec = Math.max(0, Math.min(86400, Number(req.body?.pollingIntervalSec) || 60));
+    const pollingEventName = String(req.body?.pollingEventName ?? 'payment.created').trim() || 'payment.created';
+
+    if (name.length < 2 || name.length > 120) {
+      res.status(400).json({ error: 'Nome da API principal deve ter entre 2 e 120 caracteres.' });
+      return;
+    }
+    const urlCheck = validateExternalUrl(baseUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
+    if (!urlCheck.ok) {
+      res.status(400).json({ error: urlCheck.error });
+      return;
+    }
+
+    const endpoints = Array.isArray(req.body?.endpoints)
+      ? req.body.endpoints.slice(0, 20).map((e: Record<string, unknown>, idx: number) => ({
+          id: `ep_${idx + 1}_${crypto.randomBytes(3).toString('hex')}`,
+          path: String(e?.path ?? '/').trim() || '/',
+          method: (VALID_METHODS.includes(e?.method as HttpMethod) ? e.method : 'GET') as HttpMethod,
+          description: String(e?.description ?? '').trim().slice(0, 140),
+        }))
+      : [{ id: `ep_${crypto.randomBytes(3).toString('hex')}`, path: '/', method: 'GET' as HttpMethod, description: 'Endpoint principal' }];
+
+    const now = new Date().toISOString();
+    const primary: PrimaryApiInternal = {
+      id: `pri_${crypto.randomBytes(8).toString('hex')}`,
+      ownerId: user.id,
+      name,
+      description,
+      baseUrl: urlCheck.url.toString(),
+      authType,
+      authHeaderName,
+      secretEncrypted: rawSecret ? encryptSecret(rawSecret) : '',
+      maskedSecretHint: maskSecretHint(rawSecret),
+      customHeaders,
+      allowedMethods: allowedMethods.length > 0 ? allowedMethods : ['GET'],
+      defaultParams,
+      defaultPayload,
+      endpoints,
+      inboundWebhookToken: `ing_${generateOpaqueToken(16)}`,
+      webhookSigningSecretEncrypted: rawWebhookSecret ? encryptSecret(rawWebhookSecret) : '',
+      pollingEnabled,
+      pollingIntervalSec,
+      pollingEventName,
+      lastPolledAt: null,
+      lastPollHash: null,
+      status: 'active',
+      totalRequests: 0,
+      totalLatencyMs: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.state.primaryApis.unshift(primary);
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'user',
+      action: 'primary_api.created',
+      targetType: 'primary_api',
+      targetId: primary.id,
+      metadata: { name: primary.name, authType: primary.authType, pollingEnabled },
+      ipAddress: getClientIp(req),
+    });
+
+    res.status(201).json({ primaryApi: store.toPublicPrimaryApi(primary, getBaseOrigin(req)) });
+  });
+
+  // Update Primary API
+  app.patch('/api/primary-apis/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+      res.status(403).json({ error: 'Sem permissão para alterar APIs.' });
+      return;
+    }
+    const primary = store.state.primaryApis.find((p) => p.id === req.params.id && p.ownerId === user.id);
+    if (!primary) {
+      res.status(404).json({ error: 'API principal não encontrada.' });
+      return;
+    }
+    if (typeof req.body?.name === 'string' && req.body.name.trim().length >= 2) {
+      primary.name = req.body.name.trim().slice(0, 120);
+    }
+    if (typeof req.body?.description === 'string') {
+      primary.description = req.body.description.trim().slice(0, 300);
+    }
+    if (typeof req.body?.baseUrl === 'string') {
+      const check = validateExternalUrl(req.body.baseUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      primary.baseUrl = check.url.toString();
+    }
+    if (VALID_AUTH_TYPES.includes(req.body?.authType)) {
+      primary.authType = req.body.authType;
+    }
+    if (typeof req.body?.authHeaderName === 'string') {
+      primary.authHeaderName = req.body.authHeaderName.trim().slice(0, 64);
+    }
+    if (typeof req.body?.secret === 'string' && req.body.secret.trim()) {
+      store.updatePrimarySecret(primary, req.body.secret.trim());
+    }
+    if (req.body?.customHeaders) {
+      primary.customHeaders = parseStringRecord(req.body.customHeaders);
+    }
+    if (req.body?.status === 'active' || req.body?.status === 'suspended') {
+      primary.status = req.body.status;
+    }
+    if (typeof req.body?.pollingEnabled === 'boolean') {
+      primary.pollingEnabled = req.body.pollingEnabled;
+    }
+    if (typeof req.body?.pollingIntervalSec === 'number') {
+      primary.pollingIntervalSec = Math.max(15, Math.min(86400, req.body.pollingIntervalSec));
+    }
+    if (typeof req.body?.pollingEventName === 'string' && req.body.pollingEventName.trim()) {
+      primary.pollingEventName = req.body.pollingEventName.trim().slice(0, 80);
+    }
+    primary.updatedAt = new Date().toISOString();
+    store.save();
+
+    res.json({ primaryApi: store.toPublicPrimaryApi(primary, getBaseOrigin(req)) });
+  });
+
+  // Delete Primary API (and cascade secondary APIs)
+  app.delete('/api/primary-apis/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const idx = store.state.primaryApis.findIndex((p) => p.id === req.params.id && p.ownerId === user.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'API principal não encontrada.' });
+      return;
+    }
+    const [removed] = store.state.primaryApis.splice(idx, 1);
+    store.state.secondaryApis = store.state.secondaryApis.filter((s) => s.primaryApiId !== removed.id);
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'user',
+      action: 'primary_api.deleted',
+      targetType: 'primary_api',
+      targetId: removed.id,
+      metadata: { name: removed.name },
+      ipAddress: getClientIp(req),
+    });
+    res.json({ ok: true });
+  });
+
+  // Trigger Polling Now on a Primary API
+  app.post('/api/primary-apis/:id/poll', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const primary = store.state.primaryApis.find((p) => p.id === req.params.id && p.ownerId === user.id);
+    if (!primary) {
+      res.status(404).json({ error: 'API principal não encontrada.' });
+      return;
+    }
+    const result = await runPollingForPrimaryApi(primary);
+    res.json({ result, primaryApi: store.toPublicPrimaryApi(primary, getBaseOrigin(req)) });
+  });
+
+  // CORE FEATURE: Generate 1 to 10 Secondary APIs from a Primary API
+  app.post('/api/primary-apis/:id/generate-secondary', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+      res.status(403).json({ error: 'Sem permissão para gerar APIs secundárias.' });
+      return;
+    }
+    const primary = store.state.primaryApis.find((p) => p.id === req.params.id && p.ownerId === user.id);
+    if (!primary) {
+      res.status(404).json({ error: 'API principal não encontrada.' });
+      return;
+    }
+
+    const existingForPrimary = store.state.secondaryApis.filter((s) => s.primaryApiId === primary.id);
+    const maxPerPrimary = Math.min(10, user.quotas.maxSecondaryPerPrimary || 10);
+    const remainingSlots = maxPerPrimary - existingForPrimary.length;
+    const requestedCount = Math.max(1, Math.min(10, Math.floor(Number(req.body?.count) || 1)));
+
+    if (remainingSlots <= 0) {
+      res.status(400).json({ error: `Esta API principal já atingiu o limite máximo de ${maxPerPrimary} APIs secundárias.` });
+      return;
+    }
+    if (requestedCount > remainingSlots) {
+      res.status(400).json({
+        error: `Apenas pode gerar mais ${remainingSlots} API(s) secundária(s) para esta integração (limite: ${maxPerPrimary}).`,
+      });
+      return;
+    }
+
+    const customPrefix = String(req.body?.namePrefix ?? primary.name).trim() || primary.name;
+    const subscribedEvents = Array.isArray(req.body?.subscribedEvents)
+      ? (req.body.subscribedEvents.filter((e: unknown) => typeof e === 'string' && e.trim()).slice(0, 25) as string[])
+      : ['payment.created', 'payment.success'];
+    const rateLimitPerMin = Math.max(10, Math.min(10_000, Number(req.body?.rateLimitPerMin) || store.state.settings.defaultRateLimitPerMin));
+
+    const origin = getBaseOrigin(req);
+    const created: Array<{ secondaryApi: ReturnType<typeof store.toPublicSecondaryApi>; plainApiKey: string }> = [];
+
+    for (let i = 1; i <= requestedCount; i++) {
+      const seqNum = existingForPrimary.length + i;
+      const baseSlug = slugifyEndpointName(customPrefix, seqNum);
+      let uniqueSlug = baseSlug;
+      let suffix = 1;
+      while (store.state.secondaryApis.some((s) => s.slug === uniqueSlug)) {
+        uniqueSlug = `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`;
+        suffix += 1;
+        if (suffix > 10) break;
+      }
+
+      const generated = generatePrefixedKey('ag_live');
+      const now = new Date().toISOString();
+      const sec: SecondaryApiInternal = {
+        id: `sec_${crypto.randomBytes(8).toString('hex')}`,
+        ownerId: user.id,
+        primaryApiId: primary.id,
+        name: `${customPrefix} — API ${String(seqNum).padStart(2, '0')}`,
+        slug: uniqueSlug,
+        webhookIngestToken: `ing_${generateOpaqueToken(16)}`,
+        apiKeyHash: generated.keyHash,
+        keyPrefix: generated.keyPrefix,
+        status: 'active',
+        subscribedEvents: [...subscribedEvents],
+        allowedMethods: [...primary.allowedMethods],
+        rateLimitPerMin,
+        totalRequests: 0,
+        successCount: 0,
+        failureCount: 0,
+        totalLatencyMs: 0,
+        lastUsedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.state.secondaryApis.unshift(sec);
+      created.push({
+        secondaryApi: store.toPublicSecondaryApi(sec, origin),
+        plainApiKey: generated.rawKey,
+      });
+    }
+
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'user',
+      action: 'secondary_api.batch_generated',
+      targetType: 'primary_api',
+      targetId: primary.id,
+      metadata: { count: created.length, slugs: created.map((c) => c.secondaryApi.slug) },
+      ipAddress: getClientIp(req),
+    });
+
+    res.status(201).json({ created });
+  });
+
+  // List Secondary APIs
+  app.get('/api/secondary-apis', requireUserAuth, (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    const origin = getBaseOrigin(req);
+    const list = store.state.secondaryApis
+      .filter((s) => s.ownerId === uid)
+      .map((s) => store.toPublicSecondaryApi(s, origin));
+    res.json({ secondaryApis: list });
+  });
+
+  // Update Secondary API
+  app.patch('/api/secondary-apis/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const sec = store.state.secondaryApis.find((s) => s.id === req.params.id && s.ownerId === user.id);
+    if (!sec) {
+      res.status(404).json({ error: 'API secundária não encontrada.' });
+      return;
+    }
+    if (typeof req.body?.name === 'string' && req.body.name.trim().length >= 2) {
+      sec.name = req.body.name.trim().slice(0, 120);
+    }
+    if (req.body?.status === 'active' || req.body?.status === 'inactive') {
+      sec.status = req.body.status;
+    }
+    if (Array.isArray(req.body?.subscribedEvents)) {
+      sec.subscribedEvents = req.body.subscribedEvents
+        .filter((e: unknown) => typeof e === 'string' && e.trim())
+        .slice(0, 25);
+    }
+    if (typeof req.body?.rateLimitPerMin === 'number') {
+      sec.rateLimitPerMin = Math.max(10, Math.min(10_000, req.body.rateLimitPerMin));
+    }
+    sec.updatedAt = new Date().toISOString();
+    store.save();
+    res.json({ secondaryApi: store.toPublicSecondaryApi(sec, getBaseOrigin(req)) });
+  });
+
+  // Rotate Secondary API Key
+  app.post('/api/secondary-apis/:id/rotate-key', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const sec = store.state.secondaryApis.find((s) => s.id === req.params.id && s.ownerId === user.id);
+    if (!sec) {
+      res.status(404).json({ error: 'API secundária não encontrada.' });
+      return;
+    }
+    const generated = generatePrefixedKey('ag_live');
+    sec.apiKeyHash = generated.keyHash;
+    sec.keyPrefix = generated.keyPrefix;
+    sec.updatedAt = new Date().toISOString();
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'security',
+      action: 'secondary_api.key_rotated',
+      targetType: 'secondary_api',
+      targetId: sec.id,
+      metadata: { slug: sec.slug },
+      ipAddress: getClientIp(req),
+    });
+    res.json({
+      secondaryApi: store.toPublicSecondaryApi(sec, getBaseOrigin(req)),
+      plainApiKey: generated.rawKey,
+    });
+  });
+
+  // Execute a real live call through the Secondary API Gateway from the dashboard tester
+  app.post('/api/secondary-apis/:id/test', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const sec = store.state.secondaryApis.find((s) => s.id === req.params.id && s.ownerId === user.id);
+    if (!sec) {
+      res.status(404).json({ error: 'API secundária não encontrada.' });
+      return;
+    }
+    if (sec.status !== 'active') {
+      res.status(400).json({ error: 'Esta API secundária está inactiva.' });
+      return;
+    }
+    const primary = store.state.primaryApis.find((p) => p.id === sec.primaryApiId && p.ownerId === user.id);
+    if (!primary || primary.status !== 'active') {
+      res.status(400).json({ error: 'A API principal associada encontra-se suspensa ou indisponível.' });
+      return;
+    }
+    const method = (VALID_METHODS.includes(req.body?.method) ? req.body.method : 'GET') as HttpMethod;
+    const subPath = typeof req.body?.subPath === 'string' ? req.body.subPath : '';
+    const payload = typeof req.body?.payload === 'string' ? req.body.payload : '';
+
+    const result = await proxySecondaryApiRequest({
+      secondary: sec,
+      primary,
+      method,
+      subPath,
+      queryParams: parseStringRecord(req.body?.queryParams),
+      bodyString: payload,
+      incomingHeaders: { 'X-ApiGrade-Key': sec.keyPrefix, 'User-Agent': 'ApiGrade-Console-Tester' },
+    });
+
+    res.json({
+      result,
+      secondaryApi: store.toPublicSecondaryApi(sec, getBaseOrigin(req)),
+    });
+  });
+
+  app.delete('/api/secondary-apis/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const idx = store.state.secondaryApis.findIndex((s) => s.id === req.params.id && s.ownerId === user.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'API secundária não encontrada.' });
+      return;
+    }
+    const [removed] = store.state.secondaryApis.splice(idx, 1);
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'user',
+      action: 'secondary_api.deleted',
+      targetType: 'secondary_api',
+      targetId: removed.id,
+      metadata: { slug: removed.slug },
+      ipAddress: getClientIp(req),
+    });
+    res.json({ ok: true });
+  });
+
+  // Webhooks CRUD + Real Test
+  app.get('/api/webhooks', requireUserAuth, (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    const origin = getBaseOrigin(req);
+    const list = store.state.webhooks
+      .filter((w) => w.ownerId === uid)
+      .map((w) => store.toPublicWebhook(w, origin));
+    res.json({ webhooks: list });
+  });
+
+  app.post('/api/webhooks', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+      res.status(403).json({ error: 'Sem permissão para criar Webhooks.' });
+      return;
+    }
+    const count = store.state.webhooks.filter((w) => w.ownerId === user.id).length;
+    if (count >= user.quotas.maxWebhooks) {
+      res.status(403).json({ error: `Limite de ${user.quotas.maxWebhooks} Webhooks atingido no seu plano.` });
+      return;
+    }
+    const name = String(req.body?.name ?? '').trim();
+    const targetUrl = String(req.body?.targetUrl ?? '').trim();
+    const direction = req.body?.direction === 'inbound' ? 'inbound' : 'outbound';
+    const authType = req.body?.authType === 'bearer' || req.body?.authType === 'none' ? req.body.authType : 'hmac';
+    const primaryApiId = typeof req.body?.primaryApiId === 'string' && req.body.primaryApiId ? req.body.primaryApiId : null;
+    const secondaryApiId = typeof req.body?.secondaryApiId === 'string' && req.body.secondaryApiId ? req.body.secondaryApiId : null;
+    const subscribedEvents = Array.isArray(req.body?.subscribedEvents)
+      ? (req.body.subscribedEvents.filter((e: unknown) => typeof e === 'string' && e.trim()).slice(0, 25) as string[])
+      : ['payment.created'];
+    const customHeaders = parseStringRecord(req.body?.customHeaders);
+    const maxRetries = Math.max(1, Math.min(10, Number(req.body?.maxRetries) || 3));
+    const retryBackoffMs = Math.max(500, Math.min(30_000, Number(req.body?.retryBackoffMs) || 1500));
+
+    if (name.length < 2 || name.length > 120) {
+      res.status(400).json({ error: 'Nome do Webhook deve ter entre 2 e 120 caracteres.' });
+      return;
+    }
+    if (direction === 'outbound') {
+      const check = validateExternalUrl(targetUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+    }
+
+    const generatedSecret = generatePrefixedKey('whsec');
+    const rawSigningSecret = String(req.body?.signingSecret ?? '').trim() || generatedSecret.rawKey;
+    const now = new Date().toISOString();
+
+    const wh: WebhookInternal = {
+      id: `wh_${crypto.randomBytes(8).toString('hex')}`,
+      ownerId: user.id,
+      name,
+      direction,
+      targetUrl: targetUrl,
+      ingestToken: `ing_${generateOpaqueToken(16)}`,
+      primaryApiId,
+      secondaryApiId,
+      subscribedEvents: subscribedEvents.length > 0 ? subscribedEvents : ['*'],
+      customHeaders,
+      authType,
+      signingSecretEncrypted: encryptSecret(rawSigningSecret),
+      signingSecretHint: maskSecretHint(rawSigningSecret),
+      maxRetries,
+      retryBackoffMs,
+      status: 'active',
+      deliveredCount: 0,
+      failedCount: 0,
+      lastTriggeredAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.state.webhooks.unshift(wh);
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'user',
+      action: 'webhook.created',
+      targetType: 'webhook',
+      targetId: wh.id,
+      metadata: { name: wh.name, events: wh.subscribedEvents },
+      ipAddress: getClientIp(req),
+    });
+
+    res.status(201).json({
+      webhook: store.toPublicWebhook(wh, getBaseOrigin(req)),
+      plainSigningSecret: rawSigningSecret,
+    });
+  });
+
+  app.patch('/api/webhooks/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const wh = store.state.webhooks.find((w) => w.id === req.params.id && w.ownerId === user.id);
+    if (!wh) {
+      res.status(404).json({ error: 'Webhook não encontrado.' });
+      return;
+    }
+    if (typeof req.body?.name === 'string' && req.body.name.trim().length >= 2) {
+      wh.name = req.body.name.trim().slice(0, 120);
+    }
+    if (typeof req.body?.targetUrl === 'string' && req.body.targetUrl.trim()) {
+      const check = validateExternalUrl(req.body.targetUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      wh.targetUrl = check.url.toString();
+    }
+    if (req.body?.status === 'active' || req.body?.status === 'inactive') {
+      wh.status = req.body.status;
+    }
+    if (Array.isArray(req.body?.subscribedEvents)) {
+      wh.subscribedEvents = req.body.subscribedEvents.filter((e: unknown) => typeof e === 'string').slice(0, 25);
+    }
+    wh.updatedAt = new Date().toISOString();
+    store.save();
+    res.json({ webhook: store.toPublicWebhook(wh, getBaseOrigin(req)) });
+  });
+
+  app.post('/api/webhooks/:id/test', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const wh = store.state.webhooks.find((w) => w.id === req.params.id && w.ownerId === user.id);
+    if (!wh) {
+      res.status(404).json({ error: 'Webhook não encontrado.' });
+      return;
+    }
+    const eventName = String(req.body?.eventName ?? wh.subscribedEvents[0] ?? 'webhook.test');
+    const result = await dispatchEvent({
+      ownerId: user.id,
+      eventName,
+      payload: {
+        test: true,
+        webhook_id: wh.id,
+        webhook_name: wh.name,
+        message: 'Evento de teste disparado a partir do painel ApiGrade.',
+      },
+      sourceType: 'webhook_test',
+      sourceId: wh.id,
+      explicitWebhookId: wh.id,
+    });
+    res.json({ result });
+  });
+
+  app.delete('/api/webhooks/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const idx = store.state.webhooks.findIndex((w) => w.id === req.params.id && w.ownerId === user.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Webhook não encontrado.' });
+      return;
+    }
+    store.state.webhooks.splice(idx, 1);
+    store.save();
+    res.json({ ok: true });
+  });
+
+  // Events Catalog & Live Event Dispatch
+  app.get('/api/events', requireUserAuth, (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    const events = store.state.eventDefinitions.filter((e) => e.isSystem || e.ownerId === uid);
+    res.json({ events });
+  });
+
+  app.post('/api/events', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const eventName = String(req.body?.eventName ?? '').trim().toLowerCase();
+    const category = String(req.body?.category ?? 'Personalizado').trim().slice(0, 60);
+    const description = String(req.body?.description ?? '').trim().slice(0, 300);
+
+    if (!/^[a-z0-9_.-]{3,80}$/.test(eventName)) {
+      res.status(400).json({
+        error: 'Nome do evento inválido. Utilize letras minúsculas, números, ponto ou hífen (ex: invoice.paid).',
+      });
+      return;
+    }
+    if (store.state.eventDefinitions.some((e) => e.eventName === eventName && (e.isSystem || e.ownerId === user.id))) {
+      res.status(409).json({ error: 'Este evento já existe no catálogo.' });
+      return;
+    }
+
+    let samplePayload: Record<string, unknown> = { id: 'evt_sample_01', status: 'ok' };
+    if (typeof req.body?.samplePayload === 'string' && req.body.samplePayload.trim()) {
+      try {
+        samplePayload = JSON.parse(req.body.samplePayload) as Record<string, unknown>;
+      } catch {
+        res.status(400).json({ error: 'Payload de exemplo deve ser JSON válido.' });
+        return;
+      }
+    }
+
+    const def: EventDefinitionPublic = {
+      id: `evt_${crypto.randomBytes(6).toString('hex')}`,
+      ownerId: user.id,
+      eventName,
+      category,
+      description,
+      isSystem: false,
+      samplePayload,
+      createdAt: new Date().toISOString(),
+    };
+    store.state.eventDefinitions.push(def);
+    store.save();
+    res.status(201).json({ event: def });
+  });
+
+  app.delete('/api/events/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const idx = store.state.eventDefinitions.findIndex(
+      (e) => e.id === req.params.id && !e.isSystem && e.ownerId === user.id
+    );
+    if (idx === -1) {
+      res.status(404).json({ error: 'Evento personalizado não encontrado.' });
+      return;
+    }
+    store.state.eventDefinitions.splice(idx, 1);
+    store.save();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/events/dispatch', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const eventName = String(req.body?.eventName ?? '').trim();
+    const idempotencyKey = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : undefined;
+    if (!eventName) {
+      res.status(400).json({ error: 'Seleccione um evento para distribuir.' });
+      return;
+    }
+    let payload: Record<string, unknown> = {};
+    if (typeof req.body?.payload === 'string') {
+      try {
+        payload = JSON.parse(req.body.payload) as Record<string, unknown>;
+      } catch {
+        res.status(400).json({ error: 'O payload do evento deve ser JSON válido.' });
+        return;
+      }
+    } else if (req.body?.payload && typeof req.body.payload === 'object') {
+      payload = req.body.payload as Record<string, unknown>;
+    }
+
+    const result = await dispatchEvent({
+      ownerId: user.id,
+      eventName,
+      payload,
+      sourceType: 'manual_dispatch',
+      sourceId: user.id,
+      idempotencyKey,
+    });
+    res.json({ result });
+  });
+
+  // Delivery Logs, DLQ, Request Logs, Audit Logs
+  app.get('/api/deliveries', requireUserAuth, (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status : '';
+    let list = store.state.deliveryLogs.filter((d) => d.ownerId === uid);
+    if (statusFilter && statusFilter !== 'all') {
+      list = list.filter((d) => d.status === statusFilter);
+    }
+    res.json({ deliveries: list.slice(0, 150) });
+  });
+
+  app.post('/api/deliveries/:id/retry', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const result = await retryDeliveryManually(user.id, String(req.params.id), false);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ delivery: result.delivery });
+  });
+
+  app.get('/api/request-logs', requireUserAuth, (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    const logs = store.state.requestLogs.filter((r) => r.ownerId === uid).slice(0, 150);
+    res.json({ requestLogs: logs });
+  });
+
+  app.get('/api/audit-logs', requireUserAuth, (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    const logs = store.state.auditLogs.filter((a) => a.actorId === uid).slice(0, 100);
+    res.json({ auditLogs: logs });
+  });
+
+  // Billing & Plans
+  app.get('/api/billing', requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const plans = store.state.plans.filter((p) => p.active);
+    const currentPlan = store.state.plans.find((p) => p.id === user.planId) ?? plans[0];
+    const invoices = store.state.invoices.filter((i) => i.userId === user.id);
+    const usage = {
+      primaryApis: store.state.primaryApis.filter((p) => p.ownerId === user.id).length,
+      secondaryApis: store.state.secondaryApis.filter((s) => s.ownerId === user.id).length,
+      webhooks: store.state.webhooks.filter((w) => w.ownerId === user.id).length,
+      events: store.state.deliveryLogs.filter((d) => d.ownerId === user.id).length,
+      requests: store.state.requestLogs.filter((r) => r.ownerId === user.id).length,
+    };
+    res.json({ plans, currentPlan, quotas: user.quotas, usage, invoices });
+  });
+
+  app.post('/api/billing/subscribe', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const planId = String(req.body?.planId ?? '').trim();
+    const promoCodeInput = String(req.body?.promoCode ?? '').trim().toUpperCase();
+    const plan = store.state.plans.find((p) => p.id === planId && p.active);
+    if (!plan) {
+      res.status(404).json({ error: 'Plano seleccionado não existe.' });
+      return;
+    }
+
+    let finalPrice = plan.priceMonthlyEur;
+    let appliedPromo: string | null = null;
+    if (promoCodeInput) {
+      const promo = store.state.promoCodes.find(
+        (c) => c.code === promoCodeInput && c.active && c.usesCount < c.maxUses
+      );
+      if (!promo) {
+        res.status(400).json({ error: 'Código promocional inválido ou esgotado.' });
+        return;
+      }
+      finalPrice = Math.round(finalPrice * (1 - promo.discountPercent / 100) * 100) / 100;
+      promo.usesCount += 1;
+      appliedPromo = promo.code;
+    }
+
+    user.planId = plan.id;
+    user.quotas = {
+      maxPrimaryApis: plan.maxPrimaryApis,
+      maxSecondaryPerPrimary: plan.maxSecondaryPerPrimary,
+      maxWebhooks: plan.maxWebhooks,
+      maxEventsPerMonth: plan.maxEventsPerMonth,
+      maxRequestsPerMonth: plan.maxRequestsPerMonth,
+    };
+
+    store.state.invoices.unshift({
+      id: `inv_${crypto.randomBytes(6).toString('hex')}`,
+      userId: user.id,
+      planId: plan.id,
+      planName: plan.name,
+      amountEur: finalPrice,
+      promoCode: appliedPromo,
+      status: plan.trialDays > 0 && finalPrice > 0 ? 'trial' : 'paid',
+      createdAt: new Date().toISOString(),
+    });
+
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'user',
+      action: 'billing.plan_changed',
+      targetType: 'plan',
+      targetId: plan.id,
+      metadata: { planName: plan.name, amountEur: finalPrice, promoCode: appliedPromo },
+      ipAddress: getClientIp(req),
+    });
+
+    res.json({ user: store.toPublicUser(user), message: `Plano actualizado para ${plan.name}.` });
+  });
+
+  // Support Tickets
+  app.get('/api/support/tickets', requireUserAuth, (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    const tickets = store.state.supportTickets.filter((t) => t.ownerId === uid);
+    res.json({ tickets });
+  });
+
+  app.post('/api/support/tickets', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const subject = String(req.body?.subject ?? '').trim();
+    const message = String(req.body?.message ?? '').trim();
+    const category = ['tecnico', 'facturacao', 'seguranca', 'geral'].includes(req.body?.category)
+      ? req.body.category
+      : 'tecnico';
+    if (subject.length < 3 || message.length < 10) {
+      res.status(400).json({ error: 'Preencha o assunto (mín. 3 caracteres) e a descrição (mín. 10 caracteres).' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const ticket: SupportTicketPublic = {
+      id: `tkt_${crypto.randomBytes(6).toString('hex')}`,
+      ownerId: user.id,
+      ownerEmail: user.email,
+      subject: subject.slice(0, 160),
+      category,
+      message: message.slice(0, 2000),
+      status: 'open',
+      adminReply: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.state.supportTickets.unshift(ticket);
+    store.save();
+    res.status(201).json({ ticket });
+  });
+}
