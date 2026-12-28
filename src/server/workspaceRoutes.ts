@@ -833,7 +833,7 @@ export function registerWorkspaceRoutes(app: Express): void {
             'X-ApiGrade-Event': testEventName,
             'X-ApiGrade-Idempotency-Key': `create_test_${crypto.randomBytes(10).toString('hex')}`,
           };
-          if (wh.authType === 'hmac' || wh.authType === 'bearer') {
+          if (wh.authType === 'hmac' || wh.authType === 'bearer' || wh.authType === 'basic') {
             const secret = decryptSecret(wh.signingSecretEncrypted);
             if (wh.authType === 'hmac') {
               headers['X-ApiGrade-Signature'] = signHmacPayload(secret, bodyString).signatureHeader;
@@ -1187,7 +1187,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     // 2. Verify security enforcement (unauthorized POST must be rejected with 401 when authType !== 'none')
     let unauthorizedRejected = false;
     let unauthorizedStatus = 0;
-    if (wh.authType === 'hmac' || wh.authType === 'bearer') {
+    if (wh.authType !== 'none') {
       const unauthRes = await fetch(localEndpoint, {
         method: 'POST',
         headers: {
@@ -1207,7 +1207,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       'X-ApiGrade-Idempotency-Key': idempotencyKey,
     };
 
-    if (wh.signingSecretEncrypted && (wh.authType === 'hmac' || wh.authType === 'bearer')) {
+    if (wh.signingSecretEncrypted && wh.authType !== 'none') {
       let secret: string;
       try {
         secret = decryptSecret(wh.signingSecretEncrypted);
@@ -1221,8 +1221,10 @@ export function registerWorkspaceRoutes(app: Express): void {
       if (wh.authType === 'hmac') {
         const signed = signHmacPayload(secret, bodyString);
         signedHeaders['X-ApiGrade-Signature'] = signed.signatureHeader;
-      } else {
+      } else if (wh.authType === 'bearer') {
         signedHeaders['Authorization'] = `Bearer ${secret}`;
+      } else {
+        signedHeaders['Authorization'] = `Basic ${Buffer.from(secret, 'utf8').toString('base64')}`;
       }
     }
 
