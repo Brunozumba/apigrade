@@ -63,6 +63,10 @@ export default function App() {
     })();
   }, [route]);
 
+  useEffect(() => {
+    void apiRequest('/api/public/track-view', { method: 'POST', body: { path: route, referrer: document.referrer } }).catch(() => undefined);
+  }, [route]);
+
   const handleUserLogout = async () => {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
