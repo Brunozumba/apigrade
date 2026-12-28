@@ -344,7 +344,7 @@ export function registerWorkspaceRoutes(app: Express): void {
   // Update Primary API
   app.patch('/api/primary-apis/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
     const user = req.currentUser!;
-    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+    if (!hasPermission(user.role, 'user:manage_own_apis', user.adminPermissions)) {
       res.status(403).json({ error: 'Sem permissão para alterar APIs.' });
       return;
     }
@@ -461,7 +461,7 @@ export function registerWorkspaceRoutes(app: Express): void {
   // CORE FEATURE: Generate 1 to 10 Secondary APIs from a Primary API
   app.post('/api/primary-apis/:id/generate-secondary', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
     const user = req.currentUser!;
-    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+    if (!hasPermission(user.role, 'user:manage_own_apis', user.adminPermissions)) {
       res.status(403).json({ error: 'Sem permissão para gerar APIs secundárias.' });
       return;
     }
@@ -689,7 +689,7 @@ export function registerWorkspaceRoutes(app: Express): void {
 
   app.post('/api/webhooks', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
-    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+    if (!hasPermission(user.role, 'user:manage_own_apis', user.adminPermissions)) {
       res.status(403).json({ error: 'Sem permissão para criar Webhooks.' });
       return;
     }
@@ -908,7 +908,7 @@ export function registerWorkspaceRoutes(app: Express): void {
   // Generate up to 10 live ApiGrade variant webhooks from ANY principal webhook (generated OR inserted)
   app.post('/api/webhooks/:id/generate-variants', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
-    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+    if (!hasPermission(user.role, 'user:manage_own_apis', user.adminPermissions)) {
       res.status(403).json({ error: 'Sem permissão para gerar variantes de Webhook.' });
       return;
     }
