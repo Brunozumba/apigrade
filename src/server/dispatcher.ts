@@ -91,7 +91,7 @@ export async function executeHttpProbe(params: HttpProbeParams): Promise<HttpPro
     signal: AbortSignal.timeout(store.state.settings.webhookTimeoutMs || 8000),
   };
 
-  if (params.method !== 'GET' && params.payload && params.payload.trim().length > 0) {
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(params.method) && params.payload && params.payload.trim().length > 0) {
     if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
       headers['Content-Type'] = 'application/json';
     }
@@ -301,29 +301,38 @@ async function deliverToWebhookOnce(
         error: 'O segredo HMAC deste webhook precisa de ser reintroduzido antes de enviar entregas assinadas.',
       };
     }
-  } else if (webhook.authType === 'bearer' && webhook.signingSecretEncrypted) {
+  } else if (webhook.authType !== 'none' && webhook.authType !== 'hmac' && webhook.signingSecretEncrypted) {
     try {
-      const token = decryptSecret(webhook.signingSecretEncrypted);
-      headers['Authorization'] = `Bearer ${token}`;
+      const credential = decryptSecret(webhook.signingSecretEncrypted);
+      if (webhook.authType === 'bearer') headers['Authorization'] = `Bearer ${credential}`;
+      else if (webhook.authType === 'basic') headers['Authorization'] = `Basic ${Buffer.from(credential, 'utf8').toString('base64')}`;
+      else headers[webhook.authHeaderName || 'X-API-Key'] = credential;
     } catch {
       return {
         ok: false,
         httpStatus: 0,
         latencyMs: 0,
         responseBody: '',
-        error: 'O token Bearer deste webhook precisa de ser reintroduzido antes de enviar entregas.',
+        error: 'A credencial de autenticação deste webhook precisa de ser reintroduzida antes de enviar entregas.',
       };
     }
   }
 
   const startedAt = Date.now();
   try {
+    const deliveryMethod = webhook.method ?? 'POST';
+    const deliveryUrl = new URL(check.url.toString());
+    if (deliveryMethod === 'GET') {
+      deliveryUrl.searchParams.set('event', delivery.eventName);
+      deliveryUrl.searchParams.set('delivery_id', delivery.id);
+      deliveryUrl.searchParams.set('payload', bodyStr);
+    }
     const res = await safeExternalFetch(
-      check.url.toString(),
+      deliveryUrl.toString(),
       {
-        method: 'POST',
+        method: deliveryMethod,
         headers,
-        body: bodyStr,
+        ...((deliveryMethod === 'GET' || deliveryMethod === 'HEAD' || deliveryMethod === 'OPTIONS') ? {} : { body: bodyStr }),
         signal: AbortSignal.timeout(store.state.settings.webhookTimeoutMs || 8000),
       },
       { requireHttps: store.state.settings.enforceHttpsOutbound }

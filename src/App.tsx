@@ -109,7 +109,6 @@ export default function App() {
           user={user}
           onUserUpdated={setUser}
           onLogout={handleUserLogout}
-          onNavigateAdmin={() => navigate('/admin/login')}
         />
       ) : (
         <AuthViews

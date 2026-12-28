@@ -15,6 +15,7 @@ import {
   generatePrefixedKey,
   maskSecretHint,
   signHmacPayload,
+  safeExternalFetch,
   validateExternalUrl,
   validateExternalUrlWithDns,
 } from './crypto.ts';
@@ -35,7 +36,7 @@ import {
 } from './engine.ts';
 import { store, type PrimaryApiInternal, type SecondaryApiInternal, type WebhookInternal } from './store.ts';
 
-const VALID_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+const VALID_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'PROPFIND', 'PROPPATCH', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'SEARCH', 'REPORT', 'PURGE'];
 const VALID_AUTH_TYPES: PrimaryAuthType[] = ['none', 'api_key', 'bearer', 'basic', 'custom_header'];
 
 function parseStringRecord(input: unknown): Record<string, string> {
@@ -50,11 +51,69 @@ function parseStringRecord(input: unknown): Record<string, string> {
   return out;
 }
 
+function hasUnsafeOrSecretHeaders(headers: Record<string, string>): boolean {
+  return Object.entries(headers).some(([name, value]) =>
+    !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) ||
+    /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-webhook-signature|x-apigrade-signature)$/i.test(name) ||
+    /[\r\n]/.test(value) ||
+    value.length > 4096
+  );
+}
+
 export function registerWorkspaceRoutes(app: Express): void {
   // Workspace Base URLs (API Base URL + Webhook Ingest Base URL)
   app.get('/api/workspace/base-urls', requireUserAuth, (req: AuthedRequest, res) => {
     const origin = getBaseOrigin(req);
     res.json(buildWorkspaceBaseUrls(origin));
+  });
+
+  // Discover endpoint capabilities without sending credentials or changing remote state.
+  app.post('/api/webhooks/discover', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const rawUrl = String(req.body?.url ?? '').trim();
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Introduza um URL para detectar as capacidades.' });
+      return;
+    }
+    const urlCheck = await validateExternalUrlWithDns(rawUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
+    if (!urlCheck.ok) {
+      res.status(400).json({ error: urlCheck.error });
+      return;
+    }
+    const startedAt = Date.now();
+    let response: Response | null = null;
+    let probeMethod = 'OPTIONS';
+    let probeError: string | undefined;
+    try {
+      response = await safeExternalFetch(urlCheck.url.toString(), { method: 'OPTIONS', headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-Capability-Discovery/1.0' }, signal: AbortSignal.timeout(5000) }, { requireHttps: store.state.settings.enforceHttpsOutbound });
+      if (response.status === 405 || response.status === 501 || response.status === 404) {
+        probeMethod = 'HEAD';
+        response = await safeExternalFetch(urlCheck.url.toString(), { method: 'HEAD', headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-Capability-Discovery/1.0' }, signal: AbortSignal.timeout(5000) }, { requireHttps: store.state.settings.enforceHttpsOutbound });
+      }
+    } catch (error) {
+      probeError = error instanceof Error ? error.message : 'Não foi possível consultar o endpoint.';
+    }
+    const allow = response?.headers.get('allow') || response?.headers.get('access-control-allow-methods') || '';
+    const methods = allow.split(',').map((method) => method.trim().toUpperCase()).filter((method): method is HttpMethod => VALID_METHODS.includes(method as HttpMethod));
+    const challenge = response?.headers.get('www-authenticate') || '';
+    const detectedAuth = /bearer/i.test(challenge) ? 'bearer' : /^basic/i.test(challenge) ? 'basic' : 'unknown';
+    const contentType = response?.headers.get('content-type') || '';
+    const redirect = response?.url && response.url !== urlCheck.url.toString() ? response.url : (response && response.status >= 300 && response.status < 400 ? response.headers.get('location') : null);
+    res.json({
+      reachable: Boolean(response && response.status > 0),
+      probeMethod,
+      httpStatus: response?.status ?? 0,
+      latencyMs: Date.now() - startedAt,
+      methods: methods.length ? methods : ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+      methodsDetected: methods.length > 0,
+      auth: detectedAuth,
+      authChallenge: challenge || null,
+      contentType: contentType || null,
+      redirectUrl: redirect ? new URL(redirect, urlCheck.url).toString() : null,
+      server: response?.headers.get('server') || null,
+      allowHeader: allow || null,
+      warning: probeError || (!allow ? 'O servidor não anunciou os métodos; foi sugerida uma lista comum. Confirme com a documentação do fornecedor.' : null),
+      note: 'A detecção é passiva: OPTIONS/HEAD não prova que a autenticação, todos os métodos ou a entrega de eventos funcionam. Não foram enviados tokens nem segredos.'
+    });
   });
 
   // Dashboard KPIs & Real Charts
@@ -638,13 +697,23 @@ export function registerWorkspaceRoutes(app: Express): void {
     const customSlugInput = String(req.body?.slug ?? '').trim();
     const targetUrl = String(req.body?.targetUrl ?? '').trim();
     const direction = req.body?.direction === 'inbound' ? 'inbound' : 'outbound';
-    const authType = req.body?.authType === 'bearer' || req.body?.authType === 'none' ? req.body.authType : 'hmac';
+    const authType = ['bearer', 'basic', 'api_key', 'custom_header', 'none'].includes(req.body?.authType) ? req.body.authType : 'hmac';
+    const authHeaderName = String(req.body?.authHeaderName ?? 'X-API-Key').trim().slice(0, 120) || 'X-API-Key';
+    const method = VALID_METHODS.includes(req.body?.method) ? req.body.method as HttpMethod : 'POST';
     const primaryApiId = typeof req.body?.primaryApiId === 'string' && req.body.primaryApiId ? req.body.primaryApiId : null;
     const secondaryApiId = typeof req.body?.secondaryApiId === 'string' && req.body.secondaryApiId ? req.body.secondaryApiId : null;
     const subscribedEvents = Array.isArray(req.body?.subscribedEvents)
       ? (req.body.subscribedEvents.filter((e: unknown) => typeof e === 'string' && e.trim()).slice(0, 25) as string[])
       : ['payment.created'];
     const customHeaders = parseStringRecord(req.body?.customHeaders);
+    if (hasUnsafeOrSecretHeaders(customHeaders)) {
+      res.status(400).json({ error: 'Cabeçalhos inválidos ou credenciais detectadas. Configure a autenticação no campo Segurança para guardar segredos cifrados.' });
+      return;
+    }
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(authHeaderName)) {
+      res.status(400).json({ error: 'Nome do cabeçalho de autenticação inválido.' });
+      return;
+    }
     const maxRetries = Math.max(1, Math.min(10, Number(req.body?.maxRetries) || 3));
     const retryBackoffMs = Math.max(500, Math.min(30_000, Number(req.body?.retryBackoffMs) || 1500));
 
@@ -686,7 +755,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     const cleanSlug = buildUniqueWebhookSlug(customSlugInput || name, existingSlugs);
 
     const generatedSecret = generatePrefixedKey('whsec');
-    const rawSigningSecret = String(req.body?.signingSecret ?? '').trim() || generatedSecret.rawKey;
+    const rawSigningSecret = String(req.body?.signingSecret ?? '').trim() || (authType === 'basic' ? `basic_${crypto.randomBytes(8).toString('hex')}:${crypto.randomBytes(16).toString('hex')}` : generatedSecret.rawKey);
     const now = new Date().toISOString();
 
     const wh: WebhookInternal = {
@@ -704,6 +773,8 @@ export function registerWorkspaceRoutes(app: Express): void {
       subscribedEvents: subscribedEvents.length > 0 ? subscribedEvents : ['*'],
       customHeaders,
       authType,
+      authHeaderName,
+      method,
       signingSecretEncrypted: encryptSecret(rawSigningSecret),
       signingSecretHint: maskSecretHint(rawSigningSecret),
       maxRetries,
@@ -729,9 +800,114 @@ export function registerWorkspaceRoutes(app: Express): void {
       ipAddress: getClientIp(req),
     });
 
+    // Automatic live verification: creation succeeds independently, but the endpoint is
+    // explicitly marked as verified only after a real HTTP 2xx response.
+    let automaticTest: {
+      ok: boolean;
+      httpStatus: number;
+      latencyMs: number;
+      testedUrl: string;
+      error?: string;
+    };
+    const testEventName = 'webhook.test';
+    const testPayload = {
+      event: testEventName,
+      test: true,
+      webhookId: wh.id,
+      webhookSlug: wh.slug,
+      message: 'Teste automático ApiGrade. Não representa um pagamento nem deve gerar movimentos financeiros.',
+      sentAt: new Date().toISOString(),
+    };
+
+    try {
+      if (wh.targetUrl) {
+        const dispatched = await dispatchEvent({
+          ownerId: user.id,
+          eventName: testEventName,
+          payload: testPayload,
+          sourceType: 'webhook_test',
+          sourceId: wh.id,
+          explicitWebhookId: wh.id,
+          publicOrigin: getBaseOrigin(req),
+        });
+        const delivery = dispatched.deliveries[0];
+        automaticTest = {
+          ok: delivery?.status === 'delivered' && delivery.httpStatus >= 200 && delivery.httpStatus < 300,
+          httpStatus: delivery?.httpStatus ?? 0,
+          latencyMs: delivery?.latencyMs ?? 0,
+          testedUrl: wh.targetUrl,
+          ...(delivery?.errorMessage ? { error: delivery.errorMessage } : {}),
+        };
+      } else {
+        const localPort = Number(process.env['PORT']) || 3000;
+        const activeSlug = wh.slug || wh.ingestToken;
+        const testedUrl = `http://127.0.0.1:${localPort}/webhooks/${encodeURIComponent(activeSlug)}`;
+        const liveUrl = `${getBaseOrigin(req)}/webhooks/${activeSlug}`;
+        const live = await fetch(testedUrl, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(5000) });
+        if (!live.ok) {
+          automaticTest = { ok: false, httpStatus: live.status, latencyMs: 0, testedUrl: liveUrl, error: 'O endpoint gerado não passou no teste de disponibilidade.' };
+        } else {
+          const bodyString = JSON.stringify({ ...testPayload, webhookUrl: liveUrl });
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+            'X-ApiGrade-Event': testEventName,
+            'X-ApiGrade-Idempotency-Key': `create_test_${crypto.randomBytes(10).toString('hex')}`,
+          };
+          if (wh.authType !== 'none') {
+            const secret = decryptSecret(wh.signingSecretEncrypted);
+            if (wh.authType === 'hmac') {
+              headers['X-ApiGrade-Signature'] = signHmacPayload(secret, bodyString).signatureHeader;
+            } else if (wh.authType === 'bearer') {
+              headers.Authorization = `Bearer ${secret}`;
+            } else if (wh.authType === 'basic') {
+              headers.Authorization = `Basic ${Buffer.from(secret, 'utf8').toString('base64')}`;
+            } else {
+              headers[wh.authHeaderName || 'X-API-Key'] = secret;
+            }
+          }
+          const startedAt = Date.now();
+          const response = await fetch(testedUrl, {
+            method: 'POST',
+            headers,
+            body: bodyString,
+            redirect: 'manual',
+            signal: AbortSignal.timeout(8000),
+          });
+          automaticTest = {
+            ok: response.status >= 200 && response.status < 300,
+            httpStatus: response.status,
+            latencyMs: Date.now() - startedAt,
+            testedUrl: liveUrl,
+            ...((response.status < 200 || response.status >= 300) ? { error: `O endpoint respondeu HTTP ${response.status}.` } : {}),
+          };
+        }
+      }
+    } catch (error) {
+      automaticTest = {
+        ok: false,
+        httpStatus: 0,
+        latencyMs: 0,
+        testedUrl: wh.targetUrl || `${getBaseOrigin(req)}/webhooks/${wh.slug}`,
+        error: error instanceof Error ? error.message : 'Falha no teste automático do webhook.',
+      };
+    }
+
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'user',
+      action: automaticTest.ok ? 'webhook.auto_test_passed' : 'webhook.auto_test_failed',
+      targetType: 'webhook',
+      targetId: wh.id,
+      metadata: automaticTest,
+      ipAddress: getClientIp(req),
+    });
+
     res.status(201).json({
       webhook: store.toPublicWebhook(wh, getBaseOrigin(req)),
       plainSigningSecret: rawSigningSecret,
+      automaticTest,
     });
   });
 
@@ -775,7 +951,7 @@ export function registerWorkspaceRoutes(app: Express): void {
 
     const prefixBase = slugifyWebhookSlug(String(req.body?.prefix ?? parent.slug ?? parent.name));
     const authType =
-      req.body?.authType === 'bearer' || req.body?.authType === 'none' || req.body?.authType === 'hmac'
+      ['bearer', 'basic', 'api_key', 'custom_header', 'none', 'hmac'].includes(req.body?.authType)
         ? req.body.authType
         : parent.authType;
     const subscribedEvents =
@@ -830,6 +1006,7 @@ export function registerWorkspaceRoutes(app: Express): void {
 
       const targetUrl = validatedTargets[i] || '';
       const generatedSecret = generatePrefixedKey('whsec');
+      const variantSecret = authType === 'basic' ? `basic_${crypto.randomBytes(8).toString('hex')}:${crypto.randomBytes(16).toString('hex')}` : generatedSecret.rawKey;
 
       const variant: WebhookInternal = {
         id: `wh_${crypto.randomBytes(8).toString('hex')}`,
@@ -846,8 +1023,9 @@ export function registerWorkspaceRoutes(app: Express): void {
         subscribedEvents: subscribedEvents.length > 0 ? subscribedEvents : ['*'],
         customHeaders: { ...parent.customHeaders },
         authType,
-        signingSecretEncrypted: encryptSecret(generatedSecret.rawKey),
-        signingSecretHint: maskSecretHint(generatedSecret.rawKey),
+        authHeaderName: parent.authHeaderName || 'X-API-Key',
+        signingSecretEncrypted: encryptSecret(variantSecret),
+        signingSecretHint: maskSecretHint(variantSecret),
         maxRetries: parent.maxRetries,
         retryBackoffMs: parent.retryBackoffMs,
         status: 'active',
@@ -861,7 +1039,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       store.state.webhooks.push(variant);
       created.push({
         webhook: store.toPublicWebhook(variant, origin),
-        plainSigningSecret: generatedSecret.rawKey,
+        plainSigningSecret: variantSecret,
       });
     }
 
@@ -939,9 +1117,9 @@ export function registerWorkspaceRoutes(app: Express): void {
         }
       }
     }
-    if (req.body?.authType === 'hmac' || req.body?.authType === 'bearer' || req.body?.authType === 'none') {
-      wh.authType = req.body.authType;
-    }
+    if (['hmac', 'bearer', 'basic', 'api_key', 'custom_header', 'none'].includes(req.body?.authType)) wh.authType = req.body.authType;
+    if (typeof req.body?.authHeaderName === 'string' && req.body.authHeaderName.trim()) wh.authHeaderName = req.body.authHeaderName.trim().slice(0, 120);
+    if (VALID_METHODS.includes(req.body?.method)) wh.method = req.body.method as HttpMethod;
     if (req.body?.status === 'active' || req.body?.status === 'inactive') {
       wh.status = req.body.status;
     }
@@ -1032,7 +1210,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     // 2. Verify security enforcement (unauthorized POST must be rejected with 401 when authType !== 'none')
     let unauthorizedRejected = false;
     let unauthorizedStatus = 0;
-    if (wh.authType === 'hmac' || wh.authType === 'bearer') {
+    if (wh.authType !== 'none') {
       const unauthRes = await fetch(localEndpoint, {
         method: 'POST',
         headers: {
@@ -1052,7 +1230,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       'X-ApiGrade-Idempotency-Key': idempotencyKey,
     };
 
-    if (wh.signingSecretEncrypted && (wh.authType === 'hmac' || wh.authType === 'bearer')) {
+    if (wh.signingSecretEncrypted && wh.authType !== 'none') {
       let secret: string;
       try {
         secret = decryptSecret(wh.signingSecretEncrypted);
@@ -1066,8 +1244,12 @@ export function registerWorkspaceRoutes(app: Express): void {
       if (wh.authType === 'hmac') {
         const signed = signHmacPayload(secret, bodyString);
         signedHeaders['X-ApiGrade-Signature'] = signed.signatureHeader;
-      } else {
+      } else if (wh.authType === 'bearer') {
         signedHeaders['Authorization'] = `Bearer ${secret}`;
+      } else if (wh.authType === 'basic') {
+        signedHeaders['Authorization'] = `Basic ${Buffer.from(secret, 'utf8').toString('base64')}`;
+      } else {
+        signedHeaders[wh.authHeaderName || 'X-API-Key'] = secret;
       }
     }
 

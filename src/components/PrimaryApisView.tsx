@@ -29,7 +29,7 @@ interface PrimaryApisViewProps {
   onOpenGlossary?: () => void;
 }
 
-const ALL_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+const ALL_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'PROPFIND', 'PROPPATCH', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'SEARCH', 'REPORT', 'PURGE'];
 
 export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
   primaryApis,
@@ -61,6 +61,8 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
 
   // Probe state
   const [probing, setProbing] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryResult, setDiscoveryResult] = useState<{ httpStatus: number; latencyMs: number; methods: string[]; methodsDetected: boolean; auth: string; contentType: string | null; warning: string | null } | null>(null);
   const [probeResult, setProbeResult] = useState<{
     ok: boolean;
     httpStatus: number;
@@ -92,6 +94,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
     setPollingIntervalSec(60);
     setPollingEventName(events[0] || 'payment.created');
     setProbeResult(null);
+    setDiscoveryResult(null);
     setFormError(null);
     setModalOpen(true);
   };
@@ -127,6 +130,31 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
       return parsed as Record<string, string>;
     } catch {
       return null;
+    }
+  };
+
+  const handleDiscoverApi = async () => {
+    setFormError(null);
+    setDiscoveryResult(null);
+    if (!baseUrl.trim()) {
+      setFormError('Introduza primeiro o URL da API.');
+      return;
+    }
+    setDiscovering(true);
+    try {
+      const result = await apiRequest<{
+        httpStatus: number; latencyMs: number; methods: string[]; methodsDetected: boolean; auth: string;
+        contentType: string | null; warning: string | null;
+      }>('/api/webhooks/discover', { method: 'POST', body: { url: baseUrl.trim() } });
+      setDiscoveryResult(result);
+      const detected = result.methods.filter((m): m is HttpMethod => ALL_METHODS.includes(m as HttpMethod));
+      if (detected.length && result.methodsDetected) setAllowedMethods(detected);
+      if (result.auth === 'bearer') setAuthType('bearer');
+      else if (result.auth === 'basic') setAuthType('basic');
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.message : 'Não foi possível detectar as capacidades da API.');
+    } finally {
+      setDiscovering(false);
     }
   };
 
@@ -614,6 +642,14 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                   />
                   <button
                     type="button"
+                    onClick={handleDiscoverApi}
+                    disabled={discovering}
+                    className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg whitespace-nowrap shrink-0"
+                  >
+                    {discovering ? 'A detectar...' : 'Detectar'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleTestConnection}
                     disabled={probing}
                     className="px-3.5 py-2 text-xs font-medium text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
@@ -627,6 +663,16 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                 </p>
               </div>
 
+              {discoveryResult && (
+                <div className="p-3 rounded-lg border border-blue-200 bg-blue-50 text-[11px] text-slate-800 space-y-1">
+                  <div className="font-semibold">Detecção de capacidades · HTTP {discoveryResult.httpStatus || 'sem resposta'} · {discoveryResult.latencyMs} ms</div>
+                  <div>{discoveryResult.methodsDetected ? 'Métodos anunciados pelo servidor:' : 'Métodos comuns sugeridos (não confirmados):'} <code>{discoveryResult.methods.join(', ')}</code></div>
+                  <div>Autenticação anunciada: <code>{discoveryResult.auth}</code></div>
+                  {discoveryResult.contentType && <div>Tipo de resposta: <code>{discoveryResult.contentType}</code></div>}
+                  {discoveryResult.warning && <div className="text-amber-800">{discoveryResult.warning}</div>}
+                  <div className="text-slate-600">A detecção não valida credenciais nem garante que todos os métodos estejam autorizados. Confirme os dados com a documentação do fornecedor.</div>
+                </div>
+              )}
               {probeResult && (
                 <div
                   className={`p-3.5 rounded-lg border text-xs space-y-2 ${

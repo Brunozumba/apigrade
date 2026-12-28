@@ -54,10 +54,10 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS,PROPFIND,PROPPATCH,MKCOL,COPY,MOVE,LOCK,UNLOCK,SEARCH,REPORT,PURGE');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type,Authorization,X-Requested-With,X-ApiGrade-Key,X-ApiGrade-Event,X-ApiGrade-Signature,X-ApiGrade-Idempotency-Key,X-Cron-Secret'
+        'Content-Type,Authorization,X-Requested-With,X-ApiGrade-Key,X-ApiGrade-Event,X-ApiGrade-Signature,X-ApiGrade-Idempotency-Key,X-Webhook-Id,X-Webhook-Signature,X-Webhook-Timestamp,X-Webhook-Redelivery,X-Hub-Signature-256,X-MoMenu-Signature,X-Signature,X-Event-Name,X-Event-Type,X-Event-Id,X-Delivery-Id,Idempotency-Key,X-Cron-Secret'
       );
       if (req.method === 'OPTIONS') {
         res.status(204).end();
@@ -68,8 +68,10 @@ async function startServer() {
   });
 
   app.use(cookieParser());
+  app.use(express.text({ type: ['text/*', 'application/xml', 'application/*+xml', 'application/x-www-form-urlencoded'], limit: '1mb', verify: (req, _res, buf) => { (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8'); } }));
   app.use(
     express.json({
+      type: ['application/json', 'application/*+json'],
       limit: '1mb',
       verify: (req, _res, buf) => {
         (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
@@ -234,7 +236,13 @@ async function startServer() {
     }
 
     // Mandatory signature / token verification based on endpoint configuration
-    const sigHeader = typeof req.headers['x-apigrade-signature'] === 'string' ? req.headers['x-apigrade-signature'].trim() : '';
+    const sigHeader =
+      (typeof req.headers['x-apigrade-signature'] === 'string' && req.headers['x-apigrade-signature'].trim()) ||
+      (typeof req.headers['x-webhook-signature'] === 'string' && req.headers['x-webhook-signature'].trim()) ||
+      (typeof req.headers['x-hub-signature-256'] === 'string' && req.headers['x-hub-signature-256'].trim()) ||
+      (typeof req.headers['x-signature'] === 'string' && req.headers['x-signature'].trim()) ||
+      (typeof req.headers['x-momenu-signature'] === 'string' && req.headers['x-momenu-signature'].trim()) ||
+      '';
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
 
     if (primary?.webhookSigningSecretEncrypted) {
@@ -253,7 +261,7 @@ async function startServer() {
         res.status(401).json({ error: 'Assinatura HMAC obrigatória em falta (cabeçalho X-ApiGrade-Signature).' });
         return;
       }
-      const check = verifyHmacSignature(secret, rawBody, sigHeader);
+      const check = verifyHmacSignature(secret, rawBody, sigHeader, 300, Math.floor(Date.now() / 1000), typeof req.headers['x-webhook-timestamp'] === 'string' ? req.headers['x-webhook-timestamp'] : undefined);
       if (!check.valid) {
         res.status(401).json({ error: check.reason ?? 'Assinatura HMAC inválida.' });
         return;
@@ -277,6 +285,38 @@ async function startServer() {
       const check = verifyHmacSignature(secret, rawBody, sigHeader);
       if (!check.valid) {
         res.status(401).json({ error: check.reason ?? 'Assinatura HMAC inválida.' });
+        return;
+      }
+    } else if (webhook && webhook.signingSecretEncrypted && webhook.authType === 'basic') {
+      let secret: string;
+      try {
+        secret = decryptSecret(webhook.signingSecretEncrypted);
+      } catch {
+        res.status(503).json({ error: 'As credenciais Basic Auth deste webhook precisam de ser reintroduzidas.', code: 'WEBHOOK_SECRET_REENTRY_REQUIRED' });
+        return;
+      }
+      const provided = authHeader.startsWith('Basic ') ? authHeader.slice('Basic '.length).trim() : '';
+      const expected = Buffer.from(secret, 'utf8').toString('base64');
+      const providedBuf = Buffer.from(provided, 'utf8');
+      const expectedBuf = Buffer.from(expected, 'utf8');
+      if (!providedBuf.length || providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+        res.status(401).json({ error: 'Credenciais Basic Auth ausentes ou inválidas.' });
+        return;
+      }
+    } else if (webhook && webhook.signingSecretEncrypted && (webhook.authType === 'api_key' || webhook.authType === 'custom_header')) {
+      let secret: string;
+      try {
+        secret = decryptSecret(webhook.signingSecretEncrypted);
+      } catch {
+        res.status(503).json({ error: 'A chave deste webhook precisa de ser reintroduzida.', code: 'WEBHOOK_SECRET_REENTRY_REQUIRED' });
+        return;
+      }
+      const headerName = (webhook.authHeaderName || 'X-API-Key').toLowerCase();
+      const provided = typeof req.headers[headerName] === 'string' ? String(req.headers[headerName]).trim() : '';
+      const providedBuf = Buffer.from(provided, 'utf8');
+      const expectedBuf = Buffer.from(secret, 'utf8');
+      if (!providedBuf.length || providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+        res.status(401).json({ error: 'Chave de autenticação ausente ou inválida.' });
         return;
       }
     } else if (webhook && webhook.signingSecretEncrypted && webhook.authType === 'bearer') {
@@ -303,18 +343,34 @@ async function startServer() {
       }
     }
 
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    const parsedFormBody = typeof req.body === 'string' && contentType.includes('application/x-www-form-urlencoded')
+      ? Object.fromEntries(new URLSearchParams(rawBody).entries())
+      : null;
+    const inboundBody = parsedFormBody || (req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : null);
     const eventName =
       (typeof req.headers['x-apigrade-event'] === 'string' && req.headers['x-apigrade-event'].trim()) ||
-      (typeof req.body?.event === 'string' && req.body.event.trim()) ||
+      (typeof req.headers['x-webhook-event'] === 'string' && req.headers['x-webhook-event'].trim()) ||
+      (typeof req.headers['x-event-type'] === 'string' && req.headers['x-event-type'].trim()) ||
+      (typeof req.headers['x-event-name'] === 'string' && req.headers['x-event-name'].trim()) ||
+      (typeof inboundBody?.event === 'string' && inboundBody.event.trim()) ||
+      (typeof inboundBody?.type === 'string' && inboundBody.type.trim()) ||
       primary?.pollingEventName ||
       webhook?.subscribedEvents.find((e) => e !== '*') ||
       'webhook.received';
+    // Provider-compatible deduplication: prefer the stable delivery ID, then the
+    // merchant transaction ID. Both are scoped by owner inside dispatchEvent.
     const idempotencyKey =
-      (typeof req.headers['x-apigrade-idempotency-key'] === 'string' && req.headers['x-apigrade-idempotency-key']) ||
+      (typeof req.headers['x-apigrade-idempotency-key'] === 'string' && req.headers['x-apigrade-idempotency-key'].trim()) ||
+      (typeof req.headers['x-webhook-id'] === 'string' && req.headers['x-webhook-id'].trim()) ||
+      (typeof req.headers['x-event-id'] === 'string' && req.headers['x-event-id'].trim()) ||
+      (typeof req.headers['x-delivery-id'] === 'string' && req.headers['x-delivery-id'].trim()) ||
+      (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
+      (typeof inboundBody?.merchantTransactionId === 'string' && inboundBody.merchantTransactionId.trim()) ||
+      (typeof inboundBody?.id === 'string' && inboundBody.id.trim()) ||
       undefined;
 
-    const payload =
-      req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : { raw: rawBody };
+    const payload = inboundBody || { raw: rawBody, contentType: contentType || 'application/octet-stream' };
 
     const requestOrigin = (() => {
       const envOrigin = (process.env['PUBLIC_WEBHOOK_ORIGIN'] ?? process.env['APP_URL'] ?? '').trim().replace(/\/+$/, '');
@@ -367,8 +423,8 @@ async function startServer() {
     });
   });
 
-  app.post('/webhooks/:ingestToken', handleWebhookIngest);
-  app.post('/api/webhooks/ingest/:ingestToken', handleWebhookIngest);
+  app.all('/webhooks/:ingestToken', handleWebhookIngest);
+  app.all('/api/webhooks/ingest/:ingestToken', handleWebhookIngest);
 
   // Register Application API Routes
   registerAuthRoutes(app);

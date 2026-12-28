@@ -19,6 +19,7 @@ import type {
   AuditLogPublic,
   DeliveryLogPublic,
   EventDefinitionPublic,
+  HttpMethod,
   PrimaryApiPublic,
   RequestLogPublic,
   SecondaryApiPublic,
@@ -60,7 +61,13 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [targetUrl, setTargetUrl] = useState('');
   const [primaryApiId, setPrimaryApiId] = useState('');
   const [secondaryApiId, setSecondaryApiId] = useState('');
-  const [authType, setAuthType] = useState<'hmac' | 'bearer' | 'none'>('hmac');
+  const [authType, setAuthType] = useState<'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header'>('hmac');
+  const [httpMethod, setHttpMethod] = useState<HttpMethod>('POST');
+  const [customHeadersText, setCustomHeadersText] = useState('{}');
+  const [authSecret, setAuthSecret] = useState('');
+  const [authHeaderName, setAuthHeaderName] = useState('X-API-Key');
+  const [discovery, setDiscovery] = useState<{ reachable: boolean; probeMethod: string; httpStatus: number; latencyMs: number; methods: string[]; methodsDetected: boolean; auth: string; authChallenge: string | null; contentType: string | null; redirectUrl: string | null; warning: string | null; note: string } | null>(null);
+  const [discovering, setDiscovering] = useState(false);
   const [subscribedEvents, setSubscribedEvents] = useState<string[]>(['payment.created', 'payment.success']);
   const [maxRetries, setMaxRetries] = useState(3);
   const [saving, setSaving] = useState(false);
@@ -83,7 +90,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [variantCount, setVariantCount] = useState(3);
   const [variantPrefix, setVariantPrefix] = useState('');
   const [variantTargetUrlsText, setVariantTargetUrlsText] = useState('');
-  const [variantAuthType, setVariantAuthType] = useState<'hmac' | 'bearer' | 'none'>('hmac');
+  const [variantAuthType, setVariantAuthType] = useState<'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header'>('hmac');
   const [variantSaving, setVariantSaving] = useState(false);
   const [variantError, setVariantError] = useState<string | null>(null);
 
@@ -127,6 +134,11 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     setPrimaryApiId('');
     setSecondaryApiId('');
     setAuthType('hmac');
+    setHttpMethod('POST');
+    setCustomHeadersText('{}');
+    setAuthSecret('');
+    setAuthHeaderName('X-API-Key');
+    setDiscovery(null);
     setSubscribedEvents(['payment.created', 'payment.success']);
     setMaxRetries(3);
     setError(null);
@@ -144,13 +156,63 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     setVariantError(null);
   };
 
+  const handleDiscoverEndpoint = async () => {
+    if (!targetUrl.trim()) {
+      setError('Introduza primeiro o URL do endpoint.');
+      return;
+    }
+    setDiscovering(true);
+    setDiscovery(null);
+    setError(null);
+    try {
+      const result = await apiRequest<NonNullable<typeof discovery>>('/api/webhooks/discover', {
+        method: 'POST',
+        body: { url: targetUrl.trim() },
+      });
+      setDiscovery(result);
+      if (!result.methodsDetected) {
+        // The endpoint did not publish an Allow header; keep the current user selection.
+      } else if (result.methods.includes(httpMethod)) {
+        // Keep the user's current choice when the server supports it.
+      } else if (result.methods.includes('POST')) {
+        setHttpMethod('POST');
+      } else if (result.methods.length) {
+        setHttpMethod(result.methods[0] as typeof httpMethod);
+      }
+      if (result.auth === 'bearer') setAuthType('bearer');
+      if (result.auth === 'basic') setAuthType('basic');
+      if (!name.trim()) {
+        try { setName(new URL(targetUrl).hostname); } catch { /* user can enter a name manually */ }
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Não foi possível detectar o endpoint.');
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    let parsedCustomHeaders: Record<string, string>;
+    try {
+      const parsed = JSON.parse(customHeadersText || '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.values(parsed).some((value) => typeof value !== 'string')) {
+        throw new Error('Cabeçalhos personalizados devem ser um objecto JSON com valores de texto.');
+      }
+      parsedCustomHeaders = parsed as Record<string, string>;
+    } catch {
+      setError('Cabeçalhos personalizados inválidos. Use um objecto JSON com valores de texto.');
+      return;
+    }
     setSaving(true);
     try {
       const resolvedSlug = (slugTouched ? customSlug : name).trim();
-      const res = await apiRequest<{ webhook: WebhookPublic; plainSigningSecret: string }>('/api/webhooks', {
+      const res = await apiRequest<{
+        webhook: WebhookPublic;
+        plainSigningSecret: string;
+        automaticTest?: { ok: boolean; httpStatus: number; latencyMs: number; testedUrl: string; error?: string };
+      }>('/api/webhooks', {
         method: 'POST',
         body: {
           name: name.trim(),
@@ -160,6 +222,10 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
           primaryApiId: primaryApiId || null,
           secondaryApiId: secondaryApiId || null,
           authType,
+          signingSecret: authSecret || undefined,
+          authHeaderName,
+          method: httpMethod,
+          customHeaders: parsedCustomHeaders,
           subscribedEvents,
           maxRetries,
         },
@@ -171,10 +237,15 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
         liveIngestUrl: res.webhook.generatedIngestUrl,
       });
       setModalOpen(false);
+      const creationMessage = modalMode === 'inbound'
+        ? `URL de Webhook ApiGrade criado: ${res.webhook.brandedWebhookUrl}`
+        : 'Webhook inserido com sucesso e pronto a gerar até 10 variantes.';
       setNotice(
-        modalMode === 'inbound'
-          ? `URL de Webhook ApiGrade criado: ${res.webhook.brandedWebhookUrl}`
-          : `Webhook inserido com sucesso e pronto a gerar até 10 variantes.`
+        res.automaticTest
+          ? (res.automaticTest.ok
+              ? `${creationMessage} Teste automático concluído: HTTP ${res.automaticTest.httpStatus} (${res.automaticTest.latencyMs} ms).`
+              : `${creationMessage} ATENÇÃO: o teste automático falhou (HTTP ${res.automaticTest.httpStatus || 'sem resposta'}). ${res.automaticTest.error || 'Verifique o URL e a configuração do endpoint.'}`)
+          : creationMessage
       );
       await onRefresh();
     } catch (err) {
@@ -1031,8 +1102,56 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                     ? 'Pode deixar em branco para receber os eventos directamente no ApiGrade e depois gerar até 10 variantes.'
                     : 'Depois de inserir este webhook, poderá gerar até 10 webhooks variantes ligados a ele.'}
                 </p>
+                {modalMode === 'outbound' && (
+                  <div className="mt-2 space-y-2">
+                    <button type="button" onClick={handleDiscoverEndpoint} disabled={discovering || !targetUrl.trim()} className="px-3 py-2 text-xs font-medium border border-blue-200 text-blue-700 bg-blue-50 rounded-lg disabled:opacity-50">
+                      {discovering ? 'A detectar capacidades...' : 'Detectar automaticamente método, segurança e resposta'}
+                    </button>
+                    {discovery && (
+                      <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] space-y-1">
+                        <div className="font-semibold text-slate-800">{discovery.reachable ? `Endpoint respondeu HTTP ${discovery.httpStatus}` : 'Não foi possível confirmar a disponibilidade'} · {discovery.latencyMs} ms</div>
+                        <div>{discovery.methodsDetected ? 'Métodos anunciados:' : 'Métodos comuns sugeridos (não confirmados):'} <span className="font-mono">{discovery.methods.join(', ')}</span></div>
+                        <div>Autenticação anunciada: <span className="font-mono">{discovery.auth}</span></div>
+                        {discovery.authChallenge && <div>Desafio: <code>{discovery.authChallenge}</code></div>}
+                        {discovery.contentType && <div>Resposta: <code>{discovery.contentType}</code></div>}
+                        {discovery.redirectUrl && <div className="break-all">Redirecciona para: <code>{discovery.redirectUrl}</code></div>}
+                        {discovery.warning && <div className="text-amber-700">{discovery.warning}</div>}
+                        <div className="text-slate-500">{discovery.note}</div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
+              {modalMode === 'outbound' && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="wh-method" className="block text-xs font-medium text-slate-700 mb-1">Método HTTP de entrega</label>
+                    <select id="wh-method" value={httpMethod} onChange={(e) => setHttpMethod(e.target.value as HttpMethod)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
+                      {['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'PROPFIND', 'PROPPATCH', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'SEARCH', 'REPORT', 'PURGE'].map((m) => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="wh-headers" className="block text-xs font-medium text-slate-700 mb-1">Cabeçalhos personalizados (JSON)</label>
+                    <input id="wh-headers" value={customHeadersText} onChange={(e) => setCustomHeadersText(e.target.value)} placeholder='{"X-Source":"ApiGrade"}' className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg" />
+                  </div>
+                </div>
+              )}
+              {((modalMode === 'outbound' && authType !== 'hmac' && authType !== 'none') || authType === 'basic') && (
+                <div>
+                  <label htmlFor="wh-auth-secret" className="block text-xs font-medium text-slate-700 mb-1">
+                    {authType === 'basic' ? 'Utilizador:senha (Basic Auth)' : authType === 'bearer' ? 'Token Bearer' : 'Valor da chave de API'}
+                  </label>
+                  <input id="wh-auth-secret" type="password" value={authSecret} onChange={(e) => setAuthSecret(e.target.value)} required={modalMode === 'outbound'} placeholder={authType === 'basic' ? 'utilizador:senha' : authType === 'bearer' ? 'Cole o token de acesso' : 'Cole a chave de API'} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" autoComplete="off" />
+                  <p className="text-[11px] text-slate-500 mt-1">A credencial é cifrada no servidor e nunca é devolvida ao painel depois de guardada.</p>
+                </div>
+              )}
+              {(authType === 'api_key' || authType === 'custom_header') && (
+                <div>
+                  <label htmlFor="wh-auth-header-name" className="block text-xs font-medium text-slate-700 mb-1">Nome do cabeçalho de autenticação</label>
+                  <input id="wh-auth-header-name" value={authHeaderName} onChange={(e) => setAuthHeaderName(e.target.value)} placeholder="X-API-Key" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="wh-auth" className="block text-xs font-medium text-slate-700 mb-1">
@@ -1041,11 +1160,14 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   <select
                     id="wh-auth"
                     value={authType}
-                    onChange={(e) => setAuthType(e.target.value as 'hmac' | 'bearer' | 'none')}
+                    onChange={(e) => setAuthType(e.target.value as 'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header')}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="hmac">Assinatura HMAC-SHA256</option>
                     <option value="bearer">Bearer Token</option>
+                    <option value="basic">Basic Auth (utilizador:senha)</option>
+                    <option value="api_key">API Key (cabeçalho)</option>
+                    <option value="custom_header">Cabeçalho de autenticação personalizado</option>
                     <option value="none">Nenhuma (aberta)</option>
                   </select>
                 </div>
@@ -1211,11 +1333,14 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   <select
                     id="var-auth"
                     value={variantAuthType}
-                    onChange={(e) => setVariantAuthType(e.target.value as 'hmac' | 'bearer' | 'none')}
+                    onChange={(e) => setVariantAuthType(e.target.value as 'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header')}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="hmac">Assinatura HMAC-SHA256</option>
                     <option value="bearer">Bearer Token</option>
+                    <option value="basic">Basic Auth</option>
+                    <option value="api_key">API Key</option>
+                    <option value="custom_header">Cabeçalho personalizado</option>
                     <option value="none">Nenhuma</option>
                   </select>
                 </div>

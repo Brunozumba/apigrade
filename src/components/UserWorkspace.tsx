@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Activity,
   BarChart3,
   BookOpen,
   CreditCard,
@@ -45,7 +44,6 @@ interface UserWorkspaceProps {
   user: UserPublic;
   onUserUpdated: (user: UserPublic) => void;
   onLogout: () => void;
-  onNavigateAdmin: () => void;
 }
 
 type NavTab =
@@ -83,7 +81,6 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
   user,
   onUserUpdated,
   onLogout,
-  onNavigateAdmin,
 }) => {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -191,14 +188,6 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
           <div className="font-medium text-white truncate">{user.fullName}</div>
           <div className="text-slate-400 truncate">{user.email}</div>
         </div>
-        <button
-          type="button"
-          onClick={onNavigateAdmin}
-          className="w-full px-3 py-1.5 text-left text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg flex items-center gap-2"
-        >
-          <Activity className="w-3.5 h-3.5" />
-          <span>Consola Admin</span>
-        </button>
         <button
           type="button"
           onClick={onLogout}
