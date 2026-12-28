@@ -630,6 +630,11 @@ export function registerAuthRoutes(app: Express): void {
         user = byEmail;
       }
     }
+    if (user && (isAdminRole(user.role) || user.isStaff)) {
+      res.status(403).json({ error: 'Esta conta utiliza o acesso administrativo separado.' });
+      return;
+    }
+
     const now = new Date().toISOString();
     let createdNew = false;
 
