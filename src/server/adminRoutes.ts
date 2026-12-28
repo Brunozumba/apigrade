@@ -806,7 +806,7 @@ export function registerAdminRoutes(app: Express): void {
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
     const role = req.body?.role as RoleName;
-    const permissions = Array.isArray(req.body?.permissions) ? req.body.permissions.filter((p: unknown): p is Permission => typeof p === 'string' && allowedPermissions.includes(p as Permission)) : [];
+    const permissions: Permission[] = Array.isArray(req.body?.permissions) ? (req.body.permissions.filter((p: unknown) => typeof p === 'string' && allowedPermissions.includes(p as Permission)) as Permission[]) : [];
     if (fullName.length < 2 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || !allowedStaffRoles.includes(role)) {
       res.status(400).json({ error: 'Nome, e-mail ou função de funcionário inválidos.' }); return;
     }
