@@ -562,7 +562,7 @@ export function registerAdminRoutes(app: Express): void {
     '/api/admin/support-tickets/:id',
     verifyCsrf,
     requireAdminAuth,
-    requirePerm('admin:read_users'),
+    requirePerm('admin:manage_support'),
     (req: AuthedRequest, res) => {
       const ticket = store.state.supportTickets.find((t) => t.id === req.params.id);
       if (!ticket) {
