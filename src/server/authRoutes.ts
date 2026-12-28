@@ -309,6 +309,14 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<{
 }
 
 export function registerAuthRoutes(app: Express): void {
+  app.get('/api/public/pages/:slug(*)', (req, res) => {
+    const requestedPath = '/' + String(req.params.slug ?? '').replace(/^\\/+|\\/+$/g, '');
+    const page = store.state.contentPages.find(p => p.path === requestedPath && p.published);
+    if (!page) { res.status(404).json({ error: 'Página não encontrada.' }); return; }
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.json({ page: { path: page.path, title: page.title, body: page.body, metaDescription: page.metaDescription, updatedAt: page.updatedAt } });
+  });
+
   // Public platform status (for maintenance banner & branding)
   app.get('/api/public/config', (_req, res) => {
     res.json({
