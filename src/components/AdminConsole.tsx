@@ -765,12 +765,21 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
                           >
                             {api.status === 'active' ? 'Suspender' : 'Reactivar'}
                           </button>
+                          <button type="button" onClick={async()=>{if(window.confirm('Eliminar definitivamente esta API principal e as APIs secundárias associadas?')){await apiRequest('/api/admin/primary-apis/'+api.id,{method:'DELETE'});await loadAll();}}} className="ml-2 px-2.5 py-1 border border-red-200 text-red-700 rounded hover:bg-red-50">Eliminar</button>
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               )}
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b text-sm font-semibold">APIs secundárias ({platformData.secondaryApis.length})</div>
+              <div className="divide-y">{platformData.secondaryApis.map(api=><div key={api.id} className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs"><div><b>{api.name}</b><div className="text-slate-500">{api.ownerEmail} · {api.endpointUrl}</div></div><div className="flex gap-2 items-center"><span>{api.status}</span><button onClick={async()=>{await apiRequest('/api/admin/secondary-apis/'+api.id+'/status',{method:'PATCH',body:{status:api.status==='active'?'inactive':'active'}});await loadAll();}} className="underline">{api.status==='active'?'Suspender':'Reactivar'}</button><button onClick={async()=>{if(window.confirm('Eliminar esta API secundária?')){await apiRequest('/api/admin/secondary-apis/'+api.id,{method:'DELETE'});await loadAll();}}} className="text-red-700 underline">Eliminar</button></div></div>)}</div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b text-sm font-semibold">Webhooks ({platformData.webhooks.length})</div>
+              <div className="divide-y">{platformData.webhooks.map(wh=><div key={wh.id} className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs"><div><b>{wh.name}</b><div className="text-slate-500">{wh.ownerEmail} · {wh.brandedWebhookUrl}</div></div><div className="flex gap-2 items-center"><span>{wh.status}</span><button onClick={async()=>{await apiRequest('/api/admin/webhooks/'+wh.id+'/status',{method:'PATCH',body:{status:wh.status==='active'?'inactive':'active'}});await loadAll();}} className="underline">{wh.status==='active'?'Suspender':'Reactivar'}</button><button onClick={async()=>{if(window.confirm('Eliminar este webhook?')){await apiRequest('/api/admin/webhooks/'+wh.id,{method:'DELETE'});await loadAll();}}} className="text-red-700 underline">Eliminar</button></div></div>)}</div>
             </div>
           </div>
         )}
