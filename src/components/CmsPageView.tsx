@@ -9,6 +9,7 @@ export function CmsPageView({ path, fallback }: { path: string; fallback: ReactN
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     let active = true;
+    setLoading(true);
     const slug = path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
     void apiRequest<{page:Page}>('/api/public/pages/' + slug)
       .then(result => { if (active) setPage(result.page); })
