@@ -61,6 +61,13 @@ function hasUnsafeOrSecretHeaders(headers: Record<string, string>): boolean {
 }
 
 export function registerWorkspaceRoutes(app: Express): void {
+  app.get('/api/notifications', requireUserAuth, (req: AuthedRequest, res) => {
+    const now = Date.now();
+    const audience = req.currentUser?.isStaff ? ['all','staff'] : ['all','users'];
+    const notifications = store.state.notifications.filter(n => n.active && audience.includes(n.audience) && (!n.startsAt || Date.parse(n.startsAt) <= now) && (!n.endsAt || Date.parse(n.endsAt) >= now));
+    res.json({ notifications });
+  });
+
   // Workspace Base URLs (API Base URL + Webhook Ingest Base URL)
   app.get('/api/workspace/base-urls', requireUserAuth, (req: AuthedRequest, res) => {
     const origin = getBaseOrigin(req);
@@ -235,7 +242,7 @@ export function registerWorkspaceRoutes(app: Express): void {
   // Create Primary API
   app.post('/api/primary-apis', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
     const user = req.currentUser!;
-    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+    if (!hasPermission(user.role, 'user:manage_own_apis', user.adminPermissions)) {
       res.status(403).json({ error: 'A sua conta está em modo apenas de leitura.' });
       return;
     }
