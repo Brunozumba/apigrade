@@ -840,8 +840,9 @@ export function registerWorkspaceRoutes(app: Express): void {
         };
       } else {
         const localPort = Number(process.env['PORT']) || 3000;
-        const testedUrl = `http://127.0.0.1:${localPort}/webhooks/${encodeURIComponent(wh.slug)}`;
-        const liveUrl = `${getBaseOrigin(req)}/webhooks/${wh.slug}`;
+        const activeSlug = wh.slug || wh.ingestToken;
+        const testedUrl = `http://127.0.0.1:${localPort}/webhooks/${encodeURIComponent(activeSlug)}`;
+        const liveUrl = `${getBaseOrigin(req)}/webhooks/${activeSlug}`;
         const live = await fetch(testedUrl, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(5000) });
         if (!live.ok) {
           automaticTest = { ok: false, httpStatus: live.status, latencyMs: 0, testedUrl: liveUrl, error: 'O endpoint gerado não passou no teste de disponibilidade.' };
