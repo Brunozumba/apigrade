@@ -233,3 +233,21 @@ test('HMAC verifier accepts common sha256= provider signatures over the raw requ
   assert.equal(verifyHmacSignature(secret, body, `sha256=${digest}`).valid, true);
   assert.equal(verifyHmacSignature(secret, body + ' ', `sha256=${digest}`).valid, false);
 });
+
+test('safeExternalFetch returns a 3xx response without following it when maxRedirects is zero', async () => {
+  let calls = 0;
+  const response = await safeExternalFetch(
+    'https://hooks.example.test/endpoint',
+    { method: 'POST', body: '{}' },
+    {
+      maxRedirects: 0,
+      validateUrlFn: async (value) => ({ ok: true, url: new URL(value) }),
+      fetchImpl: async () => {
+        calls += 1;
+        return new Response('', { status: 302, headers: { location: 'https://hooks.example.test/final' } });
+      },
+    }
+  );
+  assert.equal(response.status, 302);
+  assert.equal(calls, 1);
+});
