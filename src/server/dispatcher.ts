@@ -253,7 +253,8 @@ export async function proxySecondaryApiRequest(args: {
 
 async function deliverToWebhookOnce(
   webhook: WebhookInternal,
-  delivery: DeliveryLogPublic
+  delivery: DeliveryLogPublic,
+  maxRedirects = 3
 ): Promise<{ ok: boolean; httpStatus: number; latencyMs: number; responseBody: string; error?: string }> {
   const check = await validateExternalUrlWithDns(webhook.targetUrl, {
     requireHttps: store.state.settings.enforceHttpsOutbound,
@@ -335,7 +336,7 @@ async function deliverToWebhookOnce(
         ...((deliveryMethod === 'GET' || deliveryMethod === 'HEAD' || deliveryMethod === 'OPTIONS') ? {} : { body: bodyStr }),
         signal: AbortSignal.timeout(store.state.settings.webhookTimeoutMs || 8000),
       },
-      { requireHttps: store.state.settings.enforceHttpsOutbound }
+      { requireHttps: store.state.settings.enforceHttpsOutbound, maxRedirects }
     );
     const latencyMs = Date.now() - startedAt;
     const text = (await res.text()).slice(0, 1000);
@@ -421,9 +422,10 @@ function scheduleRetry(deliveryId: string, webhookId: string, delayMs: number): 
 async function executeDeliveryAttempt(
   delivery: DeliveryLogPublic,
   webhook: WebhookInternal,
-  scheduleNextIfFailed: boolean
+  scheduleNextIfFailed: boolean,
+  maxRedirects = 3
 ): Promise<DeliveryLogPublic> {
-  const result = await deliverToWebhookOnce(webhook, delivery);
+  const result = await deliverToWebhookOnce(webhook, delivery, maxRedirects);
   const now = new Date().toISOString();
 
   delivery.httpStatus = result.httpStatus;
@@ -471,6 +473,8 @@ export async function dispatchEvent(args: {
   explicitWebhookId?: string | null;
   sourceWebhookId?: string | null;
   publicOrigin?: string;
+  testMode?: boolean;
+  rejectRedirects?: boolean;
 }): Promise<{
   idempotencyKey: string;
   deduplicated: boolean;
@@ -590,7 +594,7 @@ export async function dispatchEvent(args: {
       httpStatus: hasExternalTarget ? 0 : 200,
       latencyMs: hasExternalTarget ? 0 : 1,
       attempts: 1,
-      maxAttempts: hasExternalTarget
+      maxAttempts: hasExternalTarget && !args.testMode
         ? Math.max(1, webhook.maxRetries || store.state.settings.defaultWebhookRetries || 3)
         : 1,
       nextRetryAt: null,
@@ -615,7 +619,7 @@ export async function dispatchEvent(args: {
     }
 
     if (hasExternalTarget) {
-      await executeDeliveryAttempt(delivery, webhook, true);
+      await executeDeliveryAttempt(delivery, webhook, !args.testMode, args.rejectRedirects ? 0 : 3);
     } else {
       webhook.deliveredCount += 1;
       webhook.lastTriggeredAt = now;
