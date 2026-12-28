@@ -32,6 +32,8 @@ export interface UserInternal {
   passwordHash: string;
   avatarUrl: string | null;
   role: RoleName;
+  adminPermissions?: string[];
+  isStaff?: boolean;
   status: AccountStatus;
   emailVerified: boolean;
   twoFactorEnabled: boolean;
@@ -195,8 +197,22 @@ export interface RetryJobInternal {
   updatedAt: string;
 }
 
+export interface AdminNotificationRecord {
+  id: string; title: string; message: string; kind: 'notification' | 'popup' | 'announcement' | 'advertisement' | 'cta';
+  audience: 'all' | 'users' | 'staff'; active: boolean; startsAt: string | null; endsAt: string | null; createdAt: string;
+}
+export interface ContentPageRecord {
+  id: string; path: string; title: string; body: string; metaDescription: string; published: boolean; updatedAt: string;
+}
+export interface PageViewRecord {
+  id: string; path: string; visitorHash: string; referrer: string; userAgent: string; createdAt: string;
+}
+
 export interface DatabaseState {
   users: UserInternal[];
+  notifications: AdminNotificationRecord[];
+  contentPages: ContentPageRecord[];
+  pageViews: PageViewRecord[];
   sessions: SessionInternal[];
   verificationTokens: VerificationTokenInternal[];
   passwordResetTokens: PasswordResetTokenInternal[];
@@ -373,6 +389,9 @@ const DEFAULT_SETTINGS: PlatformSettings = {
 function createInitialState(): DatabaseState {
   return {
     users: [],
+    notifications: [],
+    contentPages: [],
+    pageViews: [],
     sessions: [],
     verificationTokens: [],
     passwordResetTokens: [],
@@ -488,6 +507,9 @@ class ApiGradeStore {
         return {
           ...initial,
           ...parsed,
+          notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+          contentPages: Array.isArray(parsed.contentPages) ? parsed.contentPages : [],
+          pageViews: Array.isArray(parsed.pageViews) ? parsed.pageViews : [],
           retryJobs: Array.isArray(parsed.retryJobs) ? parsed.retryJobs : [],
           settings: { ...initial.settings, ...(parsed.settings ?? {}) },
         };
@@ -590,6 +612,8 @@ class ApiGradeStore {
       email: u.email,
       avatarUrl: u.avatarUrl,
       role: u.role,
+      adminPermissions: u.adminPermissions ? [...u.adminPermissions] : undefined,
+      isStaff: Boolean(u.isStaff),
       status: u.status,
       emailVerified: u.emailVerified,
       twoFactorEnabled: u.twoFactorEnabled,
