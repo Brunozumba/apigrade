@@ -358,38 +358,27 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<{ title: string; run: () => Promise<void> } | null>(null);
 
+  const can = (permission: string): boolean => {
+    if (admin.role === 'super_admin') return true;
+    if (Array.isArray(admin.adminPermissions)) return admin.adminPermissions.includes(permission);
+    const defaults: Record<string,string[]> = { admin: ['admin:read_overview','admin:read_users','admin:manage_users','admin:read_platform','admin:suspend_integrations','admin:manage_billing','admin:read_audit'], support: ['admin:read_overview','admin:read_users','admin:read_platform','admin:read_audit'], developer: ['admin:read_overview','admin:read_platform'] };
+    return (defaults[admin.role] || []).includes(permission);
+  };
   const loadAll = async (q = userSearch) => {
-    try {
-      const [ov, us, pl, au, st] = await Promise.all([
-        apiRequest<{ stats: Record<string, number>; suspiciousLogins: Array<{ id: string; email: string; ipAddress: string; reason: string; createdAt: string }> }>('/api/admin/overview'),
-        apiRequest<{ users: Array<UserPublic & { usage: { primaryApis: number; secondaryApis: number; webhooks: number; requests: number } }> }>(`/api/admin/users?q=${encodeURIComponent(q)}`),
-        apiRequest<{
-          primaryApis: Array<PrimaryApiPublic & { ownerEmail: string }>;
-          secondaryApis: Array<SecondaryApiPublic & { ownerEmail: string }>;
-          webhooks: Array<WebhookPublic & { ownerEmail: string }>;
-          deliveries: DeliveryLogPublic[];
-          supportTickets: SupportTicketPublic[];
-        }>('/api/admin/platform'),
-        apiRequest<{ auditLogs: AuditLogPublic[] }>('/api/admin/audit-logs'),
-        apiRequest<{ settings: PlatformSettings }>('/api/admin/settings'),
-      ]);
-      setOverview(ov);
-      setUsers(us.users);
-      setPlatformData(pl);
-      setAuditLogs(au.auditLogs);
-      setSettings(st.settings);
-
-      if (admin.role === 'super_admin' || admin.role === 'admin') {
-        const com = await apiRequest<{
-          plans: PlanRecord[];
-          promoCodes: PromoCodeRecord[];
-          invoices: Array<{ id: string; planName: string; amountEur: number; status: string; createdAt: string }>;
-        }>('/api/admin/commercial');
-        setCommercial(com);
-      }
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Erro ao carregar dados administrativos.');
-    }
+    const safe = async (path: string): Promise<any> => { try { return await apiRequest<any>(path); } catch { return null; } };
+    const [ov,us,pl,au,st] = await Promise.all([
+      can('admin:read_overview') ? safe('/api/admin/overview') : Promise.resolve(null),
+      can('admin:read_users') ? safe('/api/admin/users?q=' + encodeURIComponent(q)) : Promise.resolve(null),
+      can('admin:read_platform') ? safe('/api/admin/platform') : Promise.resolve(null),
+      can('admin:read_audit') ? safe('/api/admin/audit-logs') : Promise.resolve(null),
+      can('admin:read_overview') ? safe('/api/admin/settings') : Promise.resolve(null),
+    ]);
+    if (ov) setOverview(ov); if (us) setUsers(us.users); if (pl) setPlatformData(pl); if (au) setAuditLogs(au.auditLogs); if (st) setSettings(st.settings);
+    if (can('admin:manage_billing')) { const v = await safe('/api/admin/commercial'); if (v) setCommercial(v); }
+    if (can('admin:manage_staff')) { const v = await safe('/api/admin/staff'); if (v) { setStaff(v.staff); setStaffPermissions(v.permissions); } }
+    if (can('admin:manage_notifications')) { const v = await safe('/api/admin/communications'); if (v) setCommunications(v.notifications); }
+    if (can('admin:manage_content')) { const v = await safe('/api/admin/content-pages'); if (v) setContentPages(v.pages); }
+    if (can('admin:read_traffic')) { const v = await safe('/api/admin/traffic'); if (v) setTraffic(v); }
   };
 
   useEffect(() => {
