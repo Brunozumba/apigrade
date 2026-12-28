@@ -117,9 +117,11 @@ export default function App() {
             <>
               <UserWorkspace user={user} onUserUpdated={setUser} onLogout={handleUserLogout} />
               <UserCommunications />
-              <button type="button" onClick={() => navigate('/admin/login')} aria-label="Acesso administrativo" title="Acesso administrativo" className="fixed bottom-3 right-3 z-30 rounded-full border border-slate-200 bg-white/90 p-2 text-slate-400 shadow-sm hover:text-slate-700">
-                <LockKeyhole className="h-4 w-4" />
-              </button>
+              <footer className="fixed bottom-0 right-0 z-30 p-2" aria-label="Rodapé">
+                <button type="button" onClick={() => navigate('/admin/login')} aria-label="Acesso administrativo" title="Acesso administrativo" className="rounded-full border border-slate-200 bg-white/90 p-2 text-slate-400 shadow-sm hover:text-slate-700">
+                  <LockKeyhole className="h-4 w-4" />
+                </button>
+              </footer>
             </>
           ) : (
             <AuthViews
