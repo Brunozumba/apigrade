@@ -57,7 +57,7 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type,Authorization,X-Requested-With,X-ApiGrade-Key,X-ApiGrade-Event,X-ApiGrade-Signature,X-ApiGrade-Idempotency-Key,X-Cron-Secret'
+        'Content-Type,Authorization,X-Requested-With,X-ApiGrade-Key,X-ApiGrade-Event,X-ApiGrade-Signature,X-ApiGrade-Idempotency-Key,X-Webhook-Id,X-Webhook-Signature,X-Webhook-Timestamp,X-Webhook-Redelivery,X-Cron-Secret'
       );
       if (req.method === 'OPTIONS') {
         res.status(204).end();
@@ -234,7 +234,10 @@ async function startServer() {
     }
 
     // Mandatory signature / token verification based on endpoint configuration
-    const sigHeader = typeof req.headers['x-apigrade-signature'] === 'string' ? req.headers['x-apigrade-signature'].trim() : '';
+    const sigHeader =
+      (typeof req.headers['x-apigrade-signature'] === 'string' && req.headers['x-apigrade-signature'].trim()) ||
+      (typeof req.headers['x-webhook-signature'] === 'string' && req.headers['x-webhook-signature'].trim()) ||
+      '';
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
 
     if (primary?.webhookSigningSecretEncrypted) {
@@ -309,8 +312,12 @@ async function startServer() {
       primary?.pollingEventName ||
       webhook?.subscribedEvents.find((e) => e !== '*') ||
       'webhook.received';
+    // Provider-compatible deduplication: prefer the stable delivery ID, then the
+    // merchant transaction ID. Both are scoped by owner inside dispatchEvent.
     const idempotencyKey =
-      (typeof req.headers['x-apigrade-idempotency-key'] === 'string' && req.headers['x-apigrade-idempotency-key']) ||
+      (typeof req.headers['x-apigrade-idempotency-key'] === 'string' && req.headers['x-apigrade-idempotency-key'].trim()) ||
+      (typeof req.headers['x-webhook-id'] === 'string' && req.headers['x-webhook-id'].trim()) ||
+      (typeof req.body?.merchantTransactionId === 'string' && req.body.merchantTransactionId.trim()) ||
       undefined;
 
     const payload =
