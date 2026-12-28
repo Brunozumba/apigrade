@@ -60,7 +60,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [targetUrl, setTargetUrl] = useState('');
   const [primaryApiId, setPrimaryApiId] = useState('');
   const [secondaryApiId, setSecondaryApiId] = useState('');
-  const [authType, setAuthType] = useState<'hmac' | 'bearer' | 'none'>('hmac');
+  const [authType, setAuthType] = useState<'hmac' | 'bearer' | 'none' | 'basic'>('hmac');
   const [httpMethod, setHttpMethod] = useState<'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS'>('POST');
   const [customHeadersText, setCustomHeadersText] = useState('{}');
   const [discovery, setDiscovery] = useState<{ reachable: boolean; probeMethod: string; httpStatus: number; latencyMs: number; methods: string[]; methodsDetected: boolean; auth: string; authChallenge: string | null; contentType: string | null; redirectUrl: string | null; warning: string | null; note: string } | null>(null);
@@ -175,6 +175,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
         setHttpMethod(result.methods[0] as typeof httpMethod);
       }
       if (result.auth === 'bearer') setAuthType('bearer');
+      if (result.auth === 'basic') setAuthType('basic');
       if (!name.trim()) {
         try { setName(new URL(targetUrl).hostname); } catch { /* user can enter a name manually */ }
       }
@@ -1126,11 +1127,12 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   <select
                     id="wh-auth"
                     value={authType}
-                    onChange={(e) => setAuthType(e.target.value as 'hmac' | 'bearer' | 'none')}
+                    onChange={(e) => setAuthType(e.target.value as 'hmac' | 'bearer' | 'none' | 'basic')}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="hmac">Assinatura HMAC-SHA256</option>
                     <option value="bearer">Bearer Token</option>
+                    <option value="basic">Basic Auth (utilizador:senha)</option>
                     <option value="none">Nenhuma (aberta)</option>
                   </select>
                 </div>
