@@ -146,6 +146,7 @@ export interface WebhookInternal {
   subscribedEvents: string[];
   customHeaders: Record<string, string>;
   authType: 'hmac' | 'bearer' | 'none';
+  method?: HttpMethod;
   signingSecretEncrypted: string;
   signingSecretHint: string;
   maxRetries: number;
@@ -691,6 +692,7 @@ class ApiGradeStore {
       subscribedEvents: [...wh.subscribedEvents],
       customHeaders: { ...wh.customHeaders },
       authType: wh.authType,
+      method: wh.method ?? 'POST',
       signingSecretHint: wh.signingSecretHint,
       maxRetries: wh.maxRetries,
       retryBackoffMs: wh.retryBackoffMs,
