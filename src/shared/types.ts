@@ -2,7 +2,7 @@ export type RoleName = 'super_admin' | 'admin' | 'support' | 'developer' | 'user
 
 export type AccountStatus = 'active' | 'pending' | 'suspended' | 'blocked' | 'deleted';
 
-export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS';
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS' | 'PROPFIND' | 'PROPPATCH' | 'MKCOL' | 'COPY' | 'MOVE' | 'LOCK' | 'UNLOCK' | 'SEARCH' | 'REPORT' | 'PURGE';
 
 export type PrimaryAuthType = 'none' | 'api_key' | 'bearer' | 'basic' | 'custom_header';
 
