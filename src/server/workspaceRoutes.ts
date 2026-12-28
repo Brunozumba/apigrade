@@ -15,6 +15,7 @@ import {
   generatePrefixedKey,
   maskSecretHint,
   signHmacPayload,
+  safeExternalFetch,
   validateExternalUrl,
   validateExternalUrlWithDns,
 } from './crypto.ts';
@@ -74,10 +75,10 @@ export function registerWorkspaceRoutes(app: Express): void {
     let probeMethod = 'OPTIONS';
     let probeError: string | undefined;
     try {
-      response = await fetch(urlCheck.url, { method: 'OPTIONS', redirect: 'manual', signal: AbortSignal.timeout(5000), headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-Capability-Discovery/1.0' } });
+      response = await safeExternalFetch(urlCheck.url.toString(), { method: 'OPTIONS', headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-Capability-Discovery/1.0' }, signal: AbortSignal.timeout(5000) }, { requireHttps: store.state.settings.enforceHttpsOutbound });
       if (response.status === 405 || response.status === 501 || response.status === 404) {
         probeMethod = 'HEAD';
-        response = await fetch(urlCheck.url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(5000), headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-Capability-Discovery/1.0' } });
+        response = await safeExternalFetch(urlCheck.url.toString(), { method: 'HEAD', headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-Capability-Discovery/1.0' }, signal: AbortSignal.timeout(5000) }, { requireHttps: store.state.settings.enforceHttpsOutbound });
       }
     } catch (error) {
       probeError = error instanceof Error ? error.message : 'Não foi possível consultar o endpoint.';
@@ -87,7 +88,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     const challenge = response?.headers.get('www-authenticate') || '';
     const detectedAuth = /bearer/i.test(challenge) ? 'bearer' : /^basic/i.test(challenge) ? 'basic' : 'unknown';
     const contentType = response?.headers.get('content-type') || '';
-    const redirect = response && response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+    const redirect = response?.url && response.url !== urlCheck.url.toString() ? response.url : (response && response.status >= 300 && response.status < 400 ? response.headers.get('location') : null);
     res.json({
       reachable: Boolean(response && response.status > 0),
       probeMethod,
