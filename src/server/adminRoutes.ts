@@ -945,7 +945,9 @@ export function registerAdminRoutes(app: Express): void {
   app.delete('/api/admin/secondary-apis/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), (req, res) => {
     const i = store.state.secondaryApis.findIndex(x => x.id === req.params.id);
     if (i < 0) { res.status(404).json({ error: 'API secundária não encontrada.' }); return; }
-    store.state.secondaryApis.splice(i,1); store.save(); res.json({ deleted: true });
+    store.state.secondaryApis.splice(i,1);
+    store.state.webhooks = store.state.webhooks.filter(w => w.secondaryApiId !== req.params.id);
+    store.save(); res.json({ deleted: true });
   });
   app.patch('/api/admin/webhooks/:id/status', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), (req: AuthedRequest, res) => {
     const wh = store.state.webhooks.find(x => x.id === req.params.id);
@@ -961,8 +963,10 @@ export function registerAdminRoutes(app: Express): void {
   app.delete('/api/admin/primary-apis/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), (req, res) => {
     const api = store.state.primaryApis.find(x => x.id === req.params.id);
     if (!api) { res.status(404).json({ error: 'API principal não encontrada.' }); return; }
+    const secondaryIds = new Set(store.state.secondaryApis.filter(x => x.primaryApiId === api.id).map(x => x.id));
     store.state.primaryApis = store.state.primaryApis.filter(x => x.id !== api.id);
     store.state.secondaryApis = store.state.secondaryApis.filter(x => x.primaryApiId !== api.id);
+    store.state.webhooks = store.state.webhooks.filter(w => w.primaryApiId !== api.id && (!w.secondaryApiId || !secondaryIds.has(w.secondaryApiId)));
     store.save(); res.json({ deleted: true });
   });
 
