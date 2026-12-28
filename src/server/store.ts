@@ -429,6 +429,15 @@ function createInitialState(): DatabaseState {
   };
 }
 
+export function assertProductionPersistenceAvailable(
+  persistenceContext: unknown,
+  env: Record<string, string | undefined> = process.env
+): void {
+  if (!persistenceContext && env['NODE_ENV'] === 'production') {
+    throw new Error('Persistência de produção indisponível: configure FIREBASE_SERVICE_ACCOUNT_BASE64 e confirme o acesso ao Firestore antes de iniciar o ApiGrade.');
+  }
+}
+
 class ApiGradeStore {
   public state: DatabaseState;
   private firestoreSync: FirestoreStateSync | null = null;
@@ -445,6 +454,7 @@ class ApiGradeStore {
 
     try {
       const ctx = getFirebaseAdminContext();
+      assertProductionPersistenceAvailable(ctx);
       if (!ctx) {
         console.log('[ApiGrade Store] Modo local (.apigrade-data/state.json) — configure FIREBASE_SERVICE_ACCOUNT_BASE64 para persistência Firestore.');
         return;
@@ -473,7 +483,7 @@ class ApiGradeStore {
       this.state.pageViews ??= [];
       this.bootstrapAdminFromEnvIfConfigured();
     } catch (err) {
-      if (process.env['NODE_ENV'] === 'production' && process.env['FIREBASE_SERVICE_ACCOUNT_BASE64']) {
+      if (process.env['NODE_ENV'] === 'production') {
         throw err;
       }
       console.error('[ApiGrade Store] Falha ao inicializar Firestore; a manter fallback local em desenvolvimento:', err);

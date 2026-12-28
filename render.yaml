@@ -19,9 +19,19 @@ services:
         value: https://apigrade-001.web.app,https://apigrade-001.firebaseapp.com
       - key: APP_URL
         sync: false
+      - key: PUBLIC_WEBHOOK_ORIGIN
+        sync: false
       - key: APIGRADE_ENCRYPTION_KEY
         sync: false
       - key: FIREBASE_SERVICE_ACCOUNT_BASE64
         sync: false
       - key: CRON_SECRET
+        sync: false
+      - key: APIGRADE_ADMIN_BOOTSTRAP_SECRET
+        sync: false
+      - key: APIGRADE_ADMIN_BOOTSTRAP_EMAIL
+        sync: false
+      - key: APIGRADE_ADMIN_BOOTSTRAP_PASSWORD
+        sync: false
+      - key: APIGRADE_ADMIN_BOOTSTRAP_TOTP_SECRET
         sync: false
