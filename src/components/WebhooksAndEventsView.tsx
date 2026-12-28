@@ -194,6 +194,17 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    let parsedCustomHeaders: Record<string, string>;
+    try {
+      const parsed = JSON.parse(customHeadersText || '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.values(parsed).some((value) => typeof value !== 'string')) {
+        throw new Error('Cabeçalhos personalizados devem ser um objecto JSON com valores de texto.');
+      }
+      parsedCustomHeaders = parsed as Record<string, string>;
+    } catch {
+      setError('Cabeçalhos personalizados inválidos. Use um objecto JSON com valores de texto.');
+      return;
+    }
     setSaving(true);
     try {
       const resolvedSlug = (slugTouched ? customSlug : name).trim();
@@ -214,7 +225,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
           signingSecret: authSecret || undefined,
           authHeaderName,
           method: httpMethod,
-          customHeaders: (() => { try { const value = JSON.parse(customHeadersText); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; } catch { return {}; } })(),
+          customHeaders: parsedCustomHeaders,
           subscribedEvents,
           maxRetries,
         },
@@ -1149,7 +1160,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   <select
                     id="wh-auth"
                     value={authType}
-                    onChange={(e) => setAuthType(e.target.value as 'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header' | 'api_key' | 'custom_header' | 'basic')}
+                    onChange={(e) => setAuthType(e.target.value as 'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header')}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="hmac">Assinatura HMAC-SHA256</option>
