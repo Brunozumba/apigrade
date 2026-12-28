@@ -812,6 +812,8 @@ export function registerAdminRoutes(app: Express): void {
     'user:manage_own_apis','user:read_own_data'
   ];
 
+  app.get('/api/admin/support-tickets', requireAdminAuth, requirePerm('admin:manage_support'), (_req, res) => res.json({ supportTickets: store.state.supportTickets }));
+
   app.get('/api/admin/staff', requireAdminAuth, requirePerm('admin:manage_staff'), (_req, res) => {
     const staff = store.state.users.filter(u => u.isStaff && u.status !== 'deleted').map(u => store.toPublicUser(u));
     res.json({ staff, permissions: allowedPermissions, roles: allowedStaffRoles });
