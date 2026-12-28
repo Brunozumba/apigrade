@@ -438,7 +438,7 @@ export async function safeExternalFetch(
     const res = await fetchImpl(check.url.toString(), currentInit);
     const isRedirect = res.status >= 300 && res.status < 400;
     const location = res.headers.get('location');
-    if (!isRedirect || !location) {
+    if (!isRedirect || !location || maxRedirects === 0) {
       return res;
     }
     if (hop === maxRedirects) {

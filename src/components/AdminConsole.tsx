@@ -9,6 +9,12 @@ import {
   Shield,
   ShieldAlert,
   Users,
+  UserCog,
+  Megaphone,
+  FileText,
+  Eye,
+  Trash2,
+  MessageSquare,
 } from 'lucide-react';
 import type {
   AccountStatus,
@@ -43,6 +49,7 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [totpSecret, setTotpSecret] = useState('');
+  const [bootstrapSecret, setBootstrapSecret] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [totpPreview, setTotpPreview] = useState('');
 
@@ -66,7 +73,7 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
     setError(null);
     const res = await apiRequest<{ secret: string; currentCodePreview: string }>(
       '/api/admin/bootstrap/totp-init',
-      { method: 'POST', body: { email: email || 'superadmin@apigrade.com' } }
+      { method: 'POST', body: { email: email || 'superadmin@apigrade.com', bootstrapSecret } }
     );
     setTotpSecret(res.secret);
     setTotpPreview(res.currentCodePreview);
@@ -79,7 +86,7 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
     try {
       const res = await apiRequest<{ admin: UserPublic }>('/api/admin/bootstrap', {
         method: 'POST',
-        body: { fullName, email, password, totpSecret, totpCode },
+        body: { fullName, email, password, totpSecret, totpCode, bootstrapSecret },
       });
       onAdminAuthenticated(res.admin);
     } catch (err) {
@@ -160,6 +167,10 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                 placeholder="Ex: Administrador Principal"
                 className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white"
               />
+            </div>
+            <div>
+              <label htmlFor="boot-secret" className="block text-xs font-medium text-slate-300 mb-1">Segredo de bootstrap (configurado no servidor)</label>
+              <input id="boot-secret" type="password" required minLength={32} value={bootstrapSecret} onChange={(e) => setBootstrapSecret(e.target.value)} placeholder="APIGRADE_ADMIN_BOOTSTRAP_SECRET" className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white" />
             </div>
             <div>
               <label htmlFor="boot-email" className="block text-xs font-medium text-slate-300 mb-1">
@@ -295,14 +306,28 @@ interface AdminDashboardProps {
   onBackToApp: () => void;
 }
 
-type AdminTab = 'overview' | 'users' | 'platform' | 'commercial' | 'audit' | 'settings';
+type AdminTab = 'overview' | 'users' | 'platform' | 'commercial' | 'audit' | 'settings' | 'staff' | 'communications' | 'content' | 'traffic' | 'support';
 
 export const AdminConsole: React.FC<AdminDashboardProps> = ({
   admin,
   onLogout,
   onBackToApp,
 }) => {
-  const [tab, setTab] = useState<AdminTab>('overview');
+  const [tab, setTab] = useState<AdminTab>(() => {
+    if (!Array.isArray(admin.adminPermissions) && (admin.role === 'super_admin' || admin.role === 'admin' || admin.role === 'support' || admin.role === 'developer')) return 'overview';
+    const permissions = admin.adminPermissions || [];
+    if (permissions.includes('admin:read_overview')) return 'overview';
+    if (permissions.includes('admin:manage_staff')) return 'staff';
+    if (permissions.includes('admin:manage_notifications')) return 'communications';
+    if (permissions.includes('admin:manage_content')) return 'content';
+    if (permissions.includes('admin:read_traffic')) return 'traffic';
+    if (permissions.includes('admin:read_platform')) return 'platform';
+    if (permissions.includes('admin:read_users')) return 'users';
+    if (permissions.includes('admin:read_audit')) return 'audit';
+    if (permissions.includes('admin:manage_billing')) return 'commercial';
+    if (permissions.includes('admin:manage_support')) return 'support';
+    return 'overview';
+  });
   const [overview, setOverview] = useState<{
     stats: Record<string, number>;
     suspiciousLogins: Array<{ id: string; email: string; ipAddress: string; reason: string; createdAt: string }>;
@@ -325,6 +350,24 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
   } | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogPublic[]>([]);
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
+  const [staff, setStaff] = useState<UserPublic[]>([]);
+  const [staffPermissions, setStaffPermissions] = useState<string[]>([]);
+  const [communications, setCommunications] = useState<any[]>([]);
+  const [contentPages, setContentPages] = useState<any[]>([]);
+  const [traffic, setTraffic] = useState<any>(null);
+  const [supportTickets, setSupportTickets] = useState<SupportTicketPublic[]>([]);
+  const [newStaffName, setNewStaffName] = useState('');
+  const [newStaffEmail, setNewStaffEmail] = useState('');
+  const [newStaffPassword, setNewStaffPassword] = useState('');
+  const [newStaffRole, setNewStaffRole] = useState<'admin'|'support'|'developer'>('support');
+  const [newStaffPermissions, setNewStaffPermissions] = useState<string[]>(['admin:read_overview']);
+  const [messageTitle, setMessageTitle] = useState('');
+  const [messageBody, setMessageBody] = useState('');
+  const [messageActionUrl, setMessageActionUrl] = useState('');
+  const [messageKind, setMessageKind] = useState('announcement');
+  const [pagePath, setPagePath] = useState('/sobre');
+  const [pageTitle, setPageTitle] = useState('');
+  const [pageBody, setPageBody] = useState('');
 
   // Commercial form state
   const [newPromoCode, setNewPromoCode] = useState('');
@@ -337,38 +380,28 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<{ title: string; run: () => Promise<void> } | null>(null);
 
+  const can = (permission: string): boolean => {
+    if (admin.role === 'super_admin') return true;
+    if (Array.isArray(admin.adminPermissions)) return admin.adminPermissions.includes(permission);
+    const defaults: Record<string,string[]> = { admin: ['admin:read_overview','admin:read_users','admin:manage_users','admin:manage_roles','admin:read_platform','admin:suspend_integrations','admin:manage_billing','admin:manage_settings','admin:read_audit','admin:manage_staff','admin:manage_content','admin:manage_notifications','admin:read_traffic','admin:manage_platform_data','admin:manage_commercial','admin:manage_support'], support: ['admin:read_overview','admin:read_users','admin:read_platform','admin:read_audit','admin:manage_support'], developer: ['admin:read_overview','admin:read_platform'] };
+    return (defaults[admin.role] || []).includes(permission);
+  };
   const loadAll = async (q = userSearch) => {
-    try {
-      const [ov, us, pl, au, st] = await Promise.all([
-        apiRequest<{ stats: Record<string, number>; suspiciousLogins: Array<{ id: string; email: string; ipAddress: string; reason: string; createdAt: string }> }>('/api/admin/overview'),
-        apiRequest<{ users: Array<UserPublic & { usage: { primaryApis: number; secondaryApis: number; webhooks: number; requests: number } }> }>(`/api/admin/users?q=${encodeURIComponent(q)}`),
-        apiRequest<{
-          primaryApis: Array<PrimaryApiPublic & { ownerEmail: string }>;
-          secondaryApis: Array<SecondaryApiPublic & { ownerEmail: string }>;
-          webhooks: Array<WebhookPublic & { ownerEmail: string }>;
-          deliveries: DeliveryLogPublic[];
-          supportTickets: SupportTicketPublic[];
-        }>('/api/admin/platform'),
-        apiRequest<{ auditLogs: AuditLogPublic[] }>('/api/admin/audit-logs'),
-        apiRequest<{ settings: PlatformSettings }>('/api/admin/settings'),
-      ]);
-      setOverview(ov);
-      setUsers(us.users);
-      setPlatformData(pl);
-      setAuditLogs(au.auditLogs);
-      setSettings(st.settings);
-
-      if (admin.role === 'super_admin' || admin.role === 'admin') {
-        const com = await apiRequest<{
-          plans: PlanRecord[];
-          promoCodes: PromoCodeRecord[];
-          invoices: Array<{ id: string; planName: string; amountEur: number; status: string; createdAt: string }>;
-        }>('/api/admin/commercial');
-        setCommercial(com);
-      }
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Erro ao carregar dados administrativos.');
-    }
+    const safe = async (path: string): Promise<any> => { try { return await apiRequest<any>(path); } catch { return null; } };
+    const [ov,us,pl,au,st] = await Promise.all([
+      can('admin:read_overview') ? safe('/api/admin/overview') : Promise.resolve(null),
+      can('admin:read_users') ? safe('/api/admin/users?q=' + encodeURIComponent(q)) : Promise.resolve(null),
+      can('admin:read_platform') ? safe('/api/admin/platform') : Promise.resolve(null),
+      can('admin:read_audit') ? safe('/api/admin/audit-logs') : Promise.resolve(null),
+      can('admin:read_overview') ? safe('/api/admin/settings') : Promise.resolve(null),
+    ]);
+    if (ov) setOverview(ov); if (us) setUsers(us.users); if (pl) setPlatformData(pl); if (au) setAuditLogs(au.auditLogs); if (st) setSettings(st.settings);
+    if (can('admin:manage_billing')) { const v = await safe('/api/admin/commercial'); if (v) setCommercial(v); }
+    if (can('admin:manage_staff')) { const v = await safe('/api/admin/staff'); if (v) { setStaff(v.staff); setStaffPermissions(v.permissions); } }
+    if (can('admin:manage_notifications')) { const v = await safe('/api/admin/communications'); if (v) setCommunications(v.notifications); }
+    if (can('admin:manage_content')) { const v = await safe('/api/admin/content-pages'); if (v) setContentPages(v.pages); }
+    if (can('admin:read_traffic')) { const v = await safe('/api/admin/traffic'); if (v) setTraffic(v); }
+    if (can('admin:manage_support')) { const v = await safe('/api/admin/support-tickets'); if (v) setSupportTickets(v.supportTickets); }
   };
 
   useEffect(() => {
@@ -416,13 +449,18 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const navItems: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
-    { id: 'overview', label: 'Visão Global', icon: <Activity className="w-4 h-4" /> },
-    { id: 'users', label: 'Utilizadores & RBAC', icon: <Users className="w-4 h-4" /> },
-    { id: 'platform', label: 'Plataforma & APIs', icon: <Globe className="w-4 h-4" /> },
-    { id: 'commercial', label: 'Gestão Comercial', icon: <CreditCard className="w-4 h-4" /> },
-    { id: 'audit', label: 'Auditoria & Segurança', icon: <ShieldAlert className="w-4 h-4" /> },
-    { id: 'settings', label: 'Configurações Gerais', icon: <Settings className="w-4 h-4" /> },
+  const navItems: Array<{ id: AdminTab; label: string; icon: React.ReactNode; permission: string }> = [
+    { id: 'overview', label: 'Visão Global', icon: <Activity className="w-4 h-4" />, permission: 'admin:read_overview' },
+    { id: 'users', label: 'Utilizadores & RBAC', icon: <Users className="w-4 h-4" />, permission: 'admin:read_users' },
+    { id: 'staff', label: 'Funcionários & Permissões', icon: <UserCog className="w-4 h-4" />, permission: 'admin:manage_staff' },
+    { id: 'platform', label: 'Plataforma & APIs', icon: <Globe className="w-4 h-4" />, permission: 'admin:read_platform' },
+    { id: 'communications', label: 'Notificações & Anúncios', icon: <Megaphone className="w-4 h-4" />, permission: 'admin:manage_notifications' },
+    { id: 'content', label: 'Conteúdos do Site', icon: <FileText className="w-4 h-4" />, permission: 'admin:manage_content' },
+    { id: 'traffic', label: 'Visitas & Tráfego', icon: <Eye className="w-4 h-4" />, permission: 'admin:read_traffic' },
+    { id: 'support', label: 'Apoio ao Cliente', icon: <MessageSquare className="w-4 h-4" />, permission: 'admin:manage_support' },
+    { id: 'commercial', label: 'Gestão Comercial', icon: <CreditCard className="w-4 h-4" />, permission: 'admin:manage_billing' },
+    { id: 'audit', label: 'Auditoria & Segurança', icon: <ShieldAlert className="w-4 h-4" />, permission: 'admin:read_audit' },
+    { id: 'settings', label: 'Configurações Gerais', icon: <Settings className="w-4 h-4" />, permission: 'admin:manage_settings' },
   ];
 
   return (
@@ -435,7 +473,7 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
             <div className="text-[11px] text-slate-400 mt-0.5 font-mono uppercase">{admin.role}</div>
           </div>
           <nav className="space-y-1">
-            {navItems.map((item) => (
+            {navItems.filter((item) => can(item.permission)).map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -483,6 +521,45 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
         {notice && (
           <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900">
             {notice}
+          </div>
+        )}
+
+        {tab === 'staff' && can('admin:manage_staff') && (
+          <div className="space-y-5">
+            <h1 className="font-display text-2xl font-bold text-slate-900">Funcionários e permissões personalizadas</h1>
+            <form onSubmit={async (e) => { e.preventDefault(); await apiRequest('/api/admin/staff',{method:'POST',body:{fullName:newStaffName,email:newStaffEmail,password:newStaffPassword,role:newStaffRole,permissions:newStaffPermissions}}); setNewStaffName('');setNewStaffEmail('');setNewStaffPassword('');setNotice('Funcionário criado.');await loadAll(); }} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <h2 className="font-semibold text-sm">Adicionar funcionário</h2>
+              <div className="grid md:grid-cols-3 gap-3"><input required value={newStaffName} onChange={e=>setNewStaffName(e.target.value)} placeholder="Nome completo" className="border rounded-lg p-2 text-sm"/><input required type="email" value={newStaffEmail} onChange={e=>setNewStaffEmail(e.target.value)} placeholder="E-mail" className="border rounded-lg p-2 text-sm"/><input required type="password" value={newStaffPassword} onChange={e=>setNewStaffPassword(e.target.value)} placeholder="Palavra-passe inicial forte" className="border rounded-lg p-2 text-sm"/></div>
+              <select value={newStaffRole} onChange={e=>setNewStaffRole(e.target.value as 'admin'|'support'|'developer')} className="border rounded-lg p-2 text-sm"><option value="support">Suporte</option><option value="developer">Programador</option><option value="admin">Administrador</option></select>
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">{staffPermissions.map(p=><label key={p} className="flex gap-2 items-center"><input type="checkbox" checked={newStaffPermissions.includes(p)} onChange={e=>setNewStaffPermissions(v=>e.target.checked?[...v,p]:v.filter(x=>x!==p))}/>{p}</label>)}</div>
+              <button className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs">Criar funcionário</button>
+            </form>
+            <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto"><table className="w-full text-xs"><thead><tr className="bg-slate-50 text-left"><th className="p-3">Funcionário</th><th className="p-3">Função</th><th className="p-3">Permissões</th><th className="p-3">Estado</th><th className="p-3">Acção</th></tr></thead><tbody>{staff.map(x=><tr key={x.id} className="border-t"><td className="p-3">{x.fullName}<div className="text-slate-500">{x.email}</div></td><td className="p-3">{x.role}</td><td className="p-3">{(x.adminPermissions||[]).join(', ')||'Sem permissões'}</td><td className="p-3">{x.status}</td><td className="p-3"><button onClick={async()=>{const status=x.status==='active'?'suspended':'active';await apiRequest('/api/admin/staff/'+x.id+'/status',{method:'PATCH',body:{status}});await loadAll();}} className="underline">{x.status==='active'?'Suspender':'Reactivar'}</button><button onClick={async()=>{const raw=window.prompt('Permissões separadas por vírgulas', (x.adminPermissions||[]).join(','));if(raw!==null){await apiRequest('/api/admin/staff/'+x.id+'/permissions',{method:'PATCH',body:{permissions:raw.split(',').map(v=>v.trim()).filter(Boolean)}});await loadAll();}}} className="ml-2 underline">Editar permissões</button><button onClick={async()=>{if(window.confirm('Bloquear este funcionário?')){await apiRequest('/api/admin/staff/'+x.id+'/status',{method:'PATCH',body:{status:'blocked'}});await loadAll();}}} className="ml-2 text-amber-700 underline">Bloquear</button><button onClick={async()=>{if(window.confirm('Remover este funcionário? A sessão será revogada.')){await apiRequest('/api/admin/staff/'+x.id+'/status',{method:'PATCH',body:{status:'deleted'}});await loadAll();}}} className="ml-2 text-red-700 underline">Eliminar</button></td></tr>)}</tbody></table></div>
+          </div>
+        )}
+
+        {tab === 'communications' && can('admin:manage_notifications') && (
+          <div className="space-y-5"><h1 className="font-display text-2xl font-bold text-slate-900">Notificações, popups, anúncios e CTA</h1>
+            <form onSubmit={async e=>{e.preventDefault();await apiRequest('/api/admin/communications',{method:'POST',body:{title:messageTitle,message:messageBody,actionUrl:messageActionUrl,kind:messageKind,audience:'all',active:true}});setMessageTitle('');setMessageBody('');setMessageActionUrl('');setNotice('Comunicação publicada.');await loadAll();}} className="bg-white border rounded-xl p-5 space-y-3">
+              <input required value={messageTitle} onChange={e=>setMessageTitle(e.target.value)} placeholder="Título" className="w-full border rounded-lg p-2 text-sm"/><textarea required value={messageBody} onChange={e=>setMessageBody(e.target.value)} placeholder="Mensagem, anúncio ou chamada para acção" className="w-full border rounded-lg p-2 text-sm min-h-28"/><input value={messageActionUrl} onChange={e=>setMessageActionUrl(e.target.value)} placeholder="URL do botão CTA (opcional)" className="w-full border rounded-lg p-2 text-sm"/><select value={messageKind} onChange={e=>setMessageKind(e.target.value)} className="border rounded-lg p-2 text-sm"><option value="announcement">Anúncio</option><option value="notification">Notificação</option><option value="popup">Popup</option><option value="advertisement">Publicidade</option><option value="cta">CTA</option></select><button className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs">Publicar</button>
+            </form><div className="space-y-2">{communications.map(n=><div key={n.id} className="bg-white border rounded-xl p-4 flex justify-between gap-4"><div><b>{n.title}</b><p className="text-sm text-slate-600">{n.message}</p><small>{n.kind} · {n.audience} · {n.active?'Activa':'Inactiva'}</small></div><div className="flex gap-2"><button onClick={async()=>{const title=window.prompt('Editar título',n.title);if(title===null)return;const message=window.prompt('Editar mensagem',n.message);if(message!==null){const actionUrl=window.prompt('URL da CTA (deixe vazio para remover)',n.actionUrl||'');if(actionUrl!==null){await apiRequest('/api/admin/communications/'+n.id,{method:'PATCH',body:{title,message,actionUrl}});await loadAll();}}}} className="text-xs underline">Editar</button><button onClick={async()=>{await apiRequest('/api/admin/communications/'+n.id,{method:'PATCH',body:{active:!n.active}});await loadAll();}} className="text-xs underline">{n.active?'Desactivar':'Activar'}</button><button onClick={async()=>{await apiRequest('/api/admin/communications/'+n.id,{method:'DELETE'});await loadAll();}} aria-label="Eliminar"><Trash2 className="w-4 h-4"/></button></div></div>)}</div>
+          </div>
+        )}
+
+        {tab === 'content' && can('admin:manage_content') && (
+          <div className="space-y-5"><h1 className="font-display text-2xl font-bold text-slate-900">Gestão de conteúdos e textos das páginas</h1>
+            <form onSubmit={async e=>{e.preventDefault();await apiRequest('/api/admin/content-pages',{method:'POST',body:{path:pagePath,title:pageTitle,body:pageBody,published:true}});setNotice('Página guardada.');await loadAll();}} className="bg-white border rounded-xl p-5 space-y-3"><input required value={pagePath} onChange={e=>setPagePath(e.target.value)} placeholder="/sobre" className="w-full border rounded-lg p-2 text-sm"/><input required value={pageTitle} onChange={e=>setPageTitle(e.target.value)} placeholder="Título da página" className="w-full border rounded-lg p-2 text-sm"/><textarea value={pageBody} onChange={e=>setPageBody(e.target.value)} placeholder="Conteúdo da página" className="w-full border rounded-lg p-2 text-sm min-h-40"/><button className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs">Guardar / Publicar</button></form>
+            <div className="bg-white border rounded-xl divide-y">{contentPages.map(p=><div key={p.id} className="p-3 flex justify-between"><div><b>{p.title}</b><div className="text-xs text-slate-500">{p.path} · {p.published?'Publicada':'Rascunho'}</div></div><button onClick={()=>{setPagePath(p.path);setPageTitle(p.title);setPageBody(p.body);}} className="text-xs underline mr-3">Editar</button><button onClick={async()=>{await apiRequest('/api/admin/content-pages/'+p.id,{method:'PATCH',body:{published:!p.published}});await loadAll();}} className="text-xs underline">{p.published?'Despublicar':'Publicar'}</button></div>)}</div>
+          </div>
+        )}
+
+        {tab === 'traffic' && can('admin:read_traffic') && traffic && (
+          <div className="space-y-5"><h1 className="font-display text-2xl font-bold text-slate-900">Visitas e tráfego do sistema</h1><div className="grid sm:grid-cols-2 gap-4"><div className="bg-white border rounded-xl p-5"><div className="text-xs text-slate-500">Visualizações registadas</div><div className="text-3xl font-semibold">{traffic.totalViews}</div></div><div className="bg-white border rounded-xl p-5"><div className="text-xs text-slate-500">Visitantes únicos aproximados</div><div className="text-3xl font-semibold">{traffic.uniqueVisitors}</div></div></div><div className="bg-white border rounded-xl p-5"><h2 className="font-semibold mb-3">Páginas mais visitadas</h2>{traffic.byPath.map((x:any)=><div key={x.path} className="flex justify-between border-b py-2 text-sm"><span>{x.path}</span><b>{x.count}</b></div>)}</div></div>
+        )}
+        {tab === 'support' && can('admin:manage_support') && (
+          <div className="space-y-5">
+            <h1 className="font-display text-2xl font-bold text-slate-900">Tickets de suporte</h1>
+            <div className="space-y-3">{supportTickets.map(ticket=><div key={ticket.id} className="bg-white border rounded-xl p-4 space-y-2"><div className="flex justify-between gap-3"><div><b>{ticket.subject}</b><div className="text-xs text-slate-500">{ticket.ownerEmail} · {ticket.category}</div></div><span className="text-xs">{ticket.status}</span></div><p className="text-sm text-slate-700 whitespace-pre-wrap">{ticket.message}</p>{ticket.adminReply && <p className="text-xs text-blue-800 bg-blue-50 p-2 rounded">Resposta: {ticket.adminReply}</p>}<div className="flex flex-wrap gap-2"><button onClick={async()=>{const reply=window.prompt('Resposta ao cliente',ticket.adminReply||'');if(reply!==null){await apiRequest('/api/admin/support-tickets/'+ticket.id,{method:'PATCH',body:{adminReply:reply,status:'in_progress'}});await loadAll();}}} className="text-xs underline">Responder</button><button onClick={async()=>{await apiRequest('/api/admin/support-tickets/'+ticket.id,{method:'PATCH',body:{status:'resolved'}});await loadAll();}} className="text-xs underline">Marcar resolvido</button></div></div>)}</div>
           </div>
         )}
 
@@ -597,14 +674,14 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
                         <div className="text-slate-500 font-mono">{u.email} · {u.id}</div>
                       </td>
                       <td className="py-3 px-4">
-                        {admin.role === 'super_admin' && u.id !== admin.id ? (
+                        {(admin.role === 'super_admin' || can('admin:manage_roles')) && u.id !== admin.id && (admin.role === 'super_admin' || u.role !== 'super_admin') ? (
                           <select
                             aria-label={`Alterar função de ${u.email}`}
                             value={u.role}
                             onChange={(e) => handleRoleChange(u, e.target.value as RoleName)}
                             className="px-2 py-1 bg-white border border-slate-300 rounded font-mono text-xs"
                           >
-                            {(['super_admin', 'admin', 'support', 'developer', 'user', 'read_only'] as const).map(
+                            {(['super_admin', 'admin', 'support', 'developer', 'user', 'read_only'] as const).filter((r) => admin.role === 'super_admin' || r !== 'super_admin').map(
                               (r) => (
                                 <option key={r} value={r}>
                                   {r}
@@ -659,6 +736,13 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
                                   className="px-2 py-1 text-red-700 border border-red-200 rounded hover:bg-red-50"
                                 >
                                   Bloquear
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(u, 'deleted')}
+                                  className="px-2 py-1 text-red-900 border border-red-300 rounded hover:bg-red-100"
+                                >
+                                  Eliminar
                                 </button>
                               </>
                             )}
@@ -719,12 +803,21 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
                           >
                             {api.status === 'active' ? 'Suspender' : 'Reactivar'}
                           </button>
+                          <button type="button" onClick={async()=>{if(window.confirm('Eliminar definitivamente esta API principal e as APIs secundárias associadas?')){await apiRequest('/api/admin/primary-apis/'+api.id,{method:'DELETE'});await loadAll();}}} className="ml-2 px-2.5 py-1 border border-red-200 text-red-700 rounded hover:bg-red-50">Eliminar</button>
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               )}
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b text-sm font-semibold">APIs secundárias ({platformData.secondaryApis.length})</div>
+              <div className="divide-y">{platformData.secondaryApis.map(api=><div key={api.id} className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs"><div><b>{api.name}</b><div className="text-slate-500">{api.ownerEmail} · {api.endpointUrl}</div></div><div className="flex gap-2 items-center"><span>{api.status}</span><button onClick={async()=>{await apiRequest('/api/admin/secondary-apis/'+api.id+'/status',{method:'PATCH',body:{status:api.status==='active'?'inactive':'active'}});await loadAll();}} className="underline">{api.status==='active'?'Suspender':'Reactivar'}</button><button onClick={async()=>{if(window.confirm('Eliminar esta API secundária?')){await apiRequest('/api/admin/secondary-apis/'+api.id,{method:'DELETE'});await loadAll();}}} className="text-red-700 underline">Eliminar</button></div></div>)}</div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b text-sm font-semibold">Webhooks ({platformData.webhooks.length})</div>
+              <div className="divide-y">{platformData.webhooks.map(wh=><div key={wh.id} className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs"><div><b>{wh.name}</b><div className="text-slate-500">{wh.ownerEmail} · {wh.brandedWebhookUrl}</div></div><div className="flex gap-2 items-center"><span>{wh.status}</span><button onClick={async()=>{await apiRequest('/api/admin/webhooks/'+wh.id+'/status',{method:'PATCH',body:{status:wh.status==='active'?'inactive':'active'}});await loadAll();}} className="underline">{wh.status==='active'?'Suspender':'Reactivar'}</button><button onClick={async()=>{if(window.confirm('Eliminar este webhook?')){await apiRequest('/api/admin/webhooks/'+wh.id,{method:'DELETE'});await loadAll();}}} className="text-red-700 underline">Eliminar</button></div></div>)}</div>
             </div>
           </div>
         )}

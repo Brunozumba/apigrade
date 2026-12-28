@@ -651,6 +651,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                     <div className="space-y-1.5 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <h2 className="text-sm font-semibold text-slate-900">{wh.name}</h2>
+                        {wh.lastTestStatus && <span className={wh.lastTestStatus === 'passed' ? 'text-[10px] font-semibold text-emerald-700' : 'text-[10px] font-semibold text-red-700'}>Teste automático: {wh.lastTestStatus === 'passed' ? 'VALIDADO' : 'FALHOU'} · HTTP {wh.lastTestHttpStatus ?? 0}</span>}
                         <span className="text-slate-300">·</span>
                         <span className="text-xs font-medium text-[#1D4ED8]">
                           {wh.direction === 'inbound' ? 'Webhook Gerado ApiGrade' : 'Webhook Inserido'}

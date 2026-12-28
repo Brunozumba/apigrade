@@ -10,6 +10,13 @@ export type Permission =
   | 'admin:manage_billing'
   | 'admin:manage_settings'
   | 'admin:read_audit'
+  | 'admin:manage_staff'
+  | 'admin:manage_content'
+  | 'admin:manage_notifications'
+  | 'admin:read_traffic'
+  | 'admin:manage_platform_data'
+  | 'admin:manage_commercial'
+  | 'admin:manage_support'
   | 'user:manage_own_apis'
   | 'user:read_own_data';
 
@@ -24,25 +31,28 @@ const ROLE_PERMISSIONS: Record<RoleName, Set<Permission>> = {
     'admin:manage_billing',
     'admin:manage_settings',
     'admin:read_audit',
+    'admin:manage_staff',
+    'admin:manage_content',
+    'admin:manage_notifications',
+    'admin:read_traffic',
+    'admin:manage_platform_data',
+    'admin:manage_commercial',
+    'admin:manage_support',
     'user:manage_own_apis',
     'user:read_own_data',
   ]),
   admin: new Set<Permission>([
-    'admin:read_overview',
-    'admin:read_users',
-    'admin:manage_users',
-    'admin:read_platform',
-    'admin:suspend_integrations',
-    'admin:manage_billing',
-    'admin:read_audit',
-    'user:manage_own_apis',
-    'user:read_own_data',
+    'admin:read_overview','admin:read_users','admin:manage_users','admin:manage_roles','admin:read_platform',
+    'admin:suspend_integrations','admin:manage_billing','admin:manage_settings','admin:read_audit','admin:manage_staff',
+    'admin:manage_content','admin:manage_notifications','admin:read_traffic','admin:manage_platform_data',
+    'admin:manage_commercial','admin:manage_support','user:manage_own_apis','user:read_own_data',
   ]),
   support: new Set<Permission>([
     'admin:read_overview',
     'admin:read_users',
     'admin:read_platform',
     'admin:read_audit',
+    'admin:manage_support',
     'user:read_own_data',
   ]),
   developer: new Set<Permission>([
@@ -55,7 +65,9 @@ const ROLE_PERMISSIONS: Record<RoleName, Set<Permission>> = {
   read_only: new Set<Permission>(['user:read_own_data']),
 };
 
-export function hasPermission(role: RoleName, permission: Permission): boolean {
+export function hasPermission(role: RoleName, permission: Permission, customPermissions?: string[]): boolean {
+  if (role === 'super_admin') return true;
+  if (Array.isArray(customPermissions)) return customPermissions.includes(permission);
   return ROLE_PERMISSIONS[role]?.has(permission) ?? false;
 }
 

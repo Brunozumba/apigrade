@@ -6,6 +6,9 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthViews } from './components/AuthViews';
 import { UserWorkspace } from './components/UserWorkspace';
 import { AdminConsole, AdminLoginView } from './components/AdminConsole';
+import { UserCommunications } from './components/UserCommunications';
+import { LockKeyhole } from 'lucide-react';
+import { CmsPageView } from './components/CmsPageView';
 
 function getPathInfo() {
   const path = window.location.pathname;
@@ -61,6 +64,10 @@ export default function App() {
     })();
   }, [route]);
 
+  useEffect(() => {
+    void apiRequest('/api/public/track-view', { method: 'POST', body: { path: route, referrer: document.referrer } }).catch(() => undefined);
+  }, [route]);
+
   const handleUserLogout = async () => {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
@@ -104,28 +111,27 @@ export default function App() {
             onBackToApp={() => navigate('/login')}
           />
         )
-      ) : user ? (
-        <UserWorkspace
-          user={user}
-          onUserUpdated={setUser}
-          onLogout={handleUserLogout}
-        />
       ) : (
-        <AuthViews
-          initialMode={
-            route === '/verify-email'
-              ? 'verify'
-              : route === '/reset-password'
-              ? 'reset'
-              : 'login'
-          }
-          initialToken={queryToken}
-          onAuthenticated={(u) => {
-            setUser(u);
-            navigate('/dashboard');
-          }}
-          onNavigateAdmin={() => navigate('/admin/login')}
-        />
+        <CmsPageView path={route} fallback={
+          user ? (
+            <>
+              <UserWorkspace user={user} onUserUpdated={setUser} onLogout={handleUserLogout} />
+              <UserCommunications />
+              <footer className="fixed bottom-0 right-0 z-30 p-2" aria-label="Rodapé">
+                <button type="button" onClick={() => navigate('/admin/login')} aria-label="Acesso administrativo" title="Acesso administrativo" className="rounded-full border border-slate-200 bg-white/90 p-2 text-slate-400 shadow-sm hover:text-slate-700">
+                  <LockKeyhole className="h-4 w-4" />
+                </button>
+              </footer>
+            </>
+          ) : (
+            <AuthViews
+              initialMode={route === '/verify-email' ? 'verify' : route === '/reset-password' ? 'reset' : 'login'}
+              initialToken={queryToken}
+              onAuthenticated={(u) => { setUser(u); navigate('/dashboard'); }}
+              onNavigateAdmin={() => navigate('/admin/login')}
+            />
+          )
+        } />
       )}
     </ErrorBoundary>
   );

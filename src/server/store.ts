@@ -32,6 +32,8 @@ export interface UserInternal {
   passwordHash: string;
   avatarUrl: string | null;
   role: RoleName;
+  adminPermissions?: string[];
+  isStaff?: boolean;
   status: AccountStatus;
   emailVerified: boolean;
   twoFactorEnabled: boolean;
@@ -156,6 +158,11 @@ export interface WebhookInternal {
   deliveredCount: number;
   failedCount: number;
   lastTriggeredAt: string | null;
+  lastTestAt?: string | null;
+  lastTestStatus?: 'passed' | 'failed';
+  lastTestHttpStatus?: number;
+  lastTestLatencyMs?: number;
+  lastTestError?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -195,8 +202,22 @@ export interface RetryJobInternal {
   updatedAt: string;
 }
 
+export interface AdminNotificationRecord {
+  id: string; title: string; message: string; kind: 'notification' | 'popup' | 'announcement' | 'advertisement' | 'cta';
+  audience: 'all' | 'users' | 'staff'; actionUrl?: string | null; active: boolean; startsAt: string | null; endsAt: string | null; createdAt: string;
+}
+export interface ContentPageRecord {
+  id: string; path: string; title: string; body: string; metaDescription: string; published: boolean; updatedAt: string;
+}
+export interface PageViewRecord {
+  id: string; path: string; visitorHash: string; referrer: string; userAgent: string; createdAt: string;
+}
+
 export interface DatabaseState {
   users: UserInternal[];
+  notifications: AdminNotificationRecord[];
+  contentPages: ContentPageRecord[];
+  pageViews: PageViewRecord[];
   sessions: SessionInternal[];
   verificationTokens: VerificationTokenInternal[];
   passwordResetTokens: PasswordResetTokenInternal[];
@@ -373,6 +394,9 @@ const DEFAULT_SETTINGS: PlatformSettings = {
 function createInitialState(): DatabaseState {
   return {
     users: [],
+    notifications: [],
+    contentPages: [],
+    pageViews: [],
     sessions: [],
     verificationTokens: [],
     passwordResetTokens: [],
@@ -444,6 +468,9 @@ class ApiGradeStore {
           `[ApiGrade Store] Firestore inicializado (${ctx.projectId}/${ctx.databaseId}) com planos e eventos base.`
         );
       }
+      this.state.notifications ??= [];
+      this.state.contentPages ??= [];
+      this.state.pageViews ??= [];
       this.bootstrapAdminFromEnvIfConfigured();
     } catch (err) {
       if (process.env['NODE_ENV'] === 'production' && process.env['FIREBASE_SERVICE_ACCOUNT_BASE64']) {
@@ -488,6 +515,9 @@ class ApiGradeStore {
         return {
           ...initial,
           ...parsed,
+          notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+          contentPages: Array.isArray(parsed.contentPages) ? parsed.contentPages : [],
+          pageViews: Array.isArray(parsed.pageViews) ? parsed.pageViews : [],
           retryJobs: Array.isArray(parsed.retryJobs) ? parsed.retryJobs : [],
           settings: { ...initial.settings, ...(parsed.settings ?? {}) },
         };
@@ -590,6 +620,8 @@ class ApiGradeStore {
       email: u.email,
       avatarUrl: u.avatarUrl,
       role: u.role,
+      adminPermissions: u.adminPermissions ? [...u.adminPermissions] : undefined,
+      isStaff: Boolean(u.isStaff),
       status: u.status,
       emailVerified: u.emailVerified,
       twoFactorEnabled: u.twoFactorEnabled,
@@ -702,6 +734,11 @@ class ApiGradeStore {
       deliveredCount: wh.deliveredCount,
       failedCount: wh.failedCount,
       lastTriggeredAt: wh.lastTriggeredAt,
+      lastTestAt: wh.lastTestAt ?? null,
+      lastTestStatus: wh.lastTestStatus,
+      lastTestHttpStatus: wh.lastTestHttpStatus,
+      lastTestLatencyMs: wh.lastTestLatencyMs,
+      lastTestError: wh.lastTestError ?? null,
       createdAt: wh.createdAt,
       updatedAt: wh.updatedAt,
     };

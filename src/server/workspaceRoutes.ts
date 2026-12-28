@@ -61,6 +61,13 @@ function hasUnsafeOrSecretHeaders(headers: Record<string, string>): boolean {
 }
 
 export function registerWorkspaceRoutes(app: Express): void {
+  app.get('/api/notifications', requireUserAuth, (req: AuthedRequest, res) => {
+    const now = Date.now();
+    const audience = req.currentUser?.isStaff ? ['all','staff'] : ['all','users'];
+    const notifications = store.state.notifications.filter(n => n.active && audience.includes(n.audience) && (!n.startsAt || Date.parse(n.startsAt) <= now) && (!n.endsAt || Date.parse(n.endsAt) >= now));
+    res.json({ notifications });
+  });
+
   // Workspace Base URLs (API Base URL + Webhook Ingest Base URL)
   app.get('/api/workspace/base-urls', requireUserAuth, (req: AuthedRequest, res) => {
     const origin = getBaseOrigin(req);
@@ -235,7 +242,7 @@ export function registerWorkspaceRoutes(app: Express): void {
   // Create Primary API
   app.post('/api/primary-apis', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
     const user = req.currentUser!;
-    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+    if (!hasPermission(user.role, 'user:manage_own_apis', user.adminPermissions)) {
       res.status(403).json({ error: 'A sua conta está em modo apenas de leitura.' });
       return;
     }
@@ -337,7 +344,7 @@ export function registerWorkspaceRoutes(app: Express): void {
   // Update Primary API
   app.patch('/api/primary-apis/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
     const user = req.currentUser!;
-    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+    if (!hasPermission(user.role, 'user:manage_own_apis', user.adminPermissions)) {
       res.status(403).json({ error: 'Sem permissão para alterar APIs.' });
       return;
     }
@@ -454,7 +461,7 @@ export function registerWorkspaceRoutes(app: Express): void {
   // CORE FEATURE: Generate 1 to 10 Secondary APIs from a Primary API
   app.post('/api/primary-apis/:id/generate-secondary', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
     const user = req.currentUser!;
-    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+    if (!hasPermission(user.role, 'user:manage_own_apis', user.adminPermissions)) {
       res.status(403).json({ error: 'Sem permissão para gerar APIs secundárias.' });
       return;
     }
@@ -682,7 +689,7 @@ export function registerWorkspaceRoutes(app: Express): void {
 
   app.post('/api/webhooks', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
-    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+    if (!hasPermission(user.role, 'user:manage_own_apis', user.adminPermissions)) {
       res.status(403).json({ error: 'Sem permissão para criar Webhooks.' });
       return;
     }
@@ -829,6 +836,8 @@ export function registerWorkspaceRoutes(app: Express): void {
           sourceId: wh.id,
           explicitWebhookId: wh.id,
           publicOrigin: getBaseOrigin(req),
+          testMode: true,
+          rejectRedirects: true,
         });
         const delivery = dispatched.deliveries[0];
         automaticTest = {
@@ -839,48 +848,37 @@ export function registerWorkspaceRoutes(app: Express): void {
           ...(delivery?.errorMessage ? { error: delivery.errorMessage } : {}),
         };
       } else {
-        const localPort = Number(process.env['PORT']) || 3000;
-        const activeSlug = wh.slug || wh.ingestToken;
-        const testedUrl = `http://127.0.0.1:${localPort}/webhooks/${encodeURIComponent(activeSlug)}`;
-        const liveUrl = `${getBaseOrigin(req)}/webhooks/${activeSlug}`;
-        const live = await fetch(testedUrl, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(5000) });
-        if (!live.ok) {
-          automaticTest = { ok: false, httpStatus: live.status, latencyMs: 0, testedUrl: liveUrl, error: 'O endpoint gerado não passou no teste de disponibilidade.' };
-        } else {
-          const bodyString = JSON.stringify({ ...testPayload, webhookUrl: liveUrl });
-          const headers: Record<string, string> = {
-            'Content-Type': 'application/json',
-            'X-ApiGrade-Event': testEventName,
-            'X-ApiGrade-Idempotency-Key': `create_test_${crypto.randomBytes(10).toString('hex')}`,
-          };
-          if (wh.authType !== 'none') {
-            const secret = decryptSecret(wh.signingSecretEncrypted);
-            if (wh.authType === 'hmac') {
-              headers['X-ApiGrade-Signature'] = signHmacPayload(secret, bodyString).signatureHeader;
-            } else if (wh.authType === 'bearer') {
-              headers.Authorization = `Bearer ${secret}`;
-            } else if (wh.authType === 'basic') {
-              headers.Authorization = `Basic ${Buffer.from(secret, 'utf8').toString('base64')}`;
-            } else {
-              headers[wh.authHeaderName || 'X-API-Key'] = secret;
-            }
-          }
-          const startedAt = Date.now();
-          const response = await fetch(testedUrl, {
-            method: 'POST',
-            headers,
-            body: bodyString,
-            redirect: 'manual',
-            signal: AbortSignal.timeout(8000),
-          });
-          automaticTest = {
-            ok: response.status >= 200 && response.status < 300,
-            httpStatus: response.status,
-            latencyMs: Date.now() - startedAt,
-            testedUrl: liveUrl,
-            ...((response.status < 200 || response.status >= 300) ? { error: `O endpoint respondeu HTTP ${response.status}.` } : {}),
-          };
+        // Test the externally advertised URL, not a loopback-only route. Redirects are
+        // deliberately not followed: a 3xx is not a verified webhook endpoint.
+        const configuredPublicOrigin = process.env['PUBLIC_WEBHOOK_ORIGIN'] || process.env['APP_URL'];
+        if (process.env['NODE_ENV'] === 'production' && !configuredPublicOrigin) throw new Error('Configure PUBLIC_WEBHOOK_ORIGIN ou APP_URL no servidor para testar o URL público real.');
+        const publicOrigin = new URL(configuredPublicOrigin || getBaseOrigin(req)).origin;
+        const liveUrl = `${publicOrigin}/webhooks/${encodeURIComponent(wh.slug || wh.ingestToken)}`;
+        const bodyString = JSON.stringify({ ...testPayload, webhookUrl: liveUrl });
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-ApiGrade-Event': testEventName,
+          'X-ApiGrade-Idempotency-Key': `create_test_${crypto.randomBytes(10).toString('hex')}`,
+        };
+        if (wh.authType !== 'none') {
+          const secret = decryptSecret(wh.signingSecretEncrypted);
+          if (wh.authType === 'hmac') headers['X-ApiGrade-Signature'] = signHmacPayload(secret, bodyString).signatureHeader;
+          else if (wh.authType === 'bearer') headers.Authorization = `Bearer ${secret}`;
+          else if (wh.authType === 'basic') headers.Authorization = `Basic ${Buffer.from(secret, 'utf8').toString('base64')}`;
+          else headers[wh.authHeaderName || 'X-API-Key'] = secret;
         }
+        const startedAt = Date.now();
+        const response = await fetch(liveUrl, {
+          method: 'POST', headers, body: bodyString, redirect: 'manual',
+          signal: AbortSignal.timeout(10000),
+        });
+        automaticTest = {
+          ok: response.status >= 200 && response.status < 300,
+          httpStatus: response.status,
+          latencyMs: Date.now() - startedAt,
+          testedUrl: liveUrl,
+          ...((response.status < 200 || response.status >= 300) ? { error: response.status >= 300 && response.status < 400 ? `O endpoint devolveu redireccionamento HTTP ${response.status}; configure o URL final sem redireccionamento.` : `O endpoint respondeu HTTP ${response.status}.` } : {}),
+        };
       }
     } catch (error) {
       automaticTest = {
@@ -891,6 +889,13 @@ export function registerWorkspaceRoutes(app: Express): void {
         error: error instanceof Error ? error.message : 'Falha no teste automático do webhook.',
       };
     }
+
+    wh.lastTestAt = new Date().toISOString();
+    wh.lastTestStatus = automaticTest.ok ? 'passed' : 'failed';
+    wh.lastTestHttpStatus = automaticTest.httpStatus;
+    wh.lastTestLatencyMs = automaticTest.latencyMs;
+    wh.lastTestError = automaticTest.error ?? null;
+    store.save();
 
     store.addAudit({
       actorId: user.id,
@@ -914,7 +919,7 @@ export function registerWorkspaceRoutes(app: Express): void {
   // Generate up to 10 live ApiGrade variant webhooks from ANY principal webhook (generated OR inserted)
   app.post('/api/webhooks/:id/generate-variants', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
-    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+    if (!hasPermission(user.role, 'user:manage_own_apis', user.adminPermissions)) {
       res.status(403).json({ error: 'Sem permissão para gerar variantes de Webhook.' });
       return;
     }

@@ -36,9 +36,9 @@ export function getClientIp(req: Request): string {
 }
 
 export function getBaseOrigin(req: Request): string {
-  const envUrl = process.env['APP_URL']?.trim();
-  if (envUrl && /^https?:\/\//i.test(envUrl) && !envUrl.includes('MY_APP_URL')) {
-    return envUrl.replace(/\/+$/, '');
+  const envUrl = (process.env['PUBLIC_WEBHOOK_ORIGIN'] || process.env['APP_URL'])?.trim();
+  if (envUrl && !envUrl.includes('MY_APP_URL')) {
+    try { const parsed = new URL(envUrl); if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin; } catch { /* fall back to request origin */ }
   }
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
   const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || 'localhost:3000';
@@ -159,6 +159,7 @@ export function resolveSession(req: Request, scope: 'user' | 'admin'): { user: U
     return null;
   }
   if (scope === 'admin' && !isAdminRole(user.role)) return null;
+  if (scope === 'user' && (isAdminRole(user.role) || user.isStaff)) return null;
   session.lastSeenAt = new Date().toISOString();
   user.lastActivityAt = session.lastSeenAt;
   return { user, session };
@@ -178,6 +179,7 @@ async function resolveUserFromFirebaseBearer(req: Request): Promise<UserInternal
       u.status !== 'deleted' &&
       u.status !== 'suspended' &&
       u.status !== 'blocked' &&
+      !isAdminRole(u.role) && !u.isStaff &&
       (u.firebaseUid === verified.uid || (u.email === verified.email && u.emailVerified))
   );
   if (!user) return null;
@@ -309,6 +311,28 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<{
 }
 
 export function registerAuthRoutes(app: Express): void {
+  app.get('/api/public/pages/:slug(*)', (req, res) => {
+    const requestedPath = '/' + String(req.params.slug ?? '').split('/').filter(Boolean).join('/');
+    const page = store.state.contentPages.find(p => p.path === requestedPath && p.published);
+    if (!page) { res.status(404).json({ error: 'Página não encontrada.' }); return; }
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.json({ page: { path: page.path, title: page.title, body: page.body, metaDescription: page.metaDescription, updatedAt: page.updatedAt } });
+  });
+
+  app.post('/api/public/track-view', (req, res) => {
+    const ip = getClientIp(req);
+    const rate = authRateLimiter.check(`pageview:${ip}`, 90, 60_000);
+    if (!rate.allowed) { res.status(429).json({ error: 'Limite de registo de visitas excedido.' }); return; }
+    const path = String(req.body?.path ?? '').trim();
+    if (!path.startsWith('/') || path.startsWith('/api/') || path.length > 300) { res.status(400).json({ error: 'Caminho inválido.' }); return; }
+    const visitorHash = crypto.createHash('sha256').update(`${process.env['ANALYTICS_SALT'] || 'apigrade-analytics-v1'}:${ip}:${req.headers['user-agent'] || ''}`).digest('hex');
+    let referrer = ''; try { referrer = new URL(String(req.body?.referrer ?? '')).origin; } catch { /* invalid referrer is ignored */ }
+    store.state.pageViews.unshift({ id: `pv_${crypto.randomBytes(6).toString('hex')}`, path, visitorHash, referrer, userAgent: String(req.headers['user-agent'] || '').slice(0,300), createdAt: new Date().toISOString() });
+    if (store.state.pageViews.length > 10000) store.state.pageViews.length = 10000;
+    store.save();
+    res.status(202).json({ accepted: true });
+  });
+
   // Public platform status (for maintenance banner & branding)
   app.get('/api/public/config', (_req, res) => {
     res.json({
@@ -471,6 +495,13 @@ export function registerAuthRoutes(app: Express): void {
     }
 
     const user = store.state.users.find((u) => u.email === email && u.status !== 'deleted');
+    if (user && (isAdminRole(user.role) || user.isStaff)) {
+      store.state.loginAttempts.unshift({ id: `att_${crypto.randomBytes(6).toString('hex')}`, email, ipAddress: ip, scope: 'user', success: false, reason: 'Conta reservada ao acesso administrativo', createdAt: new Date().toISOString() });
+      store.save();
+      res.status(403).json({ error: 'Esta conta utiliza o acesso administrativo separado.' });
+      return;
+    }
+
     const recordAttempt = (success: boolean, reason: string) => {
       store.state.loginAttempts.unshift({
         id: `att_${crypto.randomBytes(6).toString('hex')}`,
@@ -613,6 +644,11 @@ export function registerAuthRoutes(app: Express): void {
         user = byEmail;
       }
     }
+    if (user && (isAdminRole(user.role) || user.isStaff)) {
+      res.status(403).json({ error: 'Esta conta utiliza o acesso administrativo separado.' });
+      return;
+    }
+
     const now = new Date().toISOString();
     let createdNew = false;
 
