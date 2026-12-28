@@ -688,7 +688,8 @@ export function registerWorkspaceRoutes(app: Express): void {
     const customSlugInput = String(req.body?.slug ?? '').trim();
     const targetUrl = String(req.body?.targetUrl ?? '').trim();
     const direction = req.body?.direction === 'inbound' ? 'inbound' : 'outbound';
-    const authType = req.body?.authType === 'bearer' || req.body?.authType === 'basic' || req.body?.authType === 'none' ? req.body.authType : 'hmac';
+    const authType = ['bearer', 'basic', 'api_key', 'custom_header', 'none'].includes(req.body?.authType) ? req.body.authType : 'hmac';
+    const authHeaderName = String(req.body?.authHeaderName ?? 'X-API-Key').trim().slice(0, 120) || 'X-API-Key';
     const method = VALID_METHODS.includes(req.body?.method) ? req.body.method as HttpMethod : 'POST';
     const primaryApiId = typeof req.body?.primaryApiId === 'string' && req.body.primaryApiId ? req.body.primaryApiId : null;
     const secondaryApiId = typeof req.body?.secondaryApiId === 'string' && req.body.secondaryApiId ? req.body.secondaryApiId : null;
@@ -755,6 +756,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       subscribedEvents: subscribedEvents.length > 0 ? subscribedEvents : ['*'],
       customHeaders,
       authType,
+      authHeaderName,
       method,
       signingSecretEncrypted: encryptSecret(rawSigningSecret),
       signingSecretHint: maskSecretHint(rawSigningSecret),
@@ -833,14 +835,16 @@ export function registerWorkspaceRoutes(app: Express): void {
             'X-ApiGrade-Event': testEventName,
             'X-ApiGrade-Idempotency-Key': `create_test_${crypto.randomBytes(10).toString('hex')}`,
           };
-          if (wh.authType === 'hmac' || wh.authType === 'bearer' || wh.authType === 'basic') {
+          if (wh.authType !== 'none') {
             const secret = decryptSecret(wh.signingSecretEncrypted);
             if (wh.authType === 'hmac') {
               headers['X-ApiGrade-Signature'] = signHmacPayload(secret, bodyString).signatureHeader;
             } else if (wh.authType === 'bearer') {
               headers.Authorization = `Bearer ${secret}`;
-            } else {
+            } else if (wh.authType === 'basic') {
               headers.Authorization = `Basic ${Buffer.from(secret, 'utf8').toString('base64')}`;
+            } else {
+              headers[wh.authHeaderName || 'X-API-Key'] = secret;
             }
           }
           const startedAt = Date.now();
@@ -929,7 +933,7 @@ export function registerWorkspaceRoutes(app: Express): void {
 
     const prefixBase = slugifyWebhookSlug(String(req.body?.prefix ?? parent.slug ?? parent.name));
     const authType =
-      req.body?.authType === 'bearer' || req.body?.authType === 'basic' || req.body?.authType === 'none' || req.body?.authType === 'hmac'
+      ['bearer', 'basic', 'api_key', 'custom_header', 'none', 'hmac'].includes(req.body?.authType)
         ? req.body.authType
         : parent.authType;
     const subscribedEvents =
@@ -1000,6 +1004,7 @@ export function registerWorkspaceRoutes(app: Express): void {
         subscribedEvents: subscribedEvents.length > 0 ? subscribedEvents : ['*'],
         customHeaders: { ...parent.customHeaders },
         authType,
+        authHeaderName: parent.authHeaderName || 'X-API-Key',
         signingSecretEncrypted: encryptSecret(generatedSecret.rawKey),
         signingSecretHint: maskSecretHint(generatedSecret.rawKey),
         maxRetries: parent.maxRetries,
@@ -1093,9 +1098,8 @@ export function registerWorkspaceRoutes(app: Express): void {
         }
       }
     }
-    if (req.body?.authType === 'hmac' || req.body?.authType === 'bearer' || req.body?.authType === 'basic' || req.body?.authType === 'none') {
-      wh.authType = req.body.authType;
-    }
+    if (['hmac', 'bearer', 'basic', 'api_key', 'custom_header', 'none'].includes(req.body?.authType)) wh.authType = req.body.authType;
+    if (typeof req.body?.authHeaderName === 'string' && req.body.authHeaderName.trim()) wh.authHeaderName = req.body.authHeaderName.trim().slice(0, 120);
     if (VALID_METHODS.includes(req.body?.method)) wh.method = req.body.method as HttpMethod;
     if (req.body?.status === 'active' || req.body?.status === 'inactive') {
       wh.status = req.body.status;
@@ -1223,8 +1227,10 @@ export function registerWorkspaceRoutes(app: Express): void {
         signedHeaders['X-ApiGrade-Signature'] = signed.signatureHeader;
       } else if (wh.authType === 'bearer') {
         signedHeaders['Authorization'] = `Bearer ${secret}`;
-      } else {
+      } else if (wh.authType === 'basic') {
         signedHeaders['Authorization'] = `Basic ${Buffer.from(secret, 'utf8').toString('base64')}`;
+      } else {
+        signedHeaders[wh.authHeaderName || 'X-API-Key'] = secret;
       }
     }
 
