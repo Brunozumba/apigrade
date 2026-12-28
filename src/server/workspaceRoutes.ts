@@ -737,7 +737,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     const cleanSlug = buildUniqueWebhookSlug(customSlugInput || name, existingSlugs);
 
     const generatedSecret = generatePrefixedKey('whsec');
-    const rawSigningSecret = String(req.body?.signingSecret ?? '').trim() || generatedSecret.rawKey;
+    const rawSigningSecret = String(req.body?.signingSecret ?? '').trim() || (authType === 'basic' ? `basic_${crypto.randomBytes(8).toString('hex')}:${crypto.randomBytes(16).toString('hex')}` : generatedSecret.rawKey);
     const now = new Date().toISOString();
 
     const wh: WebhookInternal = {
