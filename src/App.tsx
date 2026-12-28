@@ -111,37 +111,26 @@ export default function App() {
             onBackToApp={() => navigate('/login')}
           />
         )
-      ) : !['/', '/login', '/register', '/verify-email', '/reset-password', '/dashboard'].includes(route) ? (
-        <CmsPageView path={route} />
-      ) : user ? (
-        <>
-          <UserWorkspace
-            user={user}
-            onUserUpdated={setUser}
-            onLogout={handleUserLogout}
-          />
-          <UserCommunications />
-          <button type="button" onClick={() => navigate('/admin/login')} aria-label="Acesso administrativo" title="Acesso administrativo" className="fixed bottom-3 right-3 z-30 rounded-full border border-slate-200 bg-white/90 p-2 text-slate-400 shadow-sm hover:text-slate-700">
-            <LockKeyhole className="h-4 w-4" />
-          </button>
-        </>
       ) : (
-        <AuthViews
-          initialMode={
-            route === '/verify-email'
-              ? 'verify'
-              : route === '/reset-password'
-              ? 'reset'
-              : 'login'
-          }
-          initialToken={queryToken}
-          onAuthenticated={(u) => {
-            setUser(u);
-            navigate('/dashboard');
-          }}
-          onNavigateAdmin={() => navigate('/admin/login')}
-        />
-      )}
+        <CmsPageView path={route} fallback={
+          user ? (
+            <>
+              <UserWorkspace user={user} onUserUpdated={setUser} onLogout={handleUserLogout} />
+              <UserCommunications />
+              <button type="button" onClick={() => navigate('/admin/login')} aria-label="Acesso administrativo" title="Acesso administrativo" className="fixed bottom-3 right-3 z-30 rounded-full border border-slate-200 bg-white/90 p-2 text-slate-400 shadow-sm hover:text-slate-700">
+                <LockKeyhole className="h-4 w-4" />
+              </button>
+            </>
+          ) : (
+            <AuthViews
+              initialMode={route === '/verify-email' ? 'verify' : route === '/reset-password' ? 'reset' : 'login'}
+              initialToken={queryToken}
+              onAuthenticated={(u) => { setUser(u); navigate('/dashboard'); }}
+              onNavigateAdmin={() => navigate('/admin/login')}
+            />
+          )
+        } />
+      )  )}
     </ErrorBoundary>
   );
 }
