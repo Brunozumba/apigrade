@@ -150,7 +150,11 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     setSaving(true);
     try {
       const resolvedSlug = (slugTouched ? customSlug : name).trim();
-      const res = await apiRequest<{ webhook: WebhookPublic; plainSigningSecret: string }>('/api/webhooks', {
+      const res = await apiRequest<{
+        webhook: WebhookPublic;
+        plainSigningSecret: string;
+        automaticTest?: { ok: boolean; httpStatus: number; latencyMs: number; testedUrl: string; error?: string };
+      }>('/api/webhooks', {
         method: 'POST',
         body: {
           name: name.trim(),
@@ -171,10 +175,15 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
         liveIngestUrl: res.webhook.generatedIngestUrl,
       });
       setModalOpen(false);
+      const creationMessage = modalMode === 'inbound'
+        ? `URL de Webhook ApiGrade criado: ${res.webhook.brandedWebhookUrl}`
+        : 'Webhook inserido com sucesso e pronto a gerar até 10 variantes.';
       setNotice(
-        modalMode === 'inbound'
-          ? `URL de Webhook ApiGrade criado: ${res.webhook.brandedWebhookUrl}`
-          : `Webhook inserido com sucesso e pronto a gerar até 10 variantes.`
+        res.automaticTest
+          ? (res.automaticTest.ok
+              ? `${creationMessage} Teste automático concluído: HTTP ${res.automaticTest.httpStatus} (${res.automaticTest.latencyMs} ms).`
+              : `${creationMessage} ATENÇÃO: o teste automático falhou (HTTP ${res.automaticTest.httpStatus || 'sem resposta'}). ${res.automaticTest.error || 'Verifique o URL e a configuração do endpoint.'}`)
+          : creationMessage
       );
       await onRefresh();
     } catch (err) {
