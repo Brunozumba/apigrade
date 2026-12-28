@@ -301,12 +301,12 @@ async function deliverToWebhookOnce(
         error: 'O segredo HMAC deste webhook precisa de ser reintroduzido antes de enviar entregas assinadas.',
       };
     }
-  } else if ((webhook.authType === 'bearer' || webhook.authType === 'basic') && webhook.signingSecretEncrypted) {
+  } else if (webhook.authType !== 'none' && webhook.authType !== 'hmac' && webhook.signingSecretEncrypted) {
     try {
       const credential = decryptSecret(webhook.signingSecretEncrypted);
-      headers['Authorization'] = webhook.authType === 'bearer'
-        ? `Bearer ${credential}`
-        : `Basic ${Buffer.from(credential, 'utf8').toString('base64')}`;
+      if (webhook.authType === 'bearer') headers['Authorization'] = `Bearer ${credential}`;
+      else if (webhook.authType === 'basic') headers['Authorization'] = `Basic ${Buffer.from(credential, 'utf8').toString('base64')}`;
+      else headers[webhook.authHeaderName || 'X-API-Key'] = credential;
     } catch {
       return {
         ok: false,
