@@ -35,7 +35,7 @@ import {
 } from './engine.ts';
 import { store, type PrimaryApiInternal, type SecondaryApiInternal, type WebhookInternal } from './store.ts';
 
-const VALID_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+const VALID_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 const VALID_AUTH_TYPES: PrimaryAuthType[] = ['none', 'api_key', 'bearer', 'basic', 'custom_header'];
 
 function parseStringRecord(input: unknown): Record<string, string> {
@@ -55,6 +55,54 @@ export function registerWorkspaceRoutes(app: Express): void {
   app.get('/api/workspace/base-urls', requireUserAuth, (req: AuthedRequest, res) => {
     const origin = getBaseOrigin(req);
     res.json(buildWorkspaceBaseUrls(origin));
+  });
+
+  // Discover endpoint capabilities without sending credentials or changing remote state.
+  app.post('/api/webhooks/discover', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const rawUrl = String(req.body?.url ?? '').trim();
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Introduza um URL para detectar as capacidades.' });
+      return;
+    }
+    const urlCheck = await validateExternalUrlWithDns(rawUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
+    if (!urlCheck.ok) {
+      res.status(400).json({ error: urlCheck.error });
+      return;
+    }
+    const startedAt = Date.now();
+    let response: Response | null = null;
+    let probeMethod = 'OPTIONS';
+    let probeError: string | undefined;
+    try {
+      response = await fetch(urlCheck.url, { method: 'OPTIONS', redirect: 'manual', signal: AbortSignal.timeout(5000), headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-Capability-Discovery/1.0' } });
+      if (response.status === 405 || response.status === 501 || response.status === 404) {
+        probeMethod = 'HEAD';
+        response = await fetch(urlCheck.url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(5000), headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-Capability-Discovery/1.0' } });
+      }
+    } catch (error) {
+      probeError = error instanceof Error ? error.message : 'Não foi possível consultar o endpoint.';
+    }
+    const allow = response?.headers.get('allow') || response?.headers.get('access-control-allow-methods') || '';
+    const methods = allow.split(',').map((method) => method.trim().toUpperCase()).filter((method): method is HttpMethod => VALID_METHODS.includes(method as HttpMethod));
+    const challenge = response?.headers.get('www-authenticate') || '';
+    const detectedAuth = /bearer/i.test(challenge) ? 'bearer' : /^basic/i.test(challenge) ? 'basic' : 'unknown';
+    const contentType = response?.headers.get('content-type') || '';
+    const redirect = response && response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+    res.json({
+      reachable: Boolean(response && response.status > 0),
+      probeMethod,
+      httpStatus: response?.status ?? 0,
+      latencyMs: Date.now() - startedAt,
+      methods: methods.length ? methods : ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+      auth: detectedAuth,
+      authChallenge: challenge || null,
+      contentType: contentType || null,
+      redirectUrl: redirect ? new URL(redirect, urlCheck.url).toString() : null,
+      server: response?.headers.get('server') || null,
+      allowHeader: allow || null,
+      warning: probeError || (!allow ? 'O servidor não anunciou os métodos; foi sugerida uma lista comum. Confirme com a documentação do fornecedor.' : null),
+      note: 'A detecção é passiva: OPTIONS/HEAD não prova que a autenticação, todos os métodos ou a entrega de eventos funcionam. Não foram enviados tokens nem segredos.'
+    });
   });
 
   // Dashboard KPIs & Real Charts
@@ -639,6 +687,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     const targetUrl = String(req.body?.targetUrl ?? '').trim();
     const direction = req.body?.direction === 'inbound' ? 'inbound' : 'outbound';
     const authType = req.body?.authType === 'bearer' || req.body?.authType === 'none' ? req.body.authType : 'hmac';
+    const method = VALID_METHODS.includes(req.body?.method) ? req.body.method as HttpMethod : 'POST';
     const primaryApiId = typeof req.body?.primaryApiId === 'string' && req.body.primaryApiId ? req.body.primaryApiId : null;
     const secondaryApiId = typeof req.body?.secondaryApiId === 'string' && req.body.secondaryApiId ? req.body.secondaryApiId : null;
     const subscribedEvents = Array.isArray(req.body?.subscribedEvents)
@@ -704,6 +753,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       subscribedEvents: subscribedEvents.length > 0 ? subscribedEvents : ['*'],
       customHeaders,
       authType,
+      method,
       signingSecretEncrypted: encryptSecret(rawSigningSecret),
       signingSecretHint: maskSecretHint(rawSigningSecret),
       maxRetries,
@@ -1042,6 +1092,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     if (req.body?.authType === 'hmac' || req.body?.authType === 'bearer' || req.body?.authType === 'none') {
       wh.authType = req.body.authType;
     }
+    if (VALID_METHODS.includes(req.body?.method)) wh.method = req.body.method as HttpMethod;
     if (req.body?.status === 'active' || req.body?.status === 'inactive') {
       wh.status = req.body.status;
     }
