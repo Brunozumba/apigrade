@@ -1333,7 +1333,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   <select
                     id="var-auth"
                     value={variantAuthType}
-                    onChange={(e) => setVariantAuthType(e.target.value as 'hmac' | 'bearer' | 'none')}
+                    onChange={(e) => setVariantAuthType(e.target.value as 'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header')}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="hmac">Assinatura HMAC-SHA256</option>
