@@ -19,6 +19,7 @@ import type {
   AuditLogPublic,
   DeliveryLogPublic,
   EventDefinitionPublic,
+  HttpMethod,
   PrimaryApiPublic,
   RequestLogPublic,
   SecondaryApiPublic,
@@ -61,7 +62,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [primaryApiId, setPrimaryApiId] = useState('');
   const [secondaryApiId, setSecondaryApiId] = useState('');
   const [authType, setAuthType] = useState<'hmac' | 'bearer' | 'none' | 'basic'>('hmac');
-  const [httpMethod, setHttpMethod] = useState<'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS'>('POST');
+  const [httpMethod, setHttpMethod] = useState<HttpMethod>('POST');
   const [customHeadersText, setCustomHeadersText] = useState('{}');
   const [authSecret, setAuthSecret] = useState('');
   const [discovery, setDiscovery] = useState<{ reachable: boolean; probeMethod: string; httpStatus: number; latencyMs: number; methods: string[]; methodsDetected: boolean; auth: string; authChallenge: string | null; contentType: string | null; redirectUrl: string | null; warning: string | null; note: string } | null>(null);
@@ -1112,7 +1113,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="wh-method" className="block text-xs font-medium text-slate-700 mb-1">Método HTTP de entrega</label>
-                    <select id="wh-method" value={httpMethod} onChange={(e) => setHttpMethod(e.target.value as typeof httpMethod)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
+                    <select id="wh-method" value={httpMethod} onChange={(e) => setHttpMethod(e.target.value as HttpMethod)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
                       {['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'PROPFIND', 'PROPPATCH', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'SEARCH', 'REPORT', 'PURGE'].map((m) => <option key={m} value={m}>{m}</option>)}
                     </select>
                   </div>
@@ -1139,7 +1140,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   <select
                     id="wh-auth"
                     value={authType}
-                    onChange={(e) => setAuthType(e.target.value as 'hmac' | 'bearer' | 'none' | 'basic')}
+                    onChange={(e) => setAuthType(e.target.value as 'hmac' | 'bearer' | 'none' | 'basic' | 'basic')}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="hmac">Assinatura HMAC-SHA256</option>
