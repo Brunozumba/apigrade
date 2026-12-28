@@ -63,7 +63,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [authType, setAuthType] = useState<'hmac' | 'bearer' | 'none'>('hmac');
   const [httpMethod, setHttpMethod] = useState<'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS'>('POST');
   const [customHeadersText, setCustomHeadersText] = useState('{}');
-  const [discovery, setDiscovery] = useState<{ reachable: boolean; probeMethod: string; httpStatus: number; latencyMs: number; methods: string[]; auth: string; authChallenge: string | null; contentType: string | null; redirectUrl: string | null; warning: string | null; note: string } | null>(null);
+  const [discovery, setDiscovery] = useState<{ reachable: boolean; probeMethod: string; httpStatus: number; latencyMs: number; methods: string[]; methodsDetected: boolean; auth: string; authChallenge: string | null; contentType: string | null; redirectUrl: string | null; warning: string | null; note: string } | null>(null);
   const [discovering, setDiscovering] = useState(false);
   const [subscribedEvents, setSubscribedEvents] = useState<string[]>(['payment.created', 'payment.success']);
   const [maxRetries, setMaxRetries] = useState(3);
@@ -165,7 +165,9 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
         body: { url: targetUrl.trim() },
       });
       setDiscovery(result);
-      if (result.methods.includes(httpMethod)) {
+      if (!result.methodsDetected) {
+        // The endpoint did not publish an Allow header; keep the current user selection.
+      } else if (result.methods.includes(httpMethod)) {
         // Keep the user's current choice when the server supports it.
       } else if (result.methods.includes('POST')) {
         setHttpMethod('POST');
@@ -1089,7 +1091,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                     {discovery && (
                       <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] space-y-1">
                         <div className="font-semibold text-slate-800">{discovery.reachable ? `Endpoint respondeu HTTP ${discovery.httpStatus}` : 'Não foi possível confirmar a disponibilidade'} · {discovery.latencyMs} ms</div>
-                        <div>Métodos detectados: <span className="font-mono">{discovery.methods.join(', ')}</span></div>
+                        <div>{discovery.methodsDetected ? 'Métodos anunciados:' : 'Métodos comuns sugeridos (não confirmados):'} <span className="font-mono">{discovery.methods.join(', ')}</span></div>
                         <div>Autenticação anunciada: <span className="font-mono">{discovery.auth}</span></div>
                         {discovery.authChallenge && <div>Desafio: <code>{discovery.authChallenge}</code></div>}
                         {discovery.contentType && <div>Resposta: <code>{discovery.contentType}</code></div>}
@@ -1107,7 +1109,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   <div>
                     <label htmlFor="wh-method" className="block text-xs font-medium text-slate-700 mb-1">Método HTTP de entrega</label>
                     <select id="wh-method" value={httpMethod} onChange={(e) => setHttpMethod(e.target.value as typeof httpMethod)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
-                      {['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].map((m) => <option key={m} value={m}>{m}</option>)}
+                      {['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'PROPFIND', 'PROPPATCH', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'SEARCH', 'REPORT', 'PURGE'].map((m) => <option key={m} value={m}>{m}</option>)}
                     </select>
                   </div>
                   <div>
