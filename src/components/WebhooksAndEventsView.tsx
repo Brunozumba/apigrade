@@ -61,6 +61,10 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [primaryApiId, setPrimaryApiId] = useState('');
   const [secondaryApiId, setSecondaryApiId] = useState('');
   const [authType, setAuthType] = useState<'hmac' | 'bearer' | 'none'>('hmac');
+  const [httpMethod, setHttpMethod] = useState<'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS'>('POST');
+  const [customHeadersText, setCustomHeadersText] = useState('{}');
+  const [discovery, setDiscovery] = useState<{ reachable: boolean; probeMethod: string; httpStatus: number; latencyMs: number; methods: string[]; auth: string; authChallenge: string | null; contentType: string | null; redirectUrl: string | null; warning: string | null; note: string } | null>(null);
+  const [discovering, setDiscovering] = useState(false);
   const [subscribedEvents, setSubscribedEvents] = useState<string[]>(['payment.created', 'payment.success']);
   const [maxRetries, setMaxRetries] = useState(3);
   const [saving, setSaving] = useState(false);
@@ -127,6 +131,9 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     setPrimaryApiId('');
     setSecondaryApiId('');
     setAuthType('hmac');
+    setHttpMethod('POST');
+    setCustomHeadersText('{}');
+    setDiscovery(null);
     setSubscribedEvents(['payment.created', 'payment.success']);
     setMaxRetries(3);
     setError(null);
@@ -142,6 +149,38 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     setVariantTargetUrlsText('');
     setVariantAuthType(parent.authType);
     setVariantError(null);
+  };
+
+  const handleDiscoverEndpoint = async () => {
+    if (!targetUrl.trim()) {
+      setError('Introduza primeiro o URL do endpoint.');
+      return;
+    }
+    setDiscovering(true);
+    setDiscovery(null);
+    setError(null);
+    try {
+      const result = await apiRequest<NonNullable<typeof discovery>>('/api/webhooks/discover', {
+        method: 'POST',
+        body: { url: targetUrl.trim() },
+      });
+      setDiscovery(result);
+      if (result.methods.includes(httpMethod)) {
+        // Keep the user's current choice when the server supports it.
+      } else if (result.methods.includes('POST')) {
+        setHttpMethod('POST');
+      } else if (result.methods.length) {
+        setHttpMethod(result.methods[0] as typeof httpMethod);
+      }
+      if (result.auth === 'bearer') setAuthType('bearer');
+      if (!name.trim()) {
+        try { setName(new URL(targetUrl).hostname); } catch { /* user can enter a name manually */ }
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Não foi possível detectar o endpoint.');
+    } finally {
+      setDiscovering(false);
+    }
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -164,6 +203,8 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
           primaryApiId: primaryApiId || null,
           secondaryApiId: secondaryApiId || null,
           authType,
+          method: httpMethod,
+          customHeaders: (() => { try { const value = JSON.parse(customHeadersText); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; } catch { return {}; } })(),
           subscribedEvents,
           maxRetries,
         },
@@ -1040,8 +1081,41 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                     ? 'Pode deixar em branco para receber os eventos directamente no ApiGrade e depois gerar até 10 variantes.'
                     : 'Depois de inserir este webhook, poderá gerar até 10 webhooks variantes ligados a ele.'}
                 </p>
+                {modalMode === 'outbound' && (
+                  <div className="mt-2 space-y-2">
+                    <button type="button" onClick={handleDiscoverEndpoint} disabled={discovering || !targetUrl.trim()} className="px-3 py-2 text-xs font-medium border border-blue-200 text-blue-700 bg-blue-50 rounded-lg disabled:opacity-50">
+                      {discovering ? 'A detectar capacidades...' : 'Detectar automaticamente método, segurança e resposta'}
+                    </button>
+                    {discovery && (
+                      <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] space-y-1">
+                        <div className="font-semibold text-slate-800">{discovery.reachable ? `Endpoint respondeu HTTP ${discovery.httpStatus}` : 'Não foi possível confirmar a disponibilidade'} · {discovery.latencyMs} ms</div>
+                        <div>Métodos detectados: <span className="font-mono">{discovery.methods.join(', ')}</span></div>
+                        <div>Autenticação anunciada: <span className="font-mono">{discovery.auth}</span></div>
+                        {discovery.authChallenge && <div>Desafio: <code>{discovery.authChallenge}</code></div>}
+                        {discovery.contentType && <div>Resposta: <code>{discovery.contentType}</code></div>}
+                        {discovery.redirectUrl && <div className="break-all">Redirecciona para: <code>{discovery.redirectUrl}</code></div>}
+                        {discovery.warning && <div className="text-amber-700">{discovery.warning}</div>}
+                        <div className="text-slate-500">{discovery.note}</div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
+              {modalMode === 'outbound' && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="wh-method" className="block text-xs font-medium text-slate-700 mb-1">Método HTTP de entrega</label>
+                    <select id="wh-method" value={httpMethod} onChange={(e) => setHttpMethod(e.target.value as typeof httpMethod)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
+                      {['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].map((m) => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="wh-headers" className="block text-xs font-medium text-slate-700 mb-1">Cabeçalhos personalizados (JSON)</label>
+                    <input id="wh-headers" value={customHeadersText} onChange={(e) => setCustomHeadersText(e.target.value)} placeholder='{"X-Source":"ApiGrade"}' className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg" />
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="wh-auth" className="block text-xs font-medium text-slate-700 mb-1">
