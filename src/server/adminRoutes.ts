@@ -36,6 +36,14 @@ const adminLoginLimiter = new SlidingWindowRateLimiter();
 const VALID_ROLES: RoleName[] = ['super_admin', 'admin', 'support', 'developer', 'user', 'read_only'];
 const VALID_STATUSES: AccountStatus[] = ['active', 'pending', 'suspended', 'blocked', 'deleted'];
 
+function verifyBootstrapSecret(provided: unknown): boolean {
+  const expected = process.env['APIGRADE_ADMIN_BOOTSTRAP_SECRET'] ?? '';
+  if (expected.length < 32 || typeof provided !== 'string') return false;
+  const expectedBytes = Buffer.from(expected, 'utf8');
+  const providedBytes = Buffer.from(provided, 'utf8');
+  return expectedBytes.length === providedBytes.length && crypto.timingSafeEqual(expectedBytes, providedBytes);
+}
+
 function requirePerm(permission: Permission) {
   return (req: AuthedRequest, res: Response, next: NextFunction): void => {
     const user = req.currentUser;
@@ -59,6 +67,8 @@ export function registerAdminRoutes(app: Express): void {
 
   // Generate temporary TOTP secret for first-run Super Admin bootstrap (only works when NO Super Admin exists)
   app.post('/api/admin/bootstrap/totp-init', verifyCsrf, (req, res) => {
+    if ((process.env['APIGRADE_ADMIN_BOOTSTRAP_SECRET'] ?? '').length < 32) { res.status(503).json({ error: 'Configure APIGRADE_ADMIN_BOOTSTRAP_SECRET (mínimo 32 caracteres) no servidor antes do primeiro bootstrap.' }); return; }
+    if (!verifyBootstrapSecret(req.body?.bootstrapSecret)) { res.status(403).json({ error: 'Segredo de bootstrap administrativo inválido.' }); return; }
     if (store.hasSuperAdmin()) {
       res.status(403).json({ error: 'Bootstrap administrativo já concluído e bloqueado.' });
       return;
@@ -77,6 +87,8 @@ export function registerAdminRoutes(app: Express): void {
 
   // One-time atomic Super Admin bootstrap (locked permanently once claimed)
   app.post('/api/admin/bootstrap', verifyCsrf, (req, res) => {
+    if ((process.env['APIGRADE_ADMIN_BOOTSTRAP_SECRET'] ?? '').length < 32) { res.status(503).json({ error: 'Configure APIGRADE_ADMIN_BOOTSTRAP_SECRET (mínimo 32 caracteres) no servidor antes do primeiro bootstrap.' }); return; }
+    if (!verifyBootstrapSecret(req.body?.bootstrapSecret)) { res.status(403).json({ error: 'Segredo de bootstrap administrativo inválido.' }); return; }
     if (store.hasSuperAdmin()) {
       res.status(403).json({ error: 'O Super Admin já foi configurado. Esta rota está permanentemente bloqueada.' });
       return;
