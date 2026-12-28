@@ -886,7 +886,7 @@ export function registerAdminRoutes(app: Express): void {
   app.post('/api/admin/content-pages', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_content'), (req: AuthedRequest, res) => {
     const path = String(req.body?.path ?? '').trim();
     const title = String(req.body?.title ?? '').trim();
-    if (!/^\\/[a-z0-9\\-/]*$/.test(path) || !title) { res.status(400).json({ error: 'Caminho e título inválidos.' }); return; }
+    if (!path.startsWith('/') || path.includes('..') || !title) { res.status(400).json({ error: 'Caminho e título inválidos.' }); return; }
     const page = { id: `pg_${crypto.randomBytes(8).toString('hex')}`, path, title: title.slice(0,160), body: String(req.body?.body ?? '').slice(0,30000), metaDescription: String(req.body?.metaDescription ?? '').slice(0,300), published: Boolean(req.body?.published), updatedAt: new Date().toISOString() };
     const existing = store.state.contentPages.find(p => p.path === path);
     if (existing) { existing.title = page.title; existing.body = page.body; existing.metaDescription = page.metaDescription; existing.published = page.published; existing.updatedAt = page.updatedAt; res.json({ page: existing }); }
