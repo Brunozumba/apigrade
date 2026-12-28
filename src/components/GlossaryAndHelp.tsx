@@ -81,24 +81,24 @@ export const GLOSSARY_ITEMS: GlossaryItem[] = [
   {
     key: 'webhook-inbound',
     term: 'Gerar Webhook (Para Receber Eventos)',
-    simpleTitle: 'URL criado pelo ApiGrade para receber avisos de fora',
+    simpleTitle: 'URL personalizado ApiGrade para receber avisos de fora',
     category: 'Webhooks',
     summary:
-      'O ApiGrade gera um endereço exclusivo (ex: .../api/webhooks/ingest/ing_...) que copia e cola noutra plataforma (Stripe, Shopify, loja online) para que essa plataforma envie eventos para cá.',
+      'O ApiGrade gera um endereço personalizado e legível com o domínio ApiGrade (ex: https://api.apigrade.com/webhooks/pagamentos-loja), sem números aleatórios, e permite gerar até 10 variantes ligadas (-01 a -10) que recebem os mesmos eventos.',
     analogy:
-      'É a sua caixa de correio exclusiva no ApiGrade. Tudo o que chegar a esta caixa pode ser automaticamente reencaminhado para as suas apps.',
-    whereUsed: 'Menu "Webhooks & Reencaminhamento" → Gerar Webhook',
+      'É a sua caixa de correio personalizada no ApiGrade, com até 10 cópias automáticas para distribuir o mesmo aviso por várias equipas ou sistemas.',
+    whereUsed: 'Menu "Webhooks & Reencaminhamento" → Gerar URL de Webhook',
   },
   {
     key: 'webhook-outbound',
     term: 'Inserir Webhook de uma App (Destino)',
-    simpleTitle: 'URL da sua app para onde o ApiGrade envia eventos',
+    simpleTitle: 'URL da sua app para onde o ApiGrade envia eventos + até 10 variantes',
     category: 'Webhooks',
     summary:
-      'Quando já tem uma app, site, Zapier, Make ou n8n pronto a receber avisos, cola aqui o URL dessa app. Sempre que houver um evento, o ApiGrade reencaminha os dados para esse endereço.',
+      'Quando já tem uma app, site, Zapier, Make ou n8n pronto a receber avisos, cola aqui o URL HTTPS dessa app. A partir desse webhook principal inserido também pode gerar até 10 variantes que recebem automaticamente os mesmos eventos.',
     analogy:
-      'É a morada de entrega das suas apps. Pode registar vários destinos para que o mesmo evento chegue a várias aplicações ao mesmo tempo.',
-    whereUsed: 'Menu "Webhooks & Reencaminhamento" → Inserir Webhook de App',
+      'É a morada de entrega principal das suas apps, que pode desdobrar em até 10 endereços secundários para que o mesmo evento chegue a várias aplicações em simultâneo.',
+    whereUsed: 'Menu "Webhooks & Reencaminhamento" → Inserir Webhook Existente',
   },
   {
     key: 'forwarding',

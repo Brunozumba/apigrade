@@ -88,6 +88,7 @@ export interface PrimaryApiPublic {
   authType: PrimaryAuthType;
   authHeaderName: string;
   hasSecretConfigured: boolean;
+  secretNeedsReentry?: boolean;
   maskedSecretHint: string;
   customHeaders: Record<string, string>;
   allowedMethods: HttpMethod[];
@@ -97,6 +98,7 @@ export interface PrimaryApiPublic {
   inboundWebhookUrl: string;
   inboundWebhookToken: string;
   hasWebhookSigningSecret: boolean;
+  webhookSecretNeedsReentry?: boolean;
   pollingEnabled: boolean;
   pollingIntervalSec: number;
   pollingEventName: string;
@@ -138,12 +140,18 @@ export interface WebhookPublic {
   id: string;
   ownerId: string;
   name: string;
+  slug: string;
   direction: 'outbound' | 'inbound';
   targetUrl: string;
+  brandedWebhookUrl: string;
   generatedIngestUrl: string;
   ingestToken: string;
   primaryApiId: string | null;
   secondaryApiId: string | null;
+  parentWebhookId: string | null;
+  parentWebhookName: string | null;
+  variantIndex: number | null;
+  variantsCount: number;
   subscribedEvents: string[];
   customHeaders: Record<string, string>;
   authType: 'hmac' | 'bearer' | 'none';

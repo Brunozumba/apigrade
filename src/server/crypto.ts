@@ -3,15 +3,72 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 
 let cachedKey: Buffer | null = null;
+let cachedKeyMode: 'configured' | 'ephemeral_dev' | null = null;
+let warnedEphemeral = false;
+
+export function resetEncryptionKeyCacheForTests(): void {
+  cachedKey = null;
+  cachedKeyMode = null;
+  warnedEphemeral = false;
+}
+
+export function getEncryptionKeyStatus(): {
+  configured: boolean;
+  mode: 'configured' | 'ephemeral_dev';
+  minLengthMet: boolean;
+} {
+  const envKey = process.env['APIGRADE_ENCRYPTION_KEY']?.trim() ?? '';
+  const isProd = process.env['NODE_ENV'] === 'production';
+  const minLen = isProd ? 32 : 16;
+  const configured = envKey.length >= minLen;
+  return {
+    configured,
+    mode: configured ? 'configured' : 'ephemeral_dev',
+    minLengthMet: configured,
+  };
+}
+
+export function assertEncryptionKeyReady(): void {
+  const isProd = process.env['NODE_ENV'] === 'production';
+  const envKey = process.env['APIGRADE_ENCRYPTION_KEY']?.trim() ?? '';
+  if (isProd && envKey.length < 32) {
+    throw new Error(
+      'APIGRADE_ENCRYPTION_KEY é obrigatória em produção e deve ter pelo menos 32 caracteres. Configure-a no Secret Manager / Secrets antes de iniciar.'
+    );
+  }
+  getEncryptionKey();
+}
 
 function getEncryptionKey(): Buffer {
-  if (cachedKey) return cachedKey;
-  const envKey = process.env['APIGRADE_ENCRYPTION_KEY']?.trim();
-  if (envKey && envKey.length >= 16) {
-    cachedKey = crypto.createHash('sha256').update(envKey).digest();
-  } else {
-    // Ephemeral fallback only when env var is not configured
+  const isProd = process.env['NODE_ENV'] === 'production';
+  const envKey = process.env['APIGRADE_ENCRYPTION_KEY']?.trim() ?? '';
+  const minLen = isProd ? 32 : 16;
+
+  if (envKey.length >= minLen) {
+    const derived = crypto.createHash('sha256').update(envKey).digest();
+    if (!cachedKey || cachedKeyMode !== 'configured' || !cachedKey.equals(derived)) {
+      cachedKey = derived;
+      cachedKeyMode = 'configured';
+    }
+    return cachedKey;
+  }
+
+  if (isProd) {
+    throw new Error(
+      'APIGRADE_ENCRYPTION_KEY ausente ou demasiado curta (< 32 caracteres) em ambiente de produção.'
+    );
+  }
+
+  if (!cachedKey) {
+    // Ephemeral fallback strictly restricted to non-production development previews
     cachedKey = crypto.randomBytes(32);
+    cachedKeyMode = 'ephemeral_dev';
+    if (!warnedEphemeral) {
+      warnedEphemeral = true;
+      console.warn(
+        '[ApiGrade Security] APIGRADE_ENCRYPTION_KEY não configurada no ambiente actual. A usar chave temporária de desenvolvimento (segredos não sobreviverão a reinícios).'
+      );
+    }
   }
   return cachedKey;
 }
@@ -39,6 +96,16 @@ export function decryptSecret(ciphertext: string): string {
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+}
+
+export function canDecryptSecret(ciphertext: string): boolean {
+  if (!ciphertext) return true;
+  try {
+    decryptSecret(ciphertext);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function maskSecretHint(secret: string): string {
@@ -215,30 +282,50 @@ export function buildTotpUri(secret: string, email: string, issuer = 'ApiGrade')
 }
 
 // SSRF Protection
+function parseHexMappedIpv4(lowerIpv6: string): string | null {
+  const match = lowerIpv6.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (!match) return null;
+  const hi = parseInt(match[1], 16);
+  const lo = parseInt(match[2], 16);
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 export function isPrivateOrReservedIp(ip: string): boolean {
-  const normalized = ip.replace(/^::ffff:/i, '');
+  const trimmed = ip.trim().toLowerCase();
+  const hexMapped = parseHexMappedIpv4(trimmed);
+  const normalized = hexMapped ?? trimmed.replace(/^::ffff:/i, '');
   const version = net.isIP(normalized);
   if (version === 4) {
     const parts = normalized.split('.').map(Number);
-    const [a, b] = parts;
+    const [a, b, c] = parts;
     if (a === 0 || a === 10 || a === 127) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a === 198 && b === 51 && c === 100) return true;
+    if (a === 203 && b === 0 && c === 113) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
     if (a >= 224) return true;
     return false;
   }
   if (version === 6) {
-    const lower = normalized.toLowerCase();
-    if (lower === '::1' || lower === '::') return true;
-    if (lower.startsWith('fc') || lower.startsWith('fd')) return true;
-    if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) {
+    if (trimmed === '::1' || trimmed === '::') return true;
+    if (trimmed.startsWith('fc') || trimmed.startsWith('fd')) return true;
+    if (trimmed.startsWith('ff')) return true;
+    if (
+      trimmed.startsWith('fe8') ||
+      trimmed.startsWith('fe9') ||
+      trimmed.startsWith('fea') ||
+      trimmed.startsWith('feb')
+    ) {
       return true;
     }
+    if (trimmed.startsWith('2001:db8:')) return true;
     return false;
   }
-  return false;
+  return true;
 }
 
 export function validateExternalUrl(
@@ -288,26 +375,79 @@ export function validateExternalUrl(
 export async function validateExternalUrlWithDns(
   rawUrl: string,
   options: { requireHttps?: boolean } = {}
-): Promise<{ ok: true; url: URL } | { ok: false; error: string }> {
+): Promise<{ ok: true; url: URL; resolvedIps: string[] } | { ok: false; error: string }> {
   const staticCheck = validateExternalUrl(rawUrl, options);
   if (!staticCheck.ok) return staticCheck;
   const bareHost = staticCheck.url.hostname.replace(/^\[|\]$/g, '');
-  if (!net.isIP(bareHost)) {
-    try {
-      const addresses = await dns.lookup(bareHost, { all: true });
-      for (const addr of addresses) {
-        if (isPrivateOrReservedIp(addr.address)) {
-          return {
-            ok: false,
-            error: 'O domínio resolve para um endereço IP privado ou interno (protecção SSRF).',
-          };
-        }
-      }
-    } catch {
-      // Allow fetch to return a clear network resolution error if DNS fails temporarily
-    }
+  if (net.isIP(bareHost)) {
+    return { ok: true, url: staticCheck.url, resolvedIps: [bareHost] };
   }
-  return staticCheck;
+  try {
+    const addresses = await dns.lookup(bareHost, { all: true });
+    if (!addresses.length) {
+      return {
+        ok: false,
+        error: 'O domínio de destino não resolveu nenhum endereço IP público (protecção SSRF).',
+      };
+    }
+    const resolvedIps: string[] = [];
+    for (const addr of addresses) {
+      if (isPrivateOrReservedIp(addr.address)) {
+        return {
+          ok: false,
+          error: 'O domínio resolve para um endereço IP privado ou interno (protecção SSRF).',
+        };
+      }
+      resolvedIps.push(addr.address);
+    }
+    return { ok: true, url: staticCheck.url, resolvedIps };
+  } catch {
+    return {
+      ok: false,
+      error: 'Falha na resolução DNS do domínio de destino (bloqueio preventivo SSRF).',
+    };
+  }
+}
+
+export async function safeExternalFetch(
+  rawUrl: string,
+  init: RequestInit,
+  options: {
+    requireHttps?: boolean;
+    maxRedirects?: number;
+    fetchImpl?: typeof fetch;
+    validateUrlFn?: typeof validateExternalUrlWithDns;
+  } = {}
+): Promise<Response> {
+  const maxRedirects = options.maxRedirects ?? 3;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const validateFn = options.validateUrlFn ?? validateExternalUrlWithDns;
+
+  let currentUrl = rawUrl;
+  let currentInit: RequestInit = { ...init, redirect: 'manual' };
+
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const check = await validateFn(currentUrl, { requireHttps: options.requireHttps });
+    if (!check.ok) {
+      throw new Error(check.error);
+    }
+    const res = await fetchImpl(check.url.toString(), currentInit);
+    const isRedirect = res.status >= 300 && res.status < 400;
+    const location = res.headers.get('location');
+    if (!isRedirect || !location) {
+      return res;
+    }
+    if (hop === maxRedirects) {
+      throw new Error('Limite máximo de redireccionamentos HTTP excedido (protecção SSRF).');
+    }
+    const nextUrl = new URL(location, check.url).toString();
+    if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentInit.method === 'POST')) {
+      currentInit = { ...currentInit, method: 'GET', body: undefined };
+    }
+    currentUrl = nextUrl;
+  }
+
+  throw new Error('Limite máximo de redireccionamentos HTTP excedido (protecção SSRF).');
 }
 
 const SENSITIVE_KEY_PATTERN =

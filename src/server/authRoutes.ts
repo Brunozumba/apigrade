@@ -203,12 +203,19 @@ async function getGoogleFirebaseCerts(): Promise<Record<string, string>> {
     'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
   );
   if (!res.ok) throw new Error('Unable to fetch Firebase public certificates');
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const ttlSec = maxAgeMatch ? Math.max(60, Math.min(86400, Number(maxAgeMatch[1]))) : 1800;
   const certs = (await res.json()) as Record<string, string>;
-  googleCertsCache = { certs, expiresAt: Date.now() + 1000 * 60 * 30 };
+  googleCertsCache = { certs, expiresAt: Date.now() + ttlSec * 1000 };
   return certs;
 }
 
-async function verifyFirebaseIdToken(idToken: string): Promise<{
+export function isProductionRuntime(): boolean {
+  return process.env['NODE_ENV'] === 'production';
+}
+
+export async function verifyFirebaseIdToken(idToken: string): Promise<{
   uid: string;
   email: string;
   emailVerified: boolean;
@@ -216,6 +223,8 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{
   picture?: string;
 } | null> {
   try {
+    const projectId = process.env['FIREBASE_PROJECT_ID']?.trim() || firebaseConfig.projectId;
+    if (!projectId) return null;
     const parts = idToken.split('.');
     if (parts.length !== 3) return null;
     const [headerB64, payloadB64, sigB64] = parts;
@@ -228,15 +237,21 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{
       iss?: string;
       sub?: string;
       exp?: number;
+      iat?: number;
+      auth_time?: number;
       email?: string;
       email_verified?: boolean;
       name?: string;
       picture?: string;
     };
+    const nowSec = Math.floor(Date.now() / 1000);
     if (header.alg !== 'RS256' || !header.kid) return null;
-    if (payload.aud !== firebaseConfig.projectId) return null;
-    if (payload.iss !== `https://securetoken.google.com/${firebaseConfig.projectId}`) return null;
-    if (!payload.sub || !payload.exp || payload.exp * 1000 <= Date.now()) return null;
+    if (payload.aud !== projectId) return null;
+    if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
+    if (!payload.sub || payload.sub.length > 128) return null;
+    if (!payload.exp || payload.exp <= nowSec) return null;
+    if (typeof payload.iat === 'number' && payload.iat > nowSec + 300) return null;
+    if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) return null;
 
     const certs = await getGoogleFirebaseCerts();
     const cert = certs[header.kid];
@@ -359,14 +374,16 @@ export function registerAuthRoutes(app: Express): void {
     });
 
     const origin = getBaseOrigin(req);
-    res.status(201).json({
+    const registerPayload: Record<string, unknown> = {
       message: 'Conta criada com sucesso. Confirme o seu endereço de e-mail para activar a conta.',
       user: store.toPublicUser(user),
-      // Provided for immediate verification when external SMTP is not configured
-      verificationToken: rawVerifyToken,
-      verificationPreviewUrl: `${origin}/verify-email?token=${encodeURIComponent(rawVerifyToken)}`,
       smtpDelivered: store.state.settings.smtpConfigured,
-    });
+    };
+    if (!isProductionRuntime() && !store.state.settings.smtpConfigured) {
+      registerPayload.verificationToken = rawVerifyToken;
+      registerPayload.verificationPreviewUrl = `${origin}/verify-email?token=${encodeURIComponent(rawVerifyToken)}`;
+    }
+    res.status(201).json(registerPayload);
   });
 
   // Verify email token
@@ -493,7 +510,15 @@ export function registerAuthRoutes(app: Express): void {
         res.status(200).json({ requires2fa: true, message: 'Introduza o código 2FA de 6 dígitos.' });
         return;
       }
-      const secret = decryptSecret(user.twoFactorSecretEncrypted);
+      let secret: string;
+      try {
+        secret = decryptSecret(user.twoFactorSecretEncrypted);
+      } catch {
+        res.status(503).json({
+          error: 'Configuração 2FA indisponível sob a chave de encriptação actual. Contacte o suporte.',
+        });
+        return;
+      }
       if (!verifyTotpCode(secret, totpCode)) {
         recordAttempt(false, 'Código 2FA inválido');
         res.status(401).json({ error: 'Código de autenticação 2FA inválido ou expirado.' });
@@ -534,9 +559,21 @@ export function registerAuthRoutes(app: Express): void {
       return;
     }
 
-    let user = store.state.users.find(
-      (u) => (u.firebaseUid === verified.uid || u.email === verified.email) && u.status !== 'deleted'
-    );
+    let user = store.state.users.find((u) => u.firebaseUid === verified.uid && u.status !== 'deleted');
+    if (!user) {
+      const byEmail = store.state.users.find((u) => u.email === verified.email && u.status !== 'deleted');
+      if (byEmail) {
+        if (!verified.emailVerified) {
+          res.status(403).json({
+            error:
+              'O e-mail desta conta Firebase precisa de estar verificado antes de ser associado a uma conta ApiGrade existente.',
+            code: 'FIREBASE_EMAIL_NOT_VERIFIED',
+          });
+          return;
+        }
+        user = byEmail;
+      }
+    }
     const now = new Date().toISOString();
 
     if (!user) {
@@ -549,7 +586,7 @@ export function registerAuthRoutes(app: Express): void {
         avatarUrl: verified.picture ?? null,
         role: 'user',
         status: 'active',
-        emailVerified: true,
+        emailVerified: verified.emailVerified,
         twoFactorEnabled: false,
         twoFactorSecretEncrypted: null,
         planId: starter.id,
@@ -579,7 +616,7 @@ export function registerAuthRoutes(app: Express): void {
         return;
       }
       user.firebaseUid = verified.uid;
-      user.emailVerified = true;
+      if (verified.emailVerified) user.emailVerified = true;
       if (verified.picture) user.avatarUrl = verified.picture;
     }
 
@@ -652,12 +689,15 @@ export function registerAuthRoutes(app: Express): void {
       ipAddress: getClientIp(req),
     });
     const origin = getBaseOrigin(req);
-    res.json({
-      message: 'Link de redefinição gerado com validade de 30 minutos.',
-      resetToken: rawToken,
-      resetPreviewUrl: `${origin}/reset-password?token=${encodeURIComponent(rawToken)}`,
+    const recoverPayload: Record<string, unknown> = {
+      message: 'Se o endereço existir, enviámos instruções de recuperação de palavra-passe.',
       smtpDelivered: store.state.settings.smtpConfigured,
-    });
+    };
+    if (!isProductionRuntime() && !store.state.settings.smtpConfigured) {
+      recoverPayload.resetToken = rawToken;
+      recoverPayload.resetPreviewUrl = `${origin}/reset-password?token=${encodeURIComponent(rawToken)}`;
+    }
+    res.json(recoverPayload);
   });
 
   app.post('/api/auth/reset-password', verifyCsrf, (req, res) => {
@@ -824,11 +864,14 @@ export function registerAuthRoutes(app: Express): void {
     const secret = generateTotpSecret();
     user.twoFactorSecretEncrypted = encryptSecret(secret);
     store.save();
-    res.json({
+    const setupPayload: Record<string, unknown> = {
       secret,
       otpauthUrl: buildTotpUri(secret, user.email),
-      currentCodePreview: generateTotpCode(secret),
-    });
+    };
+    if (!isProductionRuntime()) {
+      setupPayload.currentCodePreview = generateTotpCode(secret);
+    }
+    res.json(setupPayload);
   });
 
   app.post('/api/auth/2fa/enable', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
@@ -838,7 +881,13 @@ export function registerAuthRoutes(app: Express): void {
       res.status(400).json({ error: 'Inicie primeiro a configuração 2FA.' });
       return;
     }
-    const secret = decryptSecret(user.twoFactorSecretEncrypted);
+    let secret: string;
+    try {
+      secret = decryptSecret(user.twoFactorSecretEncrypted);
+    } catch {
+      res.status(400).json({ error: 'Reinicie a configuração 2FA antes de activar.' });
+      return;
+    }
     if (!verifyTotpCode(secret, code)) {
       res.status(400).json({ error: 'Código TOTP inválido. Verifique a hora do dispositivo.' });
       return;
@@ -862,7 +911,13 @@ export function registerAuthRoutes(app: Express): void {
     const user = req.currentUser!;
     const code = String(req.body?.code ?? '').trim();
     if (user.twoFactorEnabled && user.twoFactorSecretEncrypted) {
-      const secret = decryptSecret(user.twoFactorSecretEncrypted);
+      let secret: string;
+      try {
+        secret = decryptSecret(user.twoFactorSecretEncrypted);
+      } catch {
+        res.status(503).json({ error: 'Configuração 2FA indisponível sob a chave de encriptação actual.' });
+        return;
+      }
       if (!verifyTotpCode(secret, code)) {
         res.status(400).json({ error: 'Código 2FA inválido para desactivar.' });
         return;

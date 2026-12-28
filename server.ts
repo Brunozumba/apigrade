@@ -6,7 +6,7 @@ import type { HttpMethod } from './src/shared/types.ts';
 import { registerAuthRoutes } from './src/server/authRoutes.ts';
 import { registerWorkspaceRoutes } from './src/server/workspaceRoutes.ts';
 import { registerAdminRoutes } from './src/server/adminRoutes.ts';
-import { decryptSecret, verifyHmacSignature, verifyTokenHash } from './src/server/crypto.ts';
+import { assertEncryptionKeyReady, decryptSecret, verifyHmacSignature, verifyTokenHash } from './src/server/crypto.ts';
 import { dispatchEvent, proxySecondaryApiRequest, runPollingForPrimaryApi } from './src/server/dispatcher.ts';
 import { SlidingWindowRateLimiter } from './src/server/engine.ts';
 import { store } from './src/server/store.ts';
@@ -15,6 +15,7 @@ const PORT = Number(process.env['PORT']) || 3000;
 const gatewayRateLimiter = new SlidingWindowRateLimiter();
 
 async function startServer() {
+  assertEncryptionKeyReady();
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -122,14 +123,20 @@ async function startServer() {
     }
   });
 
-  // LIVE INBOUND WEBHOOK RECEIVER WITH HMAC & REPLAY PROTECTION
-  app.post('/api/webhooks/ingest/:ingestToken', async (req, res) => {
-    const token = req.params.ingestToken;
+  // LIVE INBOUND WEBHOOK RECEIVER (Branded /webhooks/:slug + Legacy /api/webhooks/ingest/:token)
+  const handleWebhookIngest = async (req: express.Request, res: express.Response) => {
+    const token = String(req.params.ingestToken ?? '').trim();
+    const normalizedToken = token.toLowerCase();
     const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? JSON.stringify(req.body ?? {});
 
     const primary = store.state.primaryApis.find((p) => p.inboundWebhookToken === token);
     const secondary = store.state.secondaryApis.find((s) => s.webhookIngestToken === token);
-    const webhook = store.state.webhooks.find((w) => w.ingestToken === token);
+    const webhook = store.state.webhooks.find(
+      (w) =>
+        w.slug === normalizedToken ||
+        w.ingestToken === token ||
+        w.ingestToken === normalizedToken
+    );
 
     const ownerId = primary?.ownerId ?? secondary?.ownerId ?? webhook?.ownerId;
     if (!ownerId) {
@@ -137,14 +144,71 @@ async function startServer() {
       return;
     }
 
-    // Verify HMAC signature if configured on primary API or webhook
-    const encryptedSecret = primary?.webhookSigningSecretEncrypted || webhook?.signingSecretEncrypted || '';
-    const sigHeader = typeof req.headers['x-apigrade-signature'] === 'string' ? req.headers['x-apigrade-signature'] : '';
-    if (encryptedSecret && sigHeader) {
-      const secret = decryptSecret(encryptedSecret);
+    if (webhook && webhook.status !== 'active') {
+      res.status(403).json({ error: 'Este Webhook encontra-se desactivado.' });
+      return;
+    }
+
+    // Mandatory signature / token verification based on endpoint configuration
+    const sigHeader = typeof req.headers['x-apigrade-signature'] === 'string' ? req.headers['x-apigrade-signature'].trim() : '';
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+
+    if (primary?.webhookSigningSecretEncrypted) {
+      let secret: string;
+      try {
+        secret = decryptSecret(primary.webhookSigningSecretEncrypted);
+      } catch {
+        res.status(503).json({
+          error:
+            'O segredo de assinatura HMAC deste endpoint precisa de ser reintroduzido no painel ApiGrade antes de receber webhooks assinados.',
+          code: 'WEBHOOK_SECRET_REENTRY_REQUIRED',
+        });
+        return;
+      }
+      if (!sigHeader) {
+        res.status(401).json({ error: 'Assinatura HMAC obrigatória em falta (cabeçalho X-ApiGrade-Signature).' });
+        return;
+      }
       const check = verifyHmacSignature(secret, rawBody, sigHeader);
       if (!check.valid) {
         res.status(401).json({ error: check.reason ?? 'Assinatura HMAC inválida.' });
+        return;
+      }
+    } else if (webhook && webhook.signingSecretEncrypted && webhook.authType === 'hmac') {
+      let secret: string;
+      try {
+        secret = decryptSecret(webhook.signingSecretEncrypted);
+      } catch {
+        res.status(503).json({
+          error:
+            'O segredo de assinatura HMAC deste webhook precisa de ser reintroduzido no painel ApiGrade.',
+          code: 'WEBHOOK_SECRET_REENTRY_REQUIRED',
+        });
+        return;
+      }
+      if (!sigHeader) {
+        res.status(401).json({ error: 'Assinatura HMAC obrigatória em falta (cabeçalho X-ApiGrade-Signature).' });
+        return;
+      }
+      const check = verifyHmacSignature(secret, rawBody, sigHeader);
+      if (!check.valid) {
+        res.status(401).json({ error: check.reason ?? 'Assinatura HMAC inválida.' });
+        return;
+      }
+    } else if (webhook && webhook.signingSecretEncrypted && webhook.authType === 'bearer') {
+      let secret: string;
+      try {
+        secret = decryptSecret(webhook.signingSecretEncrypted);
+      } catch {
+        res.status(503).json({
+          error: 'O token Bearer deste webhook precisa de ser reintroduzido no painel ApiGrade.',
+          code: 'WEBHOOK_SECRET_REENTRY_REQUIRED',
+        });
+        return;
+      }
+      const provided = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+      if (!provided || provided !== secret) {
+        res.status(401).json({ error: 'Token Bearer ausente ou inválido.' });
         return;
       }
     }
@@ -153,6 +217,7 @@ async function startServer() {
       (typeof req.headers['x-apigrade-event'] === 'string' && req.headers['x-apigrade-event'].trim()) ||
       (typeof req.body?.event === 'string' && req.body.event.trim()) ||
       primary?.pollingEventName ||
+      webhook?.subscribedEvents.find((e) => e !== '*') ||
       'webhook.received';
     const idempotencyKey =
       (typeof req.headers['x-apigrade-idempotency-key'] === 'string' && req.headers['x-apigrade-idempotency-key']) ||
@@ -169,6 +234,7 @@ async function startServer() {
       sourceId: primary?.id ?? secondary?.id ?? webhook?.id ?? token,
       idempotencyKey,
       secondaryApiId: secondary?.id ?? null,
+      sourceWebhookId: webhook?.id ?? null,
     });
 
     res.status(202).json({
@@ -176,9 +242,13 @@ async function startServer() {
       event: eventName,
       idempotencyKey: result.idempotencyKey,
       deduplicated: result.deduplicated,
+      matchedWebhooks: result.matchedWebhooks,
       dispatchedDeliveries: result.deliveries.length,
     });
-  });
+  };
+
+  app.post('/webhooks/:ingestToken', handleWebhookIngest);
+  app.post('/api/webhooks/ingest/:ingestToken', handleWebhookIngest);
 
   // Register Application API Routes
   registerAuthRoutes(app);
@@ -210,7 +280,7 @@ async function startServer() {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get(/^\/(?!api\/|v1\/).*/, (_req, res) => {
+    app.get(/^\/(?!api\/|v1\/|webhooks\/).*/, (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

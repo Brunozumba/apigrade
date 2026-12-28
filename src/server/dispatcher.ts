@@ -4,6 +4,7 @@ import {
   decryptSecret,
   redactHeaders,
   redactSensitiveData,
+  safeExternalFetch,
   signHmacPayload,
   validateExternalUrlWithDns,
 } from './crypto.ts';
@@ -99,7 +100,9 @@ export async function executeHttpProbe(params: HttpProbeParams): Promise<HttpPro
 
   const startedAt = Date.now();
   try {
-    const response = await fetch(targetUrl.toString(), init);
+    const response = await safeExternalFetch(targetUrl.toString(), init, {
+      requireHttps: params.requireHttps ?? store.state.settings.enforceHttpsOutbound,
+    });
     const latencyMs = Date.now() - startedAt;
     const text = await response.text();
     const responseHeaders: Record<string, string> = {};
@@ -154,11 +157,14 @@ export async function proxySecondaryApiRequest(args: {
       rawPrimarySecret = decryptSecret(primary.secretEncrypted);
     } catch {
       return {
-        status: 500,
+        status: 503,
         latencyMs: 0,
         headers: {},
-        body: JSON.stringify({ error: 'Falha ao desencriptar credenciais da API principal no servidor.' }),
-        error: 'Credential decryption error',
+        body: JSON.stringify({
+          error: 'As credenciais desta API principal precisam de ser reintroduzidas no painel ApiGrade.',
+          code: 'PRIMARY_SECRET_REENTRY_REQUIRED',
+        }),
+        error: 'Credential re-entry required',
       };
     }
   }
@@ -287,25 +293,41 @@ async function deliverToWebhookOnce(
       headers['X-ApiGrade-Signature'] = signatureHeader;
       headers['X-ApiGrade-Timestamp'] = String(timestamp);
     } catch {
-      // ignore
+      return {
+        ok: false,
+        httpStatus: 0,
+        latencyMs: 0,
+        responseBody: '',
+        error: 'O segredo HMAC deste webhook precisa de ser reintroduzido antes de enviar entregas assinadas.',
+      };
     }
   } else if (webhook.authType === 'bearer' && webhook.signingSecretEncrypted) {
     try {
       const token = decryptSecret(webhook.signingSecretEncrypted);
       headers['Authorization'] = `Bearer ${token}`;
     } catch {
-      // ignore
+      return {
+        ok: false,
+        httpStatus: 0,
+        latencyMs: 0,
+        responseBody: '',
+        error: 'O token Bearer deste webhook precisa de ser reintroduzido antes de enviar entregas.',
+      };
     }
   }
 
   const startedAt = Date.now();
   try {
-    const res = await fetch(check.url.toString(), {
-      method: 'POST',
-      headers,
-      body: bodyStr,
-      signal: AbortSignal.timeout(store.state.settings.webhookTimeoutMs || 8000),
-    });
+    const res = await safeExternalFetch(
+      check.url.toString(),
+      {
+        method: 'POST',
+        headers,
+        body: bodyStr,
+        signal: AbortSignal.timeout(store.state.settings.webhookTimeoutMs || 8000),
+      },
+      { requireHttps: store.state.settings.enforceHttpsOutbound }
+    );
     const latencyMs = Date.now() - startedAt;
     const text = (await res.text()).slice(0, 1000);
     return {
@@ -383,6 +405,7 @@ export async function dispatchEvent(args: {
   idempotencyKey?: string;
   secondaryApiId?: string | null;
   explicitWebhookId?: string | null;
+  sourceWebhookId?: string | null;
 }): Promise<{
   idempotencyKey: string;
   deduplicated: boolean;
@@ -405,21 +428,76 @@ export async function dispatchEvent(args: {
   }
   store.state.idempotencyKeys[scopedKey] = new Date().toISOString();
 
-  const candidateWebhooks = store.state.webhooks.filter((w) => {
-    if (w.ownerId !== args.ownerId || w.status !== 'active') return false;
-    if (args.explicitWebhookId) return w.id === args.explicitWebhookId;
-    if (w.direction === 'inbound' && !w.targetUrl) return false;
-    if (args.secondaryApiId && w.secondaryApiId && w.secondaryApiId !== args.secondaryApiId) {
-      return false;
+  const candidateWebhooks: WebhookInternal[] = [];
+  const seenIds = new Set<string>();
+  const addCandidate = (wh: WebhookInternal) => {
+    if (wh.ownerId !== args.ownerId || wh.status !== 'active' || seenIds.has(wh.id)) return;
+    seenIds.add(wh.id);
+    candidateWebhooks.push(wh);
+  };
+  const addActiveVariantsOf = (parentId: string, checkSubscription: boolean) => {
+    const variants = store.state.webhooks
+      .filter((w) => w.ownerId === args.ownerId && w.status === 'active' && w.parentWebhookId === parentId)
+      .sort((a, b) => (a.variantIndex ?? 99) - (b.variantIndex ?? 99));
+    for (const variant of variants) {
+      if (!checkSubscription || matchesEventSubscription(variant.subscribedEvents, args.eventName)) {
+        addCandidate(variant);
+      }
     }
-    return matchesEventSubscription(w.subscribedEvents, args.eventName);
-  });
+  };
+
+  if (args.explicitWebhookId) {
+    const target = store.state.webhooks.find(
+      (w) => w.id === args.explicitWebhookId && w.ownerId === args.ownerId && w.status === 'active'
+    );
+    if (target) {
+      addCandidate(target);
+      addActiveVariantsOf(target.id, false);
+    }
+  } else if (args.sourceWebhookId) {
+    const source = store.state.webhooks.find(
+      (w) => w.id === args.sourceWebhookId && w.ownerId === args.ownerId && w.status === 'active'
+    );
+    if (source) {
+      addCandidate(source);
+      addActiveVariantsOf(source.id, false);
+    }
+    // Also forward to any other active subscribed webhooks for this owner
+    for (const w of store.state.webhooks) {
+      if (w.ownerId !== args.ownerId || w.status !== 'active') continue;
+      if (w.parentWebhookId) continue;
+      if (args.secondaryApiId && w.secondaryApiId && w.secondaryApiId !== args.secondaryApiId) continue;
+      if (w.id === args.sourceWebhookId) continue;
+      if (w.direction === 'outbound' || Boolean(w.targetUrl)) {
+        if (matchesEventSubscription(w.subscribedEvents, args.eventName)) {
+          addCandidate(w);
+          addActiveVariantsOf(w.id, false);
+        }
+      }
+    }
+  } else {
+    for (const w of store.state.webhooks) {
+      if (w.ownerId !== args.ownerId || w.status !== 'active') continue;
+      if (args.secondaryApiId && w.secondaryApiId && w.secondaryApiId !== args.secondaryApiId) continue;
+      if (!matchesEventSubscription(w.subscribedEvents, args.eventName)) continue;
+
+      if (!w.parentWebhookId) {
+        addCandidate(w);
+        addActiveVariantsOf(w.id, false);
+      } else {
+        addCandidate(w);
+      }
+    }
+  }
 
   const redactedPayload = redactSensitiveData(args.payload) as Record<string, unknown>;
   const deliveries: DeliveryLogPublic[] = [];
 
   for (const webhook of candidateWebhooks) {
     const now = new Date().toISOString();
+    const brandedUrl = `https://api.apigrade.com/webhooks/${webhook.slug || webhook.ingestToken}`;
+    const hasExternalTarget = Boolean(webhook.targetUrl && webhook.targetUrl.trim());
+
     const delivery: DeliveryLogPublic = {
       id: `dlv_${crypto.randomBytes(6).toString('hex')}`,
       ownerId: args.ownerId,
@@ -430,28 +508,46 @@ export async function dispatchEvent(args: {
       webhookId: webhook.id,
       webhookName: webhook.name,
       secondaryApiId: args.secondaryApiId ?? webhook.secondaryApiId ?? null,
-      targetUrl: webhook.targetUrl,
-      status: 'retrying',
-      httpStatus: 0,
-      latencyMs: 0,
+      targetUrl: hasExternalTarget ? webhook.targetUrl : brandedUrl,
+      status: hasExternalTarget ? 'retrying' : 'delivered',
+      httpStatus: hasExternalTarget ? 0 : 200,
+      latencyMs: hasExternalTarget ? 0 : 1,
       attempts: 1,
-      maxAttempts: Math.max(1, webhook.maxRetries || store.state.settings.defaultWebhookRetries || 3),
+      maxAttempts: hasExternalTarget
+        ? Math.max(1, webhook.maxRetries || store.state.settings.defaultWebhookRetries || 3)
+        : 1,
       nextRetryAt: null,
       requestPayload: redactedPayload,
-      responseBody: '',
+      responseBody: hasExternalTarget
+        ? ''
+        : JSON.stringify({
+            received_by: webhook.name,
+            apigrade_webhook_url: brandedUrl,
+            variant_index: webhook.variantIndex ?? null,
+            parent_webhook_id: webhook.parentWebhookId ?? null,
+            mode: 'apigrade_webhook_endpoint',
+          }),
       errorMessage: null,
       createdAt: now,
       updatedAt: now,
     };
+
     store.state.deliveryLogs.unshift(delivery);
     if (store.state.deliveryLogs.length > 500) {
       store.state.deliveryLogs.length = 500;
     }
-    await executeDeliveryAttempt(delivery, webhook, true);
+
+    if (hasExternalTarget) {
+      await executeDeliveryAttempt(delivery, webhook, true);
+    } else {
+      webhook.deliveredCount += 1;
+      webhook.lastTriggeredAt = now;
+      store.save();
+    }
     deliveries.push(delivery);
   }
 
-  // Record internal event trace even if no external webhook is attached yet
+  // Record internal event trace even if no webhook is attached yet
   if (candidateWebhooks.length === 0) {
     const now = new Date().toISOString();
     const matchedSecondaries = store.state.secondaryApis.filter(

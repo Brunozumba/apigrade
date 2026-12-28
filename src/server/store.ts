@@ -21,7 +21,8 @@ import type {
   UserQuotas,
   WebhookPublic,
 } from '../shared/types.ts';
-import { encryptSecret, hashPassword, maskSecretHint } from './crypto.ts';
+import { canDecryptSecret, encryptSecret, hashPassword, maskSecretHint } from './crypto.ts';
+import { buildBrandedWebhookUrls, slugifyWebhookSlug } from './engine.ts';
 
 export interface UserInternal {
   id: string;
@@ -133,11 +134,14 @@ export interface WebhookInternal {
   id: string;
   ownerId: string;
   name: string;
+  slug?: string;
   direction: 'outbound' | 'inbound';
   targetUrl: string;
   ingestToken: string;
   primaryApiId: string | null;
   secondaryApiId: string | null;
+  parentWebhookId?: string | null;
+  variantIndex?: number | null;
   subscribedEvents: string[];
   customHeaders: Record<string, string>;
   authType: 'hmac' | 'bearer' | 'none';
@@ -411,9 +415,16 @@ class ApiGradeStore {
   private bootstrapAdminFromEnvIfConfigured(): void {
     const email = process.env['APIGRADE_ADMIN_BOOTSTRAP_EMAIL']?.trim().toLowerCase();
     const password = process.env['APIGRADE_ADMIN_BOOTSTRAP_PASSWORD']?.trim();
+    const totpSecret = process.env['APIGRADE_ADMIN_BOOTSTRAP_TOTP_SECRET']?.trim().toUpperCase() ?? '';
     if (!email || !password) return;
     const exists = this.state.users.some((u) => u.role === 'super_admin');
     if (exists) return;
+    if (process.env['NODE_ENV'] === 'production' && !totpSecret) {
+      console.error(
+        '[ApiGrade Security] Bootstrap de Super Admin por variáveis de ambiente bloqueado em produção sem APIGRADE_ADMIN_BOOTSTRAP_TOTP_SECRET (2FA obrigatório).'
+      );
+      return;
+    }
 
     const enterprise = this.state.plans.find((p) => p.id === 'enterprise') ?? DEFAULT_PLANS[2];
     const now = new Date().toISOString();
@@ -426,8 +437,8 @@ class ApiGradeStore {
       role: 'super_admin',
       status: 'active',
       emailVerified: true,
-      twoFactorEnabled: false,
-      twoFactorSecretEncrypted: null,
+      twoFactorEnabled: Boolean(totpSecret),
+      twoFactorSecretEncrypted: totpSecret ? encryptSecret(totpSecret) : null,
       planId: enterprise.id,
       quotas: {
         maxPrimaryApis: enterprise.maxPrimaryApis,
@@ -513,6 +524,7 @@ class ApiGradeStore {
       authType: api.authType,
       authHeaderName: api.authHeaderName,
       hasSecretConfigured: Boolean(api.secretEncrypted),
+      secretNeedsReentry: Boolean(api.secretEncrypted) && !canDecryptSecret(api.secretEncrypted),
       maskedSecretHint: api.maskedSecretHint,
       customHeaders: { ...api.customHeaders },
       allowedMethods: [...api.allowedMethods],
@@ -522,6 +534,8 @@ class ApiGradeStore {
       inboundWebhookUrl: `${baseOrigin}/api/webhooks/ingest/${api.inboundWebhookToken}`,
       inboundWebhookToken: api.inboundWebhookToken,
       hasWebhookSigningSecret: Boolean(api.webhookSigningSecretEncrypted),
+      webhookSecretNeedsReentry:
+        Boolean(api.webhookSigningSecretEncrypted) && !canDecryptSecret(api.webhookSigningSecretEncrypted),
       pollingEnabled: api.pollingEnabled,
       pollingIntervalSec: api.pollingIntervalSec,
       pollingEventName: api.pollingEventName,
@@ -564,16 +578,28 @@ class ApiGradeStore {
   }
 
   public toPublicWebhook(wh: WebhookInternal, baseOrigin: string): WebhookPublic {
+    const slug = wh.slug || slugifyWebhookSlug(wh.name);
+    const urls = buildBrandedWebhookUrls(slug, baseOrigin);
+    const parent = wh.parentWebhookId
+      ? this.state.webhooks.find((item) => item.id === wh.parentWebhookId) ?? null
+      : null;
+    const variantsCount = this.state.webhooks.filter((item) => item.parentWebhookId === wh.id).length;
     return {
       id: wh.id,
       ownerId: wh.ownerId,
       name: wh.name,
+      slug,
       direction: wh.direction,
       targetUrl: wh.targetUrl,
-      generatedIngestUrl: `${baseOrigin}/api/webhooks/ingest/${wh.ingestToken}`,
+      brandedWebhookUrl: urls.brandedWebhookUrl,
+      generatedIngestUrl: urls.liveIngestUrl,
       ingestToken: wh.ingestToken,
       primaryApiId: wh.primaryApiId,
       secondaryApiId: wh.secondaryApiId,
+      parentWebhookId: wh.parentWebhookId ?? null,
+      parentWebhookName: parent?.name ?? null,
+      variantIndex: wh.variantIndex ?? null,
+      variantsCount,
       subscribedEvents: [...wh.subscribedEvents],
       customHeaders: { ...wh.customHeaders },
       authType: wh.authType,
@@ -592,6 +618,10 @@ class ApiGradeStore {
   public updatePrimarySecret(api: PrimaryApiInternal, rawSecret: string): void {
     api.secretEncrypted = rawSecret ? encryptSecret(rawSecret) : '';
     api.maskedSecretHint = maskSecretHint(rawSecret);
+  }
+
+  public updatePrimaryWebhookSecret(api: PrimaryApiInternal, rawSecret: string): void {
+    api.webhookSigningSecretEncrypted = rawSecret ? encryptSecret(rawSecret) : '';
   }
 }
 

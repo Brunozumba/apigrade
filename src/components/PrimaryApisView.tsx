@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Copy,
   Edit3,
+  KeyRound,
   Layers,
   Pause,
   Play,
@@ -95,9 +96,11 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
     setModalOpen(true);
   };
 
+  const editingApi = editingId ? primaryApis.find((p) => p.id === editingId) ?? null : null;
+
   const openEditModal = (api: PrimaryApiPublic) => {
     setEditingId(api.id);
-    setShowAdvanced(api.pollingEnabled);
+    setShowAdvanced(Boolean(api.pollingEnabled || api.webhookSecretNeedsReentry));
     setName(api.name);
     setDescription(api.description);
     setBaseUrl(api.baseUrl);
@@ -452,6 +455,35 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                 </div>
               </div>
 
+              {(api.secretNeedsReentry || api.webhookSecretNeedsReentry) && (
+                <div
+                  role="status"
+                  className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950"
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <KeyRound className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-semibold">Credenciais precisam de actualização segura: </span>
+                      <span>
+                        {api.secretNeedsReentry && api.webhookSecretNeedsReentry
+                          ? 'reintroduza o token de acesso e o segredo HMAC de webhook.'
+                          : api.secretNeedsReentry
+                            ? 'reintroduza a chave/token de acesso desta API.'
+                            : 'reintroduza o segredo HMAC de webhook desta API.'}{' '}
+                        O identificador, as APIs secundárias, slugs e chaves existentes serão preservados.
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(api)}
+                    className="px-3 py-1.5 text-xs font-medium bg-amber-700 hover:bg-amber-800 text-white rounded-md shrink-0"
+                  >
+                    Actualizar Credenciais
+                  </button>
+                </div>
+              )}
+
               <div className="pt-3 border-t border-slate-100 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
                 <div>
                   <span className="text-slate-500">Chave de Acesso (API Key): </span>
@@ -626,6 +658,9 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                     <div className={authType === 'bearer' || authType === 'basic' ? 'sm:col-span-2' : ''}>
                       <label htmlFor="pri-secret" className="block text-xs font-medium text-slate-700 mb-1">
                         API Key / Chave de Acesso <span className="text-slate-400 font-normal">(Opcional)</span>
+                        {editingApi?.secretNeedsReentry && (
+                          <span className="ml-2 text-amber-700 font-semibold">Reintrodução recomendada</span>
+                        )}
                       </label>
                       <input
                         id="pri-secret"
@@ -633,9 +668,11 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                         value={secret}
                         onChange={(e) => setSecret(e.target.value)}
                         placeholder={
-                          editingId
-                            ? 'Deixe em branco para manter a chave actual'
-                            : 'Opcional: cole aqui a sua API Key se a API exigir'
+                          editingApi?.secretNeedsReentry
+                            ? 'Introduza novamente o Bearer Token / API Key para cifragem permanente'
+                            : editingId
+                              ? 'Deixe em branco para manter a chave actual'
+                              : 'Opcional: cole aqui a sua API Key se a API exigir'
                         }
                         className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                       />
@@ -729,13 +766,22 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                         <label htmlFor="pri-wh-secret" className="block text-xs font-medium text-slate-700 mb-1">
                           Senha HMAC para Webhooks recebidos (opcional)
                           <TermHelp termKey="hmac" />
+                          {editingApi?.webhookSecretNeedsReentry && (
+                            <span className="ml-2 text-amber-700 font-semibold">Reintrodução recomendada</span>
+                          )}
                         </label>
                         <input
                           id="pri-wh-secret"
                           type="password"
                           value={webhookSigningSecret}
                           onChange={(e) => setWebhookSigningSecret(e.target.value)}
-                          placeholder="whsec_..."
+                          placeholder={
+                            editingApi?.webhookSecretNeedsReentry
+                              ? 'Introduza novamente o segredo HMAC (ex: whsec_...)'
+                              : editingId
+                                ? 'Deixe em branco para manter o segredo HMAC actual'
+                                : 'whsec_...'
+                          }
                           className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
                         />
                       </div>

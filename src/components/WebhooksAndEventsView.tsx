@@ -2,10 +2,16 @@ import React, { useState } from 'react';
 import {
   Check,
   Copy,
+  Edit3,
+  GitBranch,
+  Globe,
+  Link2,
+  Play,
   Plus,
   Power,
   RefreshCw,
   Send,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -19,6 +25,17 @@ import type {
   WebhookPublic,
 } from '../shared/types';
 import { apiRequest, ApiError, copyToClipboard, formatDateTime } from '../lib/apiClient';
+
+function toClientWebhookSlug(input: string): string {
+  const normalized = input
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 44);
+  return normalized || 'webhook';
+}
 
 interface WebhooksViewProps {
   webhooks: WebhookPublic[];
@@ -36,7 +53,10 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   onRefresh,
 }) => {
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<'inbound' | 'outbound'>('inbound');
   const [name, setName] = useState('');
+  const [customSlug, setCustomSlug] = useState('');
+  const [slugTouched, setSlugTouched] = useState(false);
   const [targetUrl, setTargetUrl] = useState('');
   const [primaryApiId, setPrimaryApiId] = useState('');
   const [secondaryApiId, setSecondaryApiId] = useState('');
@@ -45,20 +65,97 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [maxRetries, setMaxRetries] = useState(3);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [revealedSecret, setRevealedSecret] = useState<{ name: string; secret: string; ingestUrl: string } | null>(null);
+
+  const [revealedSecret, setRevealedSecret] = useState<{
+    name: string;
+    secret: string;
+    brandedUrl: string;
+    liveIngestUrl: string;
+  } | null>(null);
+
+  const [generatedBatch, setGeneratedBatch] = useState<{
+    parentName: string;
+    items: Array<{ webhook: WebhookPublic; plainSigningSecret: string }>;
+  } | null>(null);
+
+  // Variant Generator Modal State
+  const [variantParent, setVariantParent] = useState<WebhookPublic | null>(null);
+  const [variantCount, setVariantCount] = useState(3);
+  const [variantPrefix, setVariantPrefix] = useState('');
+  const [variantTargetUrlsText, setVariantTargetUrlsText] = useState('');
+  const [variantAuthType, setVariantAuthType] = useState<'hmac' | 'bearer' | 'none'>('hmac');
+  const [variantSaving, setVariantSaving] = useState(false);
+  const [variantError, setVariantError] = useState<string | null>(null);
+
+  // Inline Variant Edit State
+  const [editingVariantId, setEditingVariantId] = useState<string | null>(null);
+  const [editVariantTargetUrl, setEditVariantTargetUrl] = useState('');
+  const [editVariantSlug, setEditVariantSlug] = useState('');
+  const [editVariantSaving, setEditVariantSaving] = useState(false);
+  const [editVariantError, setEditVariantError] = useState<string | null>(null);
+
   const [notice, setNotice] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
-  const [copied, setCopied] = useState<string | null>(null);
+  const [simulatingId, setSimulatingId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const principalWebhooks = webhooks.filter((w) => !w.parentWebhookId);
+  const variantsByParent = new Map<string, WebhookPublic[]>();
+  for (const wh of webhooks) {
+    if (wh.parentWebhookId) {
+      const list = variantsByParent.get(wh.parentWebhookId) ?? [];
+      list.push(wh);
+      variantsByParent.set(wh.parentWebhookId, list);
+    }
+  }
+  for (const [, list] of variantsByParent) {
+    list.sort((a, b) => (a.variantIndex ?? 99) - (b.variantIndex ?? 99));
+  }
+
+  const handleCopy = async (key: string, text: string) => {
+    await copyToClipboard(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1600);
+  };
+
+  const openCreateModal = (mode: 'inbound' | 'outbound') => {
+    setModalMode(mode);
+    setName('');
+    setCustomSlug('');
+    setSlugTouched(false);
+    setTargetUrl('');
+    setPrimaryApiId('');
+    setSecondaryApiId('');
+    setAuthType('hmac');
+    setSubscribedEvents(['payment.created', 'payment.success']);
+    setMaxRetries(3);
+    setError(null);
+    setModalOpen(true);
+  };
+
+  const openVariantModal = (parent: WebhookPublic) => {
+    const existingCount = (variantsByParent.get(parent.id) ?? []).length;
+    const remaining = Math.max(1, 10 - existingCount);
+    setVariantParent(parent);
+    setVariantCount(Math.min(3, remaining));
+    setVariantPrefix(parent.slug || toClientWebhookSlug(parent.name));
+    setVariantTargetUrlsText('');
+    setVariantAuthType(parent.authType);
+    setVariantError(null);
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSaving(true);
     try {
+      const resolvedSlug = (slugTouched ? customSlug : name).trim();
       const res = await apiRequest<{ webhook: WebhookPublic; plainSigningSecret: string }>('/api/webhooks', {
         method: 'POST',
         body: {
           name: name.trim(),
+          slug: resolvedSlug ? toClientWebhookSlug(resolvedSlug) : undefined,
+          direction: modalMode,
           targetUrl: targetUrl.trim(),
           primaryApiId: primaryApiId || null,
           secondaryApiId: secondaryApiId || null,
@@ -70,11 +167,15 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
       setRevealedSecret({
         name: res.webhook.name,
         secret: res.plainSigningSecret,
-        ingestUrl: res.webhook.generatedIngestUrl,
+        brandedUrl: res.webhook.brandedWebhookUrl,
+        liveIngestUrl: res.webhook.generatedIngestUrl,
       });
       setModalOpen(false);
-      setName('');
-      setTargetUrl('');
+      setNotice(
+        modalMode === 'inbound'
+          ? `URL de Webhook ApiGrade criado: ${res.webhook.brandedWebhookUrl}`
+          : `Webhook inserido com sucesso e pronto a gerar até 10 variantes.`
+      );
       await onRefresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Erro ao criar Webhook.');
@@ -83,18 +184,105 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     }
   };
 
+  const handleGenerateVariants = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!variantParent) return;
+    setVariantError(null);
+    setVariantSaving(true);
+    try {
+      const targetUrls = variantTargetUrlsText
+        .split('\n')
+        .map((line) => line.trim());
+
+      const res = await apiRequest<{
+        parentWebhook: WebhookPublic;
+        created: Array<{ webhook: WebhookPublic; plainSigningSecret: string }>;
+      }>(`/api/webhooks/${variantParent.id}/generate-variants`, {
+        method: 'POST',
+        body: {
+          count: variantCount,
+          prefix: toClientWebhookSlug(variantPrefix || variantParent.slug),
+          authType: variantAuthType,
+          subscribedEvents: variantParent.subscribedEvents,
+          targetUrls,
+        },
+      });
+      setGeneratedBatch({
+        parentName: variantParent.name,
+        items: res.created,
+      });
+      setVariantParent(null);
+      setNotice(
+        `Foram geradas ${res.created.length} variante(s) com domínio api.apigrade.com ligadas a "${res.parentWebhook.name}".`
+      );
+      await onRefresh();
+    } catch (err) {
+      setVariantError(err instanceof ApiError ? err.message : 'Erro ao gerar variantes de Webhook.');
+    } finally {
+      setVariantSaving(false);
+    }
+  };
+
+  const handleSaveVariantEdit = async (variant: WebhookPublic) => {
+    setEditVariantError(null);
+    setEditVariantSaving(true);
+    try {
+      await apiRequest(`/api/webhooks/${variant.id}`, {
+        method: 'PATCH',
+        body: {
+          slug: toClientWebhookSlug(editVariantSlug || variant.slug),
+          targetUrl: editVariantTargetUrl.trim(),
+        },
+      });
+      setEditingVariantId(null);
+      setNotice(`Variante "${variant.name}" actualizada com sucesso.`);
+      await onRefresh();
+    } catch (err) {
+      setEditVariantError(err instanceof ApiError ? err.message : 'Erro ao actualizar variante.');
+    } finally {
+      setEditVariantSaving(false);
+    }
+  };
+
+  const handleSimulateInbound = async (wh: WebhookPublic) => {
+    setSimulatingId(wh.id);
+    setNotice(null);
+    try {
+      const eventName = wh.subscribedEvents.find((e) => e !== '*') || 'payment.created';
+      const res = await apiRequest<{
+        received: boolean;
+        eventName: string;
+        forwardedCount: number;
+        result: { deliveries: DeliveryLogPublic[] };
+      }>(`/api/webhooks/${wh.id}/simulate-inbound`, {
+        method: 'POST',
+        body: { eventName },
+      });
+      const okCount = res.result.deliveries.filter((d) => d.status === 'delivered').length;
+      setNotice(
+        `Evento "${res.eventName}" recebido em ${wh.brandedWebhookUrl} e replicado para ${res.forwardedCount} webhook(s) (${okCount} entregue(s) com sucesso).`
+      );
+      await onRefresh();
+    } catch (err) {
+      setNotice(err instanceof ApiError ? err.message : 'Erro ao simular evento no Webhook.');
+    } finally {
+      setSimulatingId(null);
+    }
+  };
+
   const handleTest = async (wh: WebhookPublic) => {
     setTestingId(wh.id);
     setNotice(null);
     try {
-      const res = await apiRequest<{ result: { deliveries: DeliveryLogPublic[] } }>(
+      const res = await apiRequest<{ result: { matchedWebhooks: number; deliveries: DeliveryLogPublic[] } }>(
         `/api/webhooks/${wh.id}/test`,
-        { method: 'POST', body: { eventName: wh.subscribedEvents[0] || 'payment.created' } }
+        { method: 'POST', body: { eventName: wh.subscribedEvents.find((e) => e !== '*') || 'payment.created' } }
       );
+      const total = res.result.deliveries.length;
       const first = res.result.deliveries[0];
       setNotice(
         first
-          ? `Teste enviado para ${wh.name}: HTTP ${first.httpStatus || 'Erro'} (${first.latencyMs}ms) — Estado: ${first.status}`
+          ? `Teste enviado para ${wh.name} (${total} destino(s) incluindo variantes): HTTP ${first.httpStatus || 'Erro'} (${first.latencyMs}ms) — Estado: ${first.status}`
           : 'Teste executado.'
       );
       await onRefresh();
@@ -118,162 +306,627 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     await onRefresh();
   };
 
+  const previewSlug = toClientWebhookSlug(slugTouched ? customSlug : name);
+
+  const variantRemainingSlots = variantParent
+    ? Math.max(0, 10 - (variantsByParent.get(variantParent.id) ?? []).length)
+    : 0;
+
+  const variantPreviewUrls = (() => {
+    if (!variantParent) return [];
+    const existing = variantsByParent.get(variantParent.id) ?? [];
+    const used = new Set(existing.map((v) => v.variantIndex ?? 0));
+    const base = toClientWebhookSlug(variantPrefix || variantParent.slug);
+    const urls: string[] = [];
+    let idx = 1;
+    for (let i = 0; i < variantCount; i++) {
+      while (used.has(idx) && idx <= 10) idx += 1;
+      used.add(idx);
+      urls.push(`https://api.apigrade.com/webhooks/${base}-${String(idx).padStart(2, '0')}`);
+    }
+    return urls;
+  })();
+
   return (
     <div className="space-y-6">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900">Gestão de Webhooks</h1>
+          <h1 className="font-display text-2xl font-bold text-slate-900">Webhooks ApiGrade &amp; Variantes</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Configure destinos assinados com HMAC-SHA256, subscrições de eventos, políticas de reenvio e testes reais.
+            Gere URLs personalizados com o domínio <span className="font-mono text-slate-800">api.apigrade.com</span> (sem códigos aleatórios) e replique eventos até 10 variantes por webhook principal.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setError(null);
-            setModalOpen(true);
-          }}
-          className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg flex items-center gap-1.5 whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Criar Webhook</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => openCreateModal('outbound')}
+            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Link2 className="w-4 h-4 text-slate-500" />
+            <span>Inserir Webhook Existente</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openCreateModal('inbound')}
+            className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>Gerar URL de Webhook</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Plain-language operational strip */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+            <Globe className="w-4 h-4 text-[#1D4ED8]" />
+            <span>1. URL Personalizado ApiGrade</span>
+          </div>
+          <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+            Cada webhook recebe um endereço limpo em <code className="font-mono text-slate-800">api.apigrade.com/webhooks/seu-nome</code>, fácil de ler e sem números aleatórios.
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+            <GitBranch className="w-4 h-4 text-[#1D4ED8]" />
+            <span>2. Até 10 Variantes do Webhook Gerado</span>
+          </div>
+          <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+            Gere até 10 endereços variantes (<code className="font-mono text-slate-800">-01</code> a <code className="font-mono text-slate-800">-10</code>) para distribuir o mesmo evento por várias aplicações ou equipas.
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+            <Link2 className="w-4 h-4 text-[#1D4ED8]" />
+            <span>3. 10 Variantes no Webhook Inserido</span>
+          </div>
+          <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+            Qualquer webhook externo inserido por si também pode gerar até 10 webhooks secundários que recebem automaticamente os eventos do webhook principal.
+          </p>
+        </div>
       </div>
 
       {notice && (
-        <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-center justify-between">
+        <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-center justify-between gap-3">
           <span>{notice}</span>
-          <button type="button" onClick={() => setNotice(null)} aria-label="Fechar aviso">
+          <button type="button" onClick={() => setNotice(null)} aria-label="Fechar aviso" className="shrink-0">
             <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
       {revealedSecret && (
-        <div className="bg-[#0F172A] text-slate-100 rounded-xl p-5 space-y-2 text-xs">
+        <div className="bg-[#0F172A] text-slate-100 rounded-xl p-5 space-y-2.5 text-xs">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-white">
-              Segredo HMAC de Assinatura — {revealedSecret.name}
+              Webhook Criado — {revealedSecret.name} (guarde o segredo de assinatura)
             </span>
             <button type="button" onClick={() => setRevealedSecret(null)} className="text-slate-400 hover:text-white">
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="font-mono text-emerald-300 break-all">Segredo: {revealedSecret.secret}</div>
-          <div className="font-mono text-slate-300 break-all">URL Ingestão: {revealedSecret.ingestUrl}</div>
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
+            <div className="font-mono text-sky-300 break-all">
+              URL ApiGrade: {revealedSecret.brandedUrl}
+            </div>
+            <button
+              type="button"
+              onClick={() => handleCopy('rev-branded', revealedSecret.brandedUrl)}
+              className="text-slate-300 hover:text-white flex items-center gap-1 shrink-0"
+            >
+              {copiedKey === 'rev-branded' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>Copiar</span>
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
+            <div className="font-mono text-emerald-300 break-all">
+              Segredo Assinatura: {revealedSecret.secret}
+            </div>
+            <button
+              type="button"
+              onClick={() => handleCopy('rev-secret', revealedSecret.secret)}
+              className="text-slate-300 hover:text-white flex items-center gap-1 shrink-0"
+            >
+              {copiedKey === 'rev-secret' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>Copiar</span>
+            </button>
+          </div>
+          <div className="font-mono text-[11px] text-slate-400 break-all">
+            Endpoint activo para testes directos: {revealedSecret.liveIngestUrl}
+          </div>
         </div>
       )}
 
-      {webhooks.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
-          <h2 className="text-base font-semibold text-slate-900">Nenhum Webhook configurado</h2>
-          <p className="text-sm text-slate-500 max-w-md mx-auto">
-            Crie um Webhook para receber entregas automáticas assinadas com HMAC-SHA256 sempre que ocorrerem novos eventos.
+      {generatedBatch && (
+        <div className="bg-[#0F172A] text-slate-100 rounded-xl p-5 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="font-semibold text-white">
+                {generatedBatch.items.length} Variante(s) Gerada(s) — {generatedBatch.parentName}
+              </span>
+              <p className="text-slate-400 text-[11px] mt-0.5">
+                Todos estes endereços recebem automaticamente os mesmos eventos do webhook principal. Guarde os segredos agora.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopy(
+                    'batch-all-urls',
+                    generatedBatch.items.map((item) => item.webhook.brandedWebhookUrl).join('\n')
+                  )
+                }
+                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-md flex items-center gap-1.5"
+              >
+                {copiedKey === 'batch-all-urls' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>Copiar todos os URLs</span>
+              </button>
+              <button type="button" onClick={() => setGeneratedBatch(null)} className="text-slate-400 hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+            {generatedBatch.items.map((item) => (
+              <div
+                key={item.webhook.id}
+                className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/80 border border-slate-800 rounded-lg px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="font-mono text-sky-300 break-all">{item.webhook.brandedWebhookUrl}</div>
+                  <div className="font-mono text-[11px] text-emerald-300 break-all">
+                    Segredo: {item.plainSigningSecret}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(`batch-${item.webhook.id}`, item.webhook.brandedWebhookUrl)}
+                  className="text-slate-300 hover:text-white flex items-center gap-1 shrink-0"
+                >
+                  {copiedKey === `batch-${item.webhook.id}` ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>Copiar URL</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Principal Webhooks & Nested Variants List */}
+      {principalWebhooks.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-4">
+          <h2 className="text-base font-semibold text-slate-900">Ainda não tem Webhooks configurados</h2>
+          <p className="text-sm text-slate-500 max-w-lg mx-auto">
+            Comece por gerar um URL de Webhook personalizado com o domínio <span className="font-mono text-slate-700">api.apigrade.com</span> ou insira o webhook de uma aplicação externa. Em ambos os casos poderá criar até 10 variantes que recebem os mesmos eventos.
           </p>
-          <button
-            type="button"
-            onClick={() => setModalOpen(true)}
-            className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
-          >
-            Criar Primeiro Webhook
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => openCreateModal('inbound')}
+              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg flex items-center gap-1.5"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>Gerar Primeiro URL de Webhook</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openCreateModal('outbound')}
+              className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5"
+            >
+              <Link2 className="w-4 h-4" />
+              <span>Inserir Webhook Existente</span>
+            </button>
+          </div>
         </div>
       ) : (
-        <div className="space-y-3">
-          {webhooks.map((wh) => (
-            <div key={wh.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2.5">
-                    <h2 className="text-sm font-semibold text-slate-900">{wh.name}</h2>
-                    <span className="text-slate-300">·</span>
-                    <span className={`text-xs font-medium ${wh.status === 'active' ? 'text-emerald-700' : 'text-slate-500'}`}>
-                      {wh.status === 'active' ? 'Activo' : 'Inactivo'}
-                    </span>
-                    <span className="text-slate-300">·</span>
-                    <span className="text-xs font-mono text-slate-600 uppercase">{wh.authType}</span>
+        <div className="space-y-4">
+          {principalWebhooks.map((wh) => {
+            const childVariants = variantsByParent.get(wh.id) ?? [];
+            const remaining = Math.max(0, 10 - childVariants.length);
+
+            return (
+              <div key={wh.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                {/* Principal Webhook Header & Info */}
+                <div className="p-5 space-y-3.5">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-sm font-semibold text-slate-900">{wh.name}</h2>
+                        <span className="text-slate-300">·</span>
+                        <span className="text-xs font-medium text-[#1D4ED8]">
+                          {wh.direction === 'inbound' ? 'Webhook Gerado ApiGrade' : 'Webhook Inserido'}
+                        </span>
+                        <span className="text-slate-300">·</span>
+                        <span
+                          className={`text-xs font-medium ${
+                            wh.status === 'active' ? 'text-emerald-700' : 'text-slate-500'
+                          }`}
+                        >
+                          {wh.status === 'active' ? 'Activo' : 'Inactivo'}
+                        </span>
+                        <span className="text-slate-300">·</span>
+                        <span className="text-xs font-mono text-slate-600 uppercase">{wh.authType}</span>
+                        <span className="text-slate-300">·</span>
+                        <span className="text-xs font-mono font-medium text-slate-700 tabular-nums">
+                          {childVariants.length}/10 variantes
+                        </span>
+                      </div>
+
+                      {/* Branded ApiGrade URL */}
+                      <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                        <span className="text-[11px] font-medium text-slate-500 uppercase tracking-wide shrink-0">
+                          URL ApiGrade
+                        </span>
+                        <code className="font-mono text-xs text-slate-900 font-medium break-all flex-1">
+                          {wh.brandedWebhookUrl}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(`branded-${wh.id}`, wh.brandedWebhookUrl)}
+                          className="text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] flex items-center gap-1 shrink-0"
+                        >
+                          {copiedKey === `branded-${wh.id}` ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>Copiado</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copiar</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                      {wh.targetUrl && (
+                        <div className="text-xs text-slate-600 break-all">
+                          Destino externo:{' '}
+                          <span className="font-mono text-slate-800">{wh.targetUrl}</span>
+                        </div>
+                      )}
+
+                      <div className="text-xs text-slate-500">
+                        Eventos subscritos:{' '}
+                        <span className="font-mono text-slate-700">{wh.subscribedEvents.join(', ')}</span>
+                      </div>
+                    </div>
+
+                    {/* Principal Actions */}
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openVariantModal(wh)}
+                        disabled={remaining === 0}
+                        className="px-3 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-slate-300 disabled:text-slate-600 rounded-lg flex items-center gap-1.5"
+                      >
+                        <GitBranch className="w-3.5 h-3.5" />
+                        <span>
+                          {remaining === 0 ? 'Limite 10/10' : `Gerar Variantes (${remaining} disp.)`}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSimulateInbound(wh)}
+                        disabled={simulatingId === wh.id}
+                        className="px-3 py-1.5 text-xs font-medium text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 rounded-lg flex items-center gap-1.5"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        <span>{simulatingId === wh.id ? 'A distribuir...' : 'Simular Evento'}</span>
+                      </button>
+
+                      {wh.targetUrl && (
+                        <button
+                          type="button"
+                          onClick={() => handleTest(wh)}
+                          disabled={testingId === wh.id}
+                          className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{testingId === wh.id ? 'A enviar...' : 'Testar HTTPS'}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleToggle(wh)}
+                        aria-label={`Alternar estado de ${wh.name}`}
+                        className="p-1.5 text-slate-600 border border-slate-300 rounded-lg hover:bg-slate-50"
+                      >
+                        <Power className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(wh)}
+                        aria-label={`Eliminar ${wh.name}`}
+                        className="p-1.5 text-red-600 border border-slate-300 rounded-lg hover:bg-red-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="font-mono text-xs text-slate-700 break-all">{wh.targetUrl}</div>
-                  <div className="text-xs text-slate-500">
-                    Eventos: <span className="font-mono text-slate-700">{wh.subscribedEvents.join(', ')}</span>
+
+                  {/* Principal Stats & Live Endpoint */}
+                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+                    <div className="font-mono tabular-nums">
+                      {wh.deliveredCount} entregues · {wh.failedCount} falhas · Máx. {wh.maxRetries} tentativas
+                    </div>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="shrink-0">Endpoint local activo:</span>
+                      <code className="font-mono text-slate-700 truncate max-w-xs sm:max-w-md">
+                        {wh.generatedIngestUrl}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(`live-${wh.id}`, wh.generatedIngestUrl)}
+                        aria-label={`Copiar endpoint local de ${wh.name}`}
+                        className="text-[#1D4ED8] shrink-0"
+                      >
+                        {copiedKey === `live-${wh.id}` ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleTest(wh)}
-                    disabled={testingId === wh.id}
-                    className="px-3 py-1.5 text-xs font-medium text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 rounded-lg flex items-center gap-1.5"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>{testingId === wh.id ? 'A enviar...' : 'Testar Webhook'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleToggle(wh)}
-                    aria-label={`Alternar estado de ${wh.name}`}
-                    className="p-1.5 text-slate-600 border border-slate-300 rounded-lg hover:bg-slate-50"
-                  >
-                    <Power className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(wh)}
-                    aria-label={`Eliminar ${wh.name}`}
-                    className="p-1.5 text-red-600 border border-slate-300 rounded-lg hover:bg-red-50"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+
+                {/* Nested Variants Section */}
+                <div className="bg-slate-50/80 border-t border-slate-200 px-5 py-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                      <GitBranch className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                      <span>
+                        Variantes Ligadas ({childVariants.length}/10) — Recebem os mesmos eventos deste Webhook principal
+                      </span>
+                    </div>
+                    {remaining > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => openVariantModal(wh)}
+                        className="text-xs font-medium text-[#1D4ED8] hover:underline flex items-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Adicionar variantes</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {childVariants.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      Ainda sem variantes. Clique em <strong>Gerar Variantes</strong> para criar até 10 endereços ApiGrade ligados que recebem automaticamente os eventos de <strong>{wh.name}</strong>.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {childVariants.map((variant) => {
+                        const isEditing = editingVariantId === variant.id;
+                        return (
+                          <div
+                            key={variant.id}
+                            className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5 space-y-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                  <span className="font-mono font-semibold text-[#1D4ED8]">
+                                    #{String(variant.variantIndex ?? 1).padStart(2, '0')}
+                                  </span>
+                                  <span className="font-medium text-slate-900">{variant.name}</span>
+                                  <span className="text-slate-300">·</span>
+                                  <span
+                                    className={`font-medium ${
+                                      variant.status === 'active' ? 'text-emerald-700' : 'text-slate-500'
+                                    }`}
+                                  >
+                                    {variant.status === 'active' ? 'Activo' : 'Inactivo'}
+                                  </span>
+                                  <span className="text-slate-300">·</span>
+                                  <span className="font-mono text-slate-500 tabular-nums">
+                                    {variant.deliveredCount} entregues · {variant.failedCount} falhas
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                  <code className="font-mono text-slate-800 break-all">
+                                    {variant.brandedWebhookUrl}
+                                  </code>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopy(`var-${variant.id}`, variant.brandedWebhookUrl)}
+                                    className="text-[#1D4ED8] hover:underline flex items-center gap-1 shrink-0"
+                                  >
+                                    {copiedKey === `var-${variant.id}` ? (
+                                      <Check className="w-3 h-3 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                    <span>{copiedKey === `var-${variant.id}` ? 'Copiado' : 'Copiar'}</span>
+                                  </button>
+                                </div>
+                                <div className="text-[11px] text-slate-500 break-all">
+                                  {variant.targetUrl ? (
+                                    <>
+                                      Reencaminha para:{' '}
+                                      <span className="font-mono text-slate-700">{variant.targetUrl}</span>
+                                    </>
+                                  ) : (
+                                    <span>Recebe eventos directamente no endereço ApiGrade (sem reencaminhamento externo)</span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isEditing) {
+                                      setEditingVariantId(null);
+                                    } else {
+                                      setEditingVariantId(variant.id);
+                                      setEditVariantSlug(variant.slug);
+                                      setEditVariantTargetUrl(variant.targetUrl || '');
+                                      setEditVariantError(null);
+                                    }
+                                  }}
+                                  className="px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md flex items-center gap-1"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                  <span>{isEditing ? 'Fechar' : 'Editar / Ligar App'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggle(variant)}
+                                  aria-label={`Alternar estado de ${variant.name}`}
+                                  className="p-1.5 text-slate-600 border border-slate-300 rounded-md hover:bg-slate-50"
+                                >
+                                  <Power className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDelete(variant)}
+                                  aria-label={`Eliminar ${variant.name}`}
+                                  className="p-1.5 text-red-600 border border-slate-300 rounded-md hover:bg-red-50"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {isEditing && (
+                              <div className="pt-2.5 border-t border-slate-100 space-y-2.5">
+                                {editVariantError && (
+                                  <div className="p-2 bg-red-50 border border-red-200 rounded text-xs text-red-700">
+                                    {editVariantError}
+                                  </div>
+                                )}
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                  <div>
+                                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                                      Nome personalizado no URL ApiGrade
+                                    </label>
+                                    <div className="flex items-center border border-slate-300 rounded-md overflow-hidden bg-white">
+                                      <span className="px-2 py-1.5 bg-slate-100 text-[11px] font-mono text-slate-500 border-r border-slate-300">
+                                        /webhooks/
+                                      </span>
+                                      <input
+                                        type="text"
+                                        value={editVariantSlug}
+                                        onChange={(e) => setEditVariantSlug(e.target.value)}
+                                        className="flex-1 px-2 py-1.5 text-xs font-mono focus:outline-none"
+                                      />
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                                      URL externo de destino (HTTPS, opcional)
+                                    </label>
+                                    <input
+                                      type="url"
+                                      value={editVariantTargetUrl}
+                                      onChange={(e) => setEditVariantTargetUrl(e.target.value)}
+                                      placeholder="https://app.exemplo.com/webhook (vazio = só ApiGrade)"
+                                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+                                    />
+                                  </div>
+                                </div>
+                                <div className="flex justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingVariantId(null)}
+                                    className="px-3 py-1 text-xs text-slate-600 border border-slate-300 rounded-md"
+                                  >
+                                    Cancelar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={editVariantSaving}
+                                    onClick={() => handleSaveVariantEdit(variant)}
+                                    className="px-3 py-1 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md"
+                                  >
+                                    {editVariantSaving ? 'A guardar...' : 'Guardar Variante'}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
-              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
-                <div className="font-mono tabular-nums">
-                  {wh.deliveredCount} entregues · {wh.failedCount} falhas · Máx. {wh.maxRetries} tentativas
-                </div>
-                <div className="flex items-center gap-2">
-                  <span>Ingestão:</span>
-                  <code className="font-mono text-slate-700">{wh.generatedIngestUrl}</code>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await copyToClipboard(wh.generatedIngestUrl);
-                      setCopied(wh.id);
-                      setTimeout(() => setCopied(null), 1500);
-                    }}
-                    aria-label={`Copiar URL de ingestão de ${wh.name}`}
-                    className="text-[#1D4ED8]"
-                  >
-                    {copied === wh.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
+      {/* Create / Generate Webhook Modal */}
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
           aria-labelledby="wh-modal-title"
         >
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg overflow-hidden">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-xl overflow-hidden my-auto">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 id="wh-modal-title" className="text-base font-semibold text-slate-900">
-                Criar Novo Webhook
+                {modalMode === 'inbound' ? 'Gerar URL de Webhook ApiGrade' : 'Inserir Webhook Existente'}
               </h2>
               <button type="button" onClick={() => setModalOpen(false)} aria-label="Fechar modal">
                 <X className="w-5 h-5 text-slate-400" />
               </button>
             </div>
+
+            {/* Mode Switcher */}
+            <div className="px-6 pt-4">
+              <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalMode('inbound');
+                    setError(null);
+                  }}
+                  className={`py-2 px-3 text-xs font-medium rounded-md transition-colors ${
+                    modalMode === 'inbound'
+                      ? 'bg-white text-[#1D4ED8] shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Gerar URL no ApiGrade
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalMode('outbound');
+                    setError(null);
+                  }}
+                  className={`py-2 px-3 text-xs font-medium rounded-md transition-colors ${
+                    modalMode === 'outbound'
+                      ? 'bg-white text-[#1D4ED8] shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Inserir Webhook de App
+                </button>
+              </div>
+            </div>
+
             <form onSubmit={handleCreate} className="p-6 space-y-4">
               {error && (
                 <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
                   {error}
                 </div>
               )}
+
               <div>
                 <label htmlFor="wh-name" className="block text-xs font-medium text-slate-700 mb-1">
                   Nome do Webhook *
@@ -284,28 +937,65 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Ex: App Checkout — Notificações"
+                  placeholder={modalMode === 'inbound' ? 'Ex: Pagamentos Loja' : 'Ex: App CRM — Notificações'}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                 />
               </div>
+
+              <div>
+                <label htmlFor="wh-slug" className="block text-xs font-medium text-slate-700 mb-1">
+                  Endereço Personalizado ApiGrade (sem números aleatórios) *
+                </label>
+                <div className="flex items-center border border-slate-300 rounded-lg overflow-hidden bg-white focus-within:ring-2 focus-within:ring-[#1D4ED8]/20 focus-within:border-[#1D4ED8]">
+                  <span className="px-3 py-2 bg-slate-100 text-xs font-mono text-slate-600 border-r border-slate-300 shrink-0">
+                    https://api.apigrade.com/webhooks/
+                  </span>
+                  <input
+                    id="wh-slug"
+                    type="text"
+                    value={slugTouched ? customSlug : previewSlug}
+                    onChange={(e) => {
+                      setSlugTouched(true);
+                      setCustomSlug(e.target.value);
+                    }}
+                    placeholder="pagamentos-loja"
+                    className="flex-1 px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none min-w-0"
+                  />
+                </div>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Pré-visualização final:{' '}
+                  <code className="font-mono text-[#1D4ED8]">
+                    https://api.apigrade.com/webhooks/{previewSlug}
+                  </code>
+                </p>
+              </div>
+
               <div>
                 <label htmlFor="wh-url" className="block text-xs font-medium text-slate-700 mb-1">
-                  URL de Destino (HTTPS) *
+                  {modalMode === 'outbound'
+                    ? 'URL do Webhook da sua Aplicação (HTTPS) *'
+                    : 'Reencaminhar também para um URL externo (HTTPS, opcional)'}
                 </label>
                 <input
                   id="wh-url"
                   type="url"
-                  required
+                  required={modalMode === 'outbound'}
                   value={targetUrl}
                   onChange={(e) => setTargetUrl(e.target.value)}
-                  placeholder="https://httpbin.org/post"
+                  placeholder="https://app.suaempresa.com/api/webhook"
                   className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
                 />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  {modalMode === 'inbound'
+                    ? 'Pode deixar em branco para receber os eventos directamente no ApiGrade e depois gerar até 10 variantes.'
+                    : 'Depois de inserir este webhook, poderá gerar até 10 webhooks variantes ligados a ele.'}
+                </p>
               </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="wh-auth" className="block text-xs font-medium text-slate-700 mb-1">
-                    Autenticação
+                    Segurança / Assinatura
                   </label>
                   <select
                     id="wh-auth"
@@ -315,7 +1005,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   >
                     <option value="hmac">Assinatura HMAC-SHA256</option>
                     <option value="bearer">Bearer Token</option>
-                    <option value="none">Nenhuma</option>
+                    <option value="none">Nenhuma (aberta)</option>
                   </select>
                 </div>
                 <div>
@@ -333,6 +1023,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   />
                 </div>
               </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="wh-pri" className="block text-xs font-medium text-slate-700 mb-1">
@@ -371,9 +1062,10 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   </select>
                 </div>
               </div>
+
               <div>
                 <span className="block text-xs font-medium text-slate-700 mb-1.5">Eventos Subscritos</span>
-                <div className="grid grid-cols-2 gap-1.5 max-h-32 overflow-y-auto p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                <div className="grid grid-cols-2 gap-1.5 max-h-28 overflow-y-auto p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
                   {events.map((ev) => (
                     <label key={ev.id} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                       <input
@@ -393,6 +1085,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   ))}
                 </div>
               </div>
+
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
                 <button
                   type="button"
@@ -406,7 +1099,152 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   disabled={saving}
                   className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
                 >
-                  {saving ? 'A guardar...' : 'Criar Webhook'}
+                  {saving
+                    ? 'A guardar...'
+                    : modalMode === 'inbound'
+                    ? 'Gerar URL ApiGrade'
+                    : 'Guardar Webhook Inserido'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Generate Variants Modal (1 to 10 variants for BOTH generated and inserted webhooks) */}
+      {variantParent && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="var-modal-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-xl overflow-hidden my-auto">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h2 id="var-modal-title" className="text-base font-semibold text-slate-900">
+                  Gerar Variantes de Webhook (até 10)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Webhook principal: <strong className="text-slate-800">{variantParent.name}</strong> (
+                  {variantParent.direction === 'inbound' ? 'Gerado ApiGrade' : 'Inserido'})
+                </p>
+              </div>
+              <button type="button" onClick={() => setVariantParent(null)} aria-label="Fechar gerador de variantes">
+                <X className="w-5 h-5 text-slate-400" />
+              </button>
+            </div>
+
+            <form onSubmit={handleGenerateVariants} className="p-6 space-y-4">
+              {variantError && (
+                <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+                  {variantError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="var-count" className="block text-xs font-medium text-slate-700 mb-1">
+                    Quantidade de Variantes (1 a {variantRemainingSlots})
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="var-count"
+                      type="range"
+                      min={1}
+                      max={Math.max(1, variantRemainingSlots)}
+                      value={variantCount}
+                      onChange={(e) => setVariantCount(Number(e.target.value))}
+                      className="flex-1 accent-[#1D4ED8]"
+                    />
+                    <span className="w-10 text-center font-mono text-sm font-semibold text-slate-900 bg-slate-100 py-1 rounded">
+                      {variantCount}
+                    </span>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="var-auth" className="block text-xs font-medium text-slate-700 mb-1">
+                    Segurança das Variantes
+                  </label>
+                  <select
+                    id="var-auth"
+                    value={variantAuthType}
+                    onChange={(e) => setVariantAuthType(e.target.value as 'hmac' | 'bearer' | 'none')}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="hmac">Assinatura HMAC-SHA256</option>
+                    <option value="bearer">Bearer Token</option>
+                    <option value="none">Nenhuma</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="var-prefix" className="block text-xs font-medium text-slate-700 mb-1">
+                  Nome base dos URLs ApiGrade
+                </label>
+                <div className="flex items-center border border-slate-300 rounded-lg overflow-hidden bg-white">
+                  <span className="px-3 py-2 bg-slate-100 text-xs font-mono text-slate-600 border-r border-slate-300 shrink-0">
+                    api.apigrade.com/webhooks/
+                  </span>
+                  <input
+                    id="var-prefix"
+                    type="text"
+                    required
+                    value={variantPrefix}
+                    onChange={(e) => setVariantPrefix(e.target.value)}
+                    placeholder="pagamentos-loja"
+                    className="flex-1 px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none min-w-0"
+                  />
+                </div>
+              </div>
+
+              {/* Live Preview of Clean Branded URLs */}
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-1.5">
+                <div className="text-[11px] font-semibold text-slate-700 uppercase tracking-wide">
+                  Pré-visualização dos {variantCount} URL(s) personalizados a gerar
+                </div>
+                <div className="max-h-36 overflow-y-auto space-y-1 font-mono text-xs text-[#1D4ED8]">
+                  {variantPreviewUrls.map((url) => (
+                    <div key={url} className="truncate">
+                      {url}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="var-targets" className="block text-xs font-medium text-slate-700 mb-1">
+                  Endereços HTTPS externos de destino (opcional — 1 URL por linha)
+                </label>
+                <textarea
+                  id="var-targets"
+                  rows={3}
+                  value={variantTargetUrlsText}
+                  onChange={(e) => setVariantTargetUrlsText(e.target.value)}
+                  placeholder={'https://app1.exemplo.com/webhook\nhttps://app2.exemplo.com/webhook\n(Deixe vazio se quiser ligar os destinos depois)'}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Todas as variantes recebem automaticamente os mesmos eventos do webhook principal, mesmo sem destino externo configurado.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setVariantParent(null)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={variantSaving || variantRemainingSlots === 0}
+                  className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
+                >
+                  {variantSaving ? 'A gerar variantes...' : `Gerar ${variantCount} Variante(s)`}
                 </button>
               </div>
             </form>

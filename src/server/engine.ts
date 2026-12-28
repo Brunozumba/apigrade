@@ -140,6 +140,62 @@ export function normalizePrimaryAuthConfig(
   return { authType: requestedAuthType === 'none' ? 'api_key' : requestedAuthType, secret };
 }
 
+export function slugifyWebhookSlug(rawName: string): string {
+  const cleaned = rawName
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return cleaned || 'webhook';
+}
+
+export function buildUniqueWebhookSlug(
+  baseName: string,
+  existingSlugs: Set<string>,
+  variantIndex?: number
+): string {
+  const base = slugifyWebhookSlug(baseName);
+  if (typeof variantIndex === 'number' && variantIndex >= 1) {
+    const padded = String(variantIndex).padStart(2, '0');
+    let candidate = `${base}-${padded}`;
+    let bump = variantIndex;
+    while (existingSlugs.has(candidate)) {
+      bump += 1;
+      candidate = `${base}-${String(bump).padStart(2, '0')}`;
+    }
+    existingSlugs.add(candidate);
+    return candidate;
+  }
+
+  let candidate = base;
+  let suffix = 2;
+  while (existingSlugs.has(candidate)) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  existingSlugs.add(candidate);
+  return candidate;
+}
+
+export function buildBrandedWebhookUrls(
+  slug: string,
+  liveOrigin: string,
+  brandedDomain = 'https://api.apigrade.com'
+): {
+  brandedWebhookUrl: string;
+  liveIngestUrl: string;
+} {
+  const cleanSlug = slugifyWebhookSlug(slug);
+  const cleanOrigin = liveOrigin.trim().replace(/\/+$/, '');
+  const cleanBrand = brandedDomain.trim().replace(/\/+$/, '');
+  return {
+    brandedWebhookUrl: `${cleanBrand}/webhooks/${cleanSlug}`,
+    liveIngestUrl: `${cleanOrigin}/webhooks/${cleanSlug}`,
+  };
+}
+
 export function buildWorkspaceBaseUrls(origin: string): {
   apiBaseUrl: string;
   webhookReceiveBaseUrl: string;
@@ -147,7 +203,7 @@ export function buildWorkspaceBaseUrls(origin: string): {
   const cleanOrigin = origin.trim().replace(/\/+$/, '');
   return {
     apiBaseUrl: `${cleanOrigin}/v1`,
-    webhookReceiveBaseUrl: `${cleanOrigin}/api/webhooks/ingest`,
+    webhookReceiveBaseUrl: `${cleanOrigin}/webhooks`,
   };
 }
 

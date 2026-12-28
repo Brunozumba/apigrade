@@ -65,11 +65,14 @@ export function registerAdminRoutes(app: Express): void {
     }
     const email = String(req.body?.email ?? 'admin@apigrade.com').trim().toLowerCase();
     const secret = generateTotpSecret();
-    res.json({
+    const payload: Record<string, unknown> = {
       secret,
       otpauthUrl: buildTotpUri(secret, email, 'ApiGrade Admin'),
-      currentCodePreview: generateTotpCode(secret),
-    });
+    };
+    if (process.env['NODE_ENV'] !== 'production') {
+      payload.currentCodePreview = generateTotpCode(secret);
+    }
+    res.json(payload);
   });
 
   // One-time atomic Super Admin bootstrap (locked permanently once claimed)
@@ -208,12 +211,26 @@ export function registerAdminRoutes(app: Express): void {
       return;
     }
 
+    if (user.role === 'super_admin' && !user.twoFactorEnabled && process.env['NODE_ENV'] === 'production') {
+      recordAttempt(false, '2FA obrigatório para Super Admin em produção');
+      res.status(403).json({ error: 'Acesso administrativo bloqueado: 2FA obrigatório para Super Admin em produção.' });
+      return;
+    }
+
     if (user.twoFactorEnabled && user.twoFactorSecretEncrypted) {
       if (!totpCode) {
         res.json({ requires2fa: true, message: 'Código 2FA obrigatório para acesso administrativo.' });
         return;
       }
-      const secret = decryptSecret(user.twoFactorSecretEncrypted);
+      let secret: string;
+      try {
+        secret = decryptSecret(user.twoFactorSecretEncrypted);
+      } catch {
+        res.status(503).json({
+          error: 'Segredo 2FA administrativo indisponível sob a chave de encriptação actual.',
+        });
+        return;
+      }
       if (!verifyTotpCode(secret, totpCode)) {
         recordAttempt(false, 'Código 2FA administrativo inválido');
         res.status(401).json({ error: 'Código 2FA inválido.' });

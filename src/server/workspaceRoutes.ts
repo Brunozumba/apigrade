@@ -23,10 +23,12 @@ import {
   runPollingForPrimaryApi,
 } from './dispatcher.ts';
 import {
+  buildUniqueWebhookSlug,
   buildWorkspaceBaseUrls,
   hasPermission,
   normalizePrimaryAuthConfig,
   slugifyEndpointName,
+  slugifyWebhookSlug,
 } from './engine.ts';
 import { store, type PrimaryApiInternal, type SecondaryApiInternal, type WebhookInternal } from './store.ts';
 
@@ -302,8 +304,15 @@ export function registerWorkspaceRoutes(app: Express): void {
     if (typeof req.body?.authHeaderName === 'string') {
       primary.authHeaderName = req.body.authHeaderName.trim().slice(0, 64);
     }
+    let updatedSecret = false;
+    let updatedWebhookSecret = false;
     if (typeof req.body?.secret === 'string' && req.body.secret.trim()) {
       store.updatePrimarySecret(primary, req.body.secret.trim());
+      updatedSecret = true;
+    }
+    if (typeof req.body?.webhookSigningSecret === 'string' && req.body.webhookSigningSecret.trim()) {
+      store.updatePrimaryWebhookSecret(primary, req.body.webhookSigningSecret.trim());
+      updatedWebhookSecret = true;
     }
     if (req.body?.customHeaders) {
       primary.customHeaders = parseStringRecord(req.body.customHeaders);
@@ -321,7 +330,25 @@ export function registerWorkspaceRoutes(app: Express): void {
       primary.pollingEventName = req.body.pollingEventName.trim().slice(0, 80);
     }
     primary.updatedAt = new Date().toISOString();
-    store.save();
+    if (updatedSecret || updatedWebhookSecret) {
+      store.addAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        scope: 'security',
+        action: 'primary_api.credentials_updated',
+        targetType: 'primary_api',
+        targetId: primary.id,
+        metadata: {
+          name: primary.name,
+          updatedSecret,
+          updatedWebhookSecret,
+        },
+        ipAddress: getClientIp(req),
+      });
+    } else {
+      store.save();
+    }
 
     res.json({ primaryApi: store.toPublicPrimaryApi(primary, getBaseOrigin(req)) });
   });
@@ -597,12 +624,15 @@ export function registerWorkspaceRoutes(app: Express): void {
       res.status(403).json({ error: 'Sem permissão para criar Webhooks.' });
       return;
     }
-    const count = store.state.webhooks.filter((w) => w.ownerId === user.id).length;
-    if (count >= user.quotas.maxWebhooks) {
-      res.status(403).json({ error: `Limite de ${user.quotas.maxWebhooks} Webhooks atingido no seu plano.` });
+    const principalCount = store.state.webhooks.filter((w) => w.ownerId === user.id && !w.parentWebhookId).length;
+    if (principalCount >= user.quotas.maxWebhooks) {
+      res.status(403).json({
+        error: `Limite de ${user.quotas.maxWebhooks} Webhooks principais atingido no seu plano.`,
+      });
       return;
     }
     const name = String(req.body?.name ?? '').trim();
+    const customSlugInput = String(req.body?.slug ?? '').trim();
     const targetUrl = String(req.body?.targetUrl ?? '').trim();
     const direction = req.body?.direction === 'inbound' ? 'inbound' : 'outbound';
     const authType = req.body?.authType === 'bearer' || req.body?.authType === 'none' ? req.body.authType : 'hmac';
@@ -628,7 +658,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       }
       validatedTargetUrl = check.url.toString();
     } else if (targetUrl) {
-      // Optional direct forwarding destination on an inbound receiver webhook
+      // Optional direct forwarding destination on a generated ApiGrade webhook
       const check = validateExternalUrl(targetUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
       if (!check.ok) {
         res.status(400).json({ error: `Endereço de reencaminhamento inválido: ${check.error}` });
@@ -636,6 +666,13 @@ export function registerWorkspaceRoutes(app: Express): void {
       }
       validatedTargetUrl = check.url.toString();
     }
+
+    const existingSlugs = new Set(
+      store.state.webhooks
+        .map((w) => (w.slug || w.ingestToken || '').toLowerCase())
+        .filter(Boolean)
+    );
+    const cleanSlug = buildUniqueWebhookSlug(customSlugInput || name, existingSlugs);
 
     const generatedSecret = generatePrefixedKey('whsec');
     const rawSigningSecret = String(req.body?.signingSecret ?? '').trim() || generatedSecret.rawKey;
@@ -645,11 +682,14 @@ export function registerWorkspaceRoutes(app: Express): void {
       id: `wh_${crypto.randomBytes(8).toString('hex')}`,
       ownerId: user.id,
       name,
+      slug: cleanSlug,
       direction,
       targetUrl: validatedTargetUrl,
-      ingestToken: `ing_${generateOpaqueToken(16)}`,
+      ingestToken: cleanSlug,
       primaryApiId,
       secondaryApiId,
+      parentWebhookId: null,
+      variantIndex: null,
       subscribedEvents: subscribedEvents.length > 0 ? subscribedEvents : ['*'],
       customHeaders,
       authType,
@@ -674,13 +714,164 @@ export function registerWorkspaceRoutes(app: Express): void {
       action: 'webhook.created',
       targetType: 'webhook',
       targetId: wh.id,
-      metadata: { name: wh.name, events: wh.subscribedEvents },
+      metadata: { name: wh.name, slug: wh.slug, direction: wh.direction, events: wh.subscribedEvents },
       ipAddress: getClientIp(req),
     });
 
     res.status(201).json({
       webhook: store.toPublicWebhook(wh, getBaseOrigin(req)),
       plainSigningSecret: rawSigningSecret,
+    });
+  });
+
+  // Generate up to 10 ApiGrade-branded variant webhooks from ANY principal webhook (generated OR inserted)
+  app.post('/api/webhooks/:id/generate-variants', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    if (!hasPermission(user.role, 'user:manage_own_apis')) {
+      res.status(403).json({ error: 'Sem permissão para gerar variantes de Webhook.' });
+      return;
+    }
+
+    const parent = store.state.webhooks.find((w) => w.id === req.params.id && w.ownerId === user.id);
+    if (!parent) {
+      res.status(404).json({ error: 'Webhook principal não encontrado.' });
+      return;
+    }
+    if (parent.parentWebhookId) {
+      res.status(400).json({
+        error: 'Apenas um Webhook principal (gerado ou inserido) pode gerar variantes. Seleccione o Webhook principal.',
+      });
+      return;
+    }
+
+    const existingVariants = store.state.webhooks.filter((w) => w.parentWebhookId === parent.id);
+    const maxVariants = 10;
+    const requestedCount = Math.max(1, Math.min(maxVariants, Math.floor(Number(req.body?.count) || 1)));
+    const remainingSlots = maxVariants - existingVariants.length;
+
+    if (remainingSlots <= 0) {
+      res.status(400).json({
+        error: 'Este Webhook principal já atingiu o limite máximo de 10 variantes.',
+      });
+      return;
+    }
+    if (requestedCount > remainingSlots) {
+      res.status(400).json({
+        error: `Só pode gerar mais ${remainingSlots} variante(s) neste Webhook (máximo 10 variantes por Webhook principal).`,
+      });
+      return;
+    }
+
+    const prefixBase = slugifyWebhookSlug(String(req.body?.prefix ?? parent.slug ?? parent.name));
+    const authType =
+      req.body?.authType === 'bearer' || req.body?.authType === 'none' || req.body?.authType === 'hmac'
+        ? req.body.authType
+        : parent.authType;
+    const subscribedEvents =
+      Array.isArray(req.body?.subscribedEvents) && req.body.subscribedEvents.length > 0
+        ? (req.body.subscribedEvents.filter((e: unknown) => typeof e === 'string' && e.trim()).slice(0, 25) as string[])
+        : [...parent.subscribedEvents];
+
+    const rawTargetUrls: string[] = Array.isArray(req.body?.targetUrls)
+      ? req.body.targetUrls.map((u: unknown) => (typeof u === 'string' ? u.trim() : ''))
+      : [];
+
+    const validatedTargets: string[] = [];
+    for (let i = 0; i < requestedCount; i++) {
+      const candidateUrl = rawTargetUrls[i] ?? '';
+      if (!candidateUrl) {
+        validatedTargets.push('');
+        continue;
+      }
+      const check = validateExternalUrl(candidateUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
+      if (!check.ok) {
+        res.status(400).json({
+          error: `URL de destino inválido na variante #${i + 1}: ${check.error}`,
+        });
+        return;
+      }
+      validatedTargets.push(check.url.toString());
+    }
+
+    const existingSlugs = new Set(
+      store.state.webhooks
+        .map((w) => (w.slug || w.ingestToken || '').toLowerCase())
+        .filter(Boolean)
+    );
+    const usedIndexes = new Set(existingVariants.map((v) => v.variantIndex ?? 0));
+    const origin = getBaseOrigin(req);
+    const now = new Date().toISOString();
+
+    const created: Array<{ webhook: ReturnType<typeof store.toPublicWebhook>; plainSigningSecret: string }> = [];
+
+    let nextIndex = 1;
+    for (let i = 0; i < requestedCount; i++) {
+      while (usedIndexes.has(nextIndex) && nextIndex <= maxVariants) {
+        nextIndex += 1;
+      }
+      usedIndexes.add(nextIndex);
+
+      const padded = String(nextIndex).padStart(2, '0');
+      const variantSlug = buildUniqueWebhookSlug(`${prefixBase}-${padded}`, existingSlugs);
+      existingSlugs.add(variantSlug);
+
+      const targetUrl = validatedTargets[i] || '';
+      const generatedSecret = generatePrefixedKey('whsec');
+
+      const variant: WebhookInternal = {
+        id: `wh_${crypto.randomBytes(8).toString('hex')}`,
+        ownerId: user.id,
+        name: `${parent.name} — Variante ${padded}`,
+        slug: variantSlug,
+        direction: targetUrl ? 'outbound' : 'inbound',
+        targetUrl,
+        ingestToken: variantSlug,
+        primaryApiId: parent.primaryApiId,
+        secondaryApiId: parent.secondaryApiId,
+        parentWebhookId: parent.id,
+        variantIndex: nextIndex,
+        subscribedEvents: subscribedEvents.length > 0 ? subscribedEvents : ['*'],
+        customHeaders: { ...parent.customHeaders },
+        authType,
+        signingSecretEncrypted: encryptSecret(generatedSecret.rawKey),
+        signingSecretHint: maskSecretHint(generatedSecret.rawKey),
+        maxRetries: parent.maxRetries,
+        retryBackoffMs: parent.retryBackoffMs,
+        status: 'active',
+        deliveredCount: 0,
+        failedCount: 0,
+        lastTriggeredAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      store.state.webhooks.push(variant);
+      created.push({
+        webhook: store.toPublicWebhook(variant, origin),
+        plainSigningSecret: generatedSecret.rawKey,
+      });
+    }
+
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'user',
+      action: 'webhook.variants_generated',
+      targetType: 'webhook',
+      targetId: parent.id,
+      metadata: {
+        parentName: parent.name,
+        parentDirection: parent.direction,
+        generatedCount: created.length,
+        slugs: created.map((c) => c.webhook.slug),
+      },
+      ipAddress: getClientIp(req),
+    });
+
+    res.status(201).json({
+      parentWebhook: store.toPublicWebhook(parent, origin),
+      created,
     });
   });
 
@@ -694,13 +885,45 @@ export function registerWorkspaceRoutes(app: Express): void {
     if (typeof req.body?.name === 'string' && req.body.name.trim().length >= 2) {
       wh.name = req.body.name.trim().slice(0, 120);
     }
-    if (typeof req.body?.targetUrl === 'string' && req.body.targetUrl.trim()) {
-      const check = validateExternalUrl(req.body.targetUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
-      if (!check.ok) {
-        res.status(400).json({ error: check.error });
+    if (typeof req.body?.slug === 'string' && req.body.slug.trim()) {
+      const desiredSlug = slugifyWebhookSlug(req.body.slug.trim());
+      const collision = store.state.webhooks.find(
+        (other) => other.id !== wh.id && (other.slug === desiredSlug || other.ingestToken === desiredSlug)
+      );
+      if (collision) {
+        res.status(409).json({
+          error: `O endereço api.apigrade.com/webhooks/${desiredSlug} já está a ser utilizado. Escolha outro nome.`,
+        });
         return;
       }
-      wh.targetUrl = check.url.toString();
+      wh.slug = desiredSlug;
+      wh.ingestToken = desiredSlug;
+    }
+    if (typeof req.body?.targetUrl === 'string') {
+      const trimmedUrl = req.body.targetUrl.trim();
+      if (!trimmedUrl) {
+        if (wh.direction === 'outbound' && !wh.parentWebhookId) {
+          res.status(400).json({ error: 'Um Webhook externo inserido precisa de um endereço HTTPS de destino.' });
+          return;
+        }
+        wh.targetUrl = '';
+        if (wh.parentWebhookId) {
+          wh.direction = 'inbound';
+        }
+      } else {
+        const check = validateExternalUrl(trimmedUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
+        if (!check.ok) {
+          res.status(400).json({ error: check.error });
+          return;
+        }
+        wh.targetUrl = check.url.toString();
+        if (wh.parentWebhookId) {
+          wh.direction = 'outbound';
+        }
+      }
+    }
+    if (req.body?.authType === 'hmac' || req.body?.authType === 'bearer' || req.body?.authType === 'none') {
+      wh.authType = req.body.authType;
     }
     if (req.body?.status === 'active' || req.body?.status === 'inactive') {
       wh.status = req.body.status;
@@ -720,7 +943,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       res.status(404).json({ error: 'Webhook não encontrado.' });
       return;
     }
-    const eventName = String(req.body?.eventName ?? wh.subscribedEvents[0] ?? 'webhook.test');
+    const eventName = String(req.body?.eventName ?? wh.subscribedEvents.find((e) => e !== '*') ?? 'webhook.test');
     const result = await dispatchEvent({
       ownerId: user.id,
       eventName,
@@ -728,6 +951,7 @@ export function registerWorkspaceRoutes(app: Express): void {
         test: true,
         webhook_id: wh.id,
         webhook_name: wh.name,
+        webhook_slug: wh.slug || wh.ingestToken,
         message: 'Evento de teste disparado a partir do painel ApiGrade.',
       },
       sourceType: 'webhook_test',
@@ -737,7 +961,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     res.json({ result });
   });
 
-  // Simulate receiving an event on a Generated Inbound Webhook URL and forwarding it to subscribed apps
+  // Simulate receiving an event on a Generated or Inserted Webhook and distributing it to all linked variants
   app.post('/api/webhooks/:id/simulate-inbound', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const wh = store.state.webhooks.find((w) => w.id === req.params.id && w.ownerId === user.id);
@@ -751,6 +975,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     let payload: Record<string, unknown> = {
       simulacao: true,
       origem_webhook: wh.name,
+      apigrade_url: `https://api.apigrade.com/webhooks/${wh.slug || wh.ingestToken}`,
       evento: eventName,
       recebido_em: new Date().toISOString(),
       exemplo_dados: { pedido_id: 'ped_2026_01', valor: 49.9, moeda: 'EUR', estado: 'pago' },
@@ -770,6 +995,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       payload,
       sourceType: 'webhook_ingest',
       sourceId: wh.id,
+      sourceWebhookId: wh.id,
     });
     res.json({
       received: true,
@@ -786,9 +1012,23 @@ export function registerWorkspaceRoutes(app: Express): void {
       res.status(404).json({ error: 'Webhook não encontrado.' });
       return;
     }
-    store.state.webhooks.splice(idx, 1);
-    store.save();
-    res.json({ ok: true });
+    const [removed] = store.state.webhooks.splice(idx, 1);
+    const removedVariants = store.state.webhooks.filter((w) => w.parentWebhookId === removed.id).length;
+    if (removedVariants > 0) {
+      store.state.webhooks = store.state.webhooks.filter((w) => w.parentWebhookId !== removed.id);
+    }
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'user',
+      action: 'webhook.deleted',
+      targetType: 'webhook',
+      targetId: removed.id,
+      metadata: { name: removed.name, removedVariants },
+      ipAddress: getClientIp(req),
+    });
+    res.json({ ok: true, removedVariants });
   });
 
   // Events Catalog & Live Event Dispatch

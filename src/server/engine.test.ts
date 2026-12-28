@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SlidingWindowRateLimiter,
+  buildBrandedWebhookUrls,
+  buildUniqueWebhookSlug,
   buildWorkspaceBaseUrls,
   calculateBackoffMs,
   hasPermission,
   matchesEventSubscription,
   normalizePrimaryAuthConfig,
   slugifyEndpointName,
+  slugifyWebhookSlug,
   validatePasswordStrength,
 } from './engine';
 
@@ -67,6 +70,21 @@ test('optional API key normalization defaults to none when secret is empty and u
 test('workspace base URL builder strips trailing slashes cleanly', () => {
   assert.deepEqual(buildWorkspaceBaseUrls('https://api.apigrade.com///'), {
     apiBaseUrl: 'https://api.apigrade.com/v1',
-    webhookReceiveBaseUrl: 'https://api.apigrade.com/api/webhooks/ingest',
+    webhookReceiveBaseUrl: 'https://api.apigrade.com/webhooks',
+  });
+});
+
+test('branded ApiGrade webhook slug & URL builders avoid random tokens and resolve collisions cleanly', () => {
+  assert.equal(slugifyWebhookSlug('Pagamentos Loja & Facturação'), 'pagamentos-loja-facturacao');
+  assert.equal(slugifyWebhookSlug('   '), 'webhook');
+
+  const existing = new Set(['pagamentos-loja', 'pagamentos-loja-2']);
+  assert.equal(buildUniqueWebhookSlug('Pagamentos Loja', existing), 'pagamentos-loja-3');
+  assert.equal(buildUniqueWebhookSlug('pagamentos-loja-01', existing), 'pagamentos-loja-01');
+  assert.equal(buildUniqueWebhookSlug('Encomendas App', existing), 'encomendas-app');
+
+  assert.deepEqual(buildBrandedWebhookUrls('pagamentos-loja', 'https://preview.example.com///'), {
+    brandedWebhookUrl: 'https://api.apigrade.com/webhooks/pagamentos-loja',
+    liveIngestUrl: 'https://preview.example.com/webhooks/pagamentos-loja',
   });
 });

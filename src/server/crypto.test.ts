@@ -1,16 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
+  assertEncryptionKeyReady,
+  canDecryptSecret,
   decryptSecret,
   encryptSecret,
   generatePrefixedKey,
   generateTotpCode,
   generateTotpSecret,
   hashPassword,
+  isPrivateOrReservedIp,
   redactHeaders,
   redactSensitiveData,
+  resetEncryptionKeyCacheForTests,
+  safeExternalFetch,
   signHmacPayload,
   validateExternalUrl,
+  validateExternalUrlWithDns,
   verifyHmacSignature,
   verifyPassword,
   verifyTokenHash,
@@ -18,17 +25,98 @@ import {
 } from './crypto';
 
 test('AES-256-GCM encrypts and decrypts primary API credentials without leaking plaintext', () => {
-  const secret = 'sk_live_super_secret_payment_key_987654';
-  const encrypted = encryptSecret(secret);
-  assert.notEqual(encrypted, secret);
-  assert.ok(encrypted.startsWith('v1:'));
-  assert.equal(decryptSecret(encrypted), secret);
-  assert.throws(() => decryptSecret(`${encrypted}tampered`));
+  const prevKey = process.env['APIGRADE_ENCRYPTION_KEY'];
+  process.env['APIGRADE_ENCRYPTION_KEY'] = 'test_encryption_key_with_32_plus_chars_123456';
+  resetEncryptionKeyCacheForTests();
+  try {
+    const secret = 'sk_live_super_secret_payment_key_987654';
+    const encrypted = encryptSecret(secret);
+    assert.notEqual(encrypted, secret);
+    assert.ok(encrypted.startsWith('v1:'));
+    assert.equal(decryptSecret(encrypted), secret);
+    assert.equal(canDecryptSecret(encrypted), true);
+    assert.equal(canDecryptSecret(`${encrypted}tampered`), false);
+    assert.throws(() => decryptSecret(`${encrypted}tampered`));
+  } finally {
+    if (prevKey === undefined) delete process.env['APIGRADE_ENCRYPTION_KEY'];
+    else process.env['APIGRADE_ENCRYPTION_KEY'] = prevKey;
+    resetEncryptionKeyCacheForTests();
+  }
 });
 
-test('scrypt password hashing verifies matching password and rejects wrong password', () => {
+test('production runtime fails fast when APIGRADE_ENCRYPTION_KEY is missing or weak', () => {
+  const prevNodeEnv = process.env['NODE_ENV'];
+  const prevKey = process.env['APIGRADE_ENCRYPTION_KEY'];
+  try {
+    process.env['NODE_ENV'] = 'production';
+    delete process.env['APIGRADE_ENCRYPTION_KEY'];
+    resetEncryptionKeyCacheForTests();
+    assert.throws(() => assertEncryptionKeyReady(), /APIGRADE_ENCRYPTION_KEY/);
+
+    process.env['APIGRADE_ENCRYPTION_KEY'] = 'too_short_key';
+    resetEncryptionKeyCacheForTests();
+    assert.throws(() => assertEncryptionKeyReady(), /32 caracteres/);
+
+    process.env['APIGRADE_ENCRYPTION_KEY'] = '0123456789abcdef0123456789abcdef0123456789abcdef';
+    resetEncryptionKeyCacheForTests();
+    assert.doesNotThrow(() => assertEncryptionKeyReady());
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env['NODE_ENV'];
+    else process.env['NODE_ENV'] = prevNodeEnv;
+    if (prevKey === undefined) delete process.env['APIGRADE_ENCRYPTION_KEY'];
+    else process.env['APIGRADE_ENCRYPTION_KEY'] = prevKey;
+    resetEncryptionKeyCacheForTests();
+  }
+});
+
+test('encrypted secrets survive server restart in an independent Node process with the same APIGRADE_ENCRYPTION_KEY', () => {
+  const persistentKey = 'apigrade_restart_test_key_256_bit_entropy_0123456789abcdef';
+  const plaintext = 'momenu_bearer_live_token_restart_check';
+  const prevKey = process.env['APIGRADE_ENCRYPTION_KEY'];
+  process.env['APIGRADE_ENCRYPTION_KEY'] = persistentKey;
+  resetEncryptionKeyCacheForTests();
+  const ciphertext = encryptSecret(plaintext);
+  if (prevKey === undefined) delete process.env['APIGRADE_ENCRYPTION_KEY'];
+  else process.env['APIGRADE_ENCRYPTION_KEY'] = prevKey;
+  resetEncryptionKeyCacheForTests();
+
+  const decryptedInChild = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--import',
+      'tsx',
+      '-e',
+      `import { decryptSecret } from './src/server/crypto.ts'; process.stdout.write(decryptSecret(process.env.TEST_CIPHER || ''));`,
+    ],
+    {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+        APIGRADE_ENCRYPTION_KEY: persistentKey,
+        TEST_CIPHER: ciphertext,
+      },
+      encoding: 'utf8',
+    }
+  );
+  assert.equal(decryptedInChild, plaintext);
+
+  // Different key must report undecryptable via canDecryptSecret without throwing
+  process.env['APIGRADE_ENCRYPTION_KEY'] = 'different_key_with_32_plus_characters_abcdef9876543210';
+  resetEncryptionKeyCacheForTests();
+  assert.equal(canDecryptSecret(ciphertext), false);
+  if (prevKey === undefined) delete process.env['APIGRADE_ENCRYPTION_KEY'];
+  else process.env['APIGRADE_ENCRYPTION_KEY'] = prevKey;
+  resetEncryptionKeyCacheForTests();
+});
+
+test('scrypt password hashing verifies matching password and matches Firebase STANDARD_SCRYPT format', () => {
   const hash = hashPassword('ApiGrade#2026');
   assert.ok(hash.startsWith('scrypt:'));
+  const [, salt, derivedHex] = hash.split(':');
+  assert.equal(Buffer.byteLength(salt, 'utf8'), 32);
+  assert.equal(Buffer.from(derivedHex, 'hex').length, 64);
   assert.equal(verifyPassword('ApiGrade#2026', hash), true);
   assert.equal(verifyPassword('WrongPass123', hash), false);
 });
@@ -41,12 +129,13 @@ test('prefixed API key hashing verifies constant-time match', () => {
   assert.equal(verifyTokenHash(`${rawKey}x`, keyHash), false);
 });
 
-test('HMAC-SHA256 signing and replay attack protection', () => {
+test('HMAC-SHA256 signing enforces presence, integrity, and replay attack protection', () => {
   const secret = 'whsec_test_secret_123';
   const body = JSON.stringify({ event: 'payment.success', amount: 1200 });
   const nowSec = 1_750_000_000;
   const signed = signHmacPayload(secret, body, nowSec);
 
+  assert.equal(verifyHmacSignature(secret, body, '', 300, nowSec).valid, false);
   assert.equal(verifyHmacSignature(secret, body, signed.signatureHeader, 300, nowSec + 30).valid, true);
   assert.equal(verifyHmacSignature(secret, body, signed.signatureHeader, 300, nowSec + 600).valid, false);
   assert.equal(verifyHmacSignature('wrong_secret', body, signed.signatureHeader, 300, nowSec + 10).valid, false);
@@ -62,15 +151,58 @@ test('RFC 6238 TOTP 2FA generates and validates 6-digit codes', () => {
   assert.equal(verifyTotpCode(secret, '000000', fixedTime), code === '000000');
 });
 
-test('SSRF validator blocks internal, loopback, metadata, and non-HTTPS targets', () => {
+test('SSRF validator blocks internal, loopback, metadata, hex IPv4-mapped IPv6, and non-HTTPS targets', () => {
   assert.equal(validateExternalUrl('http://127.0.0.1:3000/admin').ok, false);
   assert.equal(validateExternalUrl('http://localhost/api').ok, false);
   assert.equal(validateExternalUrl('http://169.254.169.254/latest/meta-data/').ok, false);
   assert.equal(validateExternalUrl('https://10.0.0.5/internal').ok, false);
   assert.equal(validateExternalUrl('https://192.168.1.10/api').ok, false);
+  assert.equal(validateExternalUrl('https://[::ffff:7f00:1]/admin').ok, false);
   assert.equal(validateExternalUrl('file:///etc/passwd').ok, false);
   assert.equal(validateExternalUrl('http://api.stripe.com/v1/charges', { requireHttps: true }).ok, false);
   assert.equal(validateExternalUrl('https://jsonplaceholder.typicode.com/posts', { requireHttps: true }).ok, true);
+
+  assert.equal(isPrivateOrReservedIp('::ffff:7f00:1'), true);
+  assert.equal(isPrivateOrReservedIp('::ffff:a9fe:a9fe'), true);
+  assert.equal(isPrivateOrReservedIp('198.18.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('192.0.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('ff02::1'), true);
+  assert.equal(isPrivateOrReservedIp('8.8.8.8'), false);
+});
+
+test('SSRF DNS check fails closed on unresolvable hostnames and safeExternalFetch blocks internal redirects', async () => {
+  const dnsRes = await validateExternalUrlWithDns('https://nonexistent.invalid-apigrade-domain.test/hook', {
+    requireHttps: true,
+  });
+  assert.equal(dnsRes.ok, false);
+
+  const mockFetch = (async (url: string | URL | Request) => {
+    const href = String(url);
+    if (href.startsWith('https://public.example/start')) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+      });
+    }
+    return new Response('ok', { status: 200 });
+  }) as typeof fetch;
+
+  await assert.rejects(
+    () =>
+      safeExternalFetch(
+        'https://public.example/start',
+        { method: 'GET' },
+        {
+          requireHttps: true,
+          fetchImpl: mockFetch,
+          validateUrlFn: async (u, opts) => {
+            const checked = validateExternalUrl(u, opts);
+            return checked.ok ? { ...checked, resolvedIps: ['93.184.216.34'] } : checked;
+          },
+        }
+      ),
+    /HTTPS|SSRF/i
+  );
 });
 
 test('log redaction strips authorization headers and secret fields', () => {
