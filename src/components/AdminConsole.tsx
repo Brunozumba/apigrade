@@ -361,7 +361,7 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
   const can = (permission: string): boolean => {
     if (admin.role === 'super_admin') return true;
     if (Array.isArray(admin.adminPermissions)) return admin.adminPermissions.includes(permission);
-    const defaults: Record<string,string[]> = { admin: ['admin:read_overview','admin:read_users','admin:manage_users','admin:read_platform','admin:suspend_integrations','admin:manage_billing','admin:read_audit'], support: ['admin:read_overview','admin:read_users','admin:read_platform','admin:read_audit'], developer: ['admin:read_overview','admin:read_platform'] };
+    const defaults: Record<string,string[]> = { admin: ['admin:read_overview','admin:read_users','admin:manage_users','admin:manage_roles','admin:read_platform','admin:suspend_integrations','admin:manage_billing','admin:manage_settings','admin:read_audit','admin:manage_staff','admin:manage_content','admin:manage_notifications','admin:read_traffic','admin:manage_platform_data','admin:manage_commercial','admin:manage_support'], support: ['admin:read_overview','admin:read_users','admin:read_platform','admin:read_audit'], developer: ['admin:read_overview','admin:read_platform'] };
     return (defaults[admin.role] || []).includes(permission);
   };
   const loadAll = async (q = userSearch) => {
