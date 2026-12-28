@@ -158,6 +158,11 @@ export interface WebhookInternal {
   deliveredCount: number;
   failedCount: number;
   lastTriggeredAt: string | null;
+  lastTestAt?: string | null;
+  lastTestStatus?: 'passed' | 'failed';
+  lastTestHttpStatus?: number;
+  lastTestLatencyMs?: number;
+  lastTestError?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -729,6 +734,11 @@ class ApiGradeStore {
       deliveredCount: wh.deliveredCount,
       failedCount: wh.failedCount,
       lastTriggeredAt: wh.lastTriggeredAt,
+      lastTestAt: wh.lastTestAt ?? null,
+      lastTestStatus: wh.lastTestStatus,
+      lastTestHttpStatus: wh.lastTestHttpStatus,
+      lastTestLatencyMs: wh.lastTestLatencyMs,
+      lastTestError: wh.lastTestError ?? null,
       createdAt: wh.createdAt,
       updatedAt: wh.updatedAt,
     };
