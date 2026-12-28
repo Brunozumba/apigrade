@@ -850,7 +850,9 @@ export function registerWorkspaceRoutes(app: Express): void {
       } else {
         // Test the externally advertised URL, not a loopback-only route. Redirects are
         // deliberately not followed: a 3xx is not a verified webhook endpoint.
-        const publicOrigin = new URL(process.env['PUBLIC_WEBHOOK_ORIGIN'] || getBaseOrigin(req)).origin;
+        const configuredPublicOrigin = process.env['PUBLIC_WEBHOOK_ORIGIN'] || process.env['APP_URL'];
+        if (process.env['NODE_ENV'] === 'production' && !configuredPublicOrigin) throw new Error('Configure PUBLIC_WEBHOOK_ORIGIN ou APP_URL no servidor para testar o URL público real.');
+        const publicOrigin = new URL(configuredPublicOrigin || getBaseOrigin(req)).origin;
         const liveUrl = `${publicOrigin}/webhooks/${encodeURIComponent(wh.slug || wh.ingestToken)}`;
         const bodyString = JSON.stringify({ ...testPayload, webhookUrl: liveUrl });
         const headers: Record<string, string> = {
