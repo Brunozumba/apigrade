@@ -693,6 +693,7 @@ class ApiGradeStore {
       subscribedEvents: [...wh.subscribedEvents],
       customHeaders: { ...wh.customHeaders },
       authType: wh.authType,
+      authHeaderName: wh.authHeaderName || 'X-API-Key',
       method: wh.method ?? 'POST',
       signingSecretHint: wh.signingSecretHint,
       maxRetries: wh.maxRetries,
