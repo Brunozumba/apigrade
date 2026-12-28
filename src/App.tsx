@@ -8,6 +8,7 @@ import { UserWorkspace } from './components/UserWorkspace';
 import { AdminConsole, AdminLoginView } from './components/AdminConsole';
 import { UserCommunications } from './components/UserCommunications';
 import { LockKeyhole } from 'lucide-react';
+import { CmsPageView } from './components/CmsPageView';
 
 function getPathInfo() {
   const path = window.location.pathname;
@@ -110,6 +111,8 @@ export default function App() {
             onBackToApp={() => navigate('/login')}
           />
         )
+      ) : !['/', '/login', '/register', '/verify-email', '/reset-password', '/dashboard'].includes(route) ? (
+        <CmsPageView path={route} />
       ) : user ? (
         <>
           <UserWorkspace
