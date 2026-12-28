@@ -836,6 +836,8 @@ export function registerWorkspaceRoutes(app: Express): void {
           sourceId: wh.id,
           explicitWebhookId: wh.id,
           publicOrigin: getBaseOrigin(req),
+          testMode: true,
+          rejectRedirects: true,
         });
         const delivery = dispatched.deliveries[0];
         automaticTest = {
