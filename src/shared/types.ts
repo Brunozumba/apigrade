@@ -2,7 +2,7 @@ export type RoleName = 'super_admin' | 'admin' | 'support' | 'developer' | 'user
 
 export type AccountStatus = 'active' | 'pending' | 'suspended' | 'blocked' | 'deleted';
 
-export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS';
 
 export type PrimaryAuthType = 'none' | 'api_key' | 'bearer' | 'basic' | 'custom_header';
 
@@ -155,6 +155,7 @@ export interface WebhookPublic {
   subscribedEvents: string[];
   customHeaders: Record<string, string>;
   authType: 'hmac' | 'bearer' | 'none';
+  method?: HttpMethod;
   signingSecretHint: string;
   maxRetries: number;
   retryBackoffMs: number;
