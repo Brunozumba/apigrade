@@ -45,6 +45,8 @@ export interface UserPublic {
   email: string;
   avatarUrl: string | null;
   role: RoleName;
+  adminPermissions?: string[];
+  isStaff?: boolean;
   status: AccountStatus;
   emailVerified: boolean;
   twoFactorEnabled: boolean;
