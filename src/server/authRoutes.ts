@@ -159,6 +159,7 @@ export function resolveSession(req: Request, scope: 'user' | 'admin'): { user: U
     return null;
   }
   if (scope === 'admin' && !isAdminRole(user.role)) return null;
+  if (scope === 'user' && (isAdminRole(user.role) || user.isStaff)) return null;
   session.lastSeenAt = new Date().toISOString();
   user.lastActivityAt = session.lastSeenAt;
   return { user, session };
@@ -178,6 +179,7 @@ async function resolveUserFromFirebaseBearer(req: Request): Promise<UserInternal
       u.status !== 'deleted' &&
       u.status !== 'suspended' &&
       u.status !== 'blocked' &&
+      !isAdminRole(u.role) && !u.isStaff &&
       (u.firebaseUid === verified.uid || (u.email === verified.email && u.emailVerified))
   );
   if (!user) return null;
@@ -479,6 +481,13 @@ export function registerAuthRoutes(app: Express): void {
     }
 
     const user = store.state.users.find((u) => u.email === email && u.status !== 'deleted');
+    if (user && (isAdminRole(user.role) || user.isStaff)) {
+      store.state.loginAttempts.unshift({ id: `att_${crypto.randomBytes(6).toString('hex')}`, email, ipAddress: ip, scope: 'user', success: false, reason: 'Conta reservada ao acesso administrativo', createdAt: new Date().toISOString() });
+      store.save();
+      res.status(403).json({ error: 'Esta conta utiliza o acesso administrativo separado.' });
+      return;
+    }
+
     const recordAttempt = (success: boolean, reason: string) => {
       store.state.loginAttempts.unshift({
         id: `att_${crypto.randomBytes(6).toString('hex')}`,
