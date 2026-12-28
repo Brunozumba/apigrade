@@ -178,7 +178,8 @@ export function verifyHmacSignature(
   payloadString: string,
   signatureHeader: string,
   maxSkewSec = 300,
-  nowSec = Math.floor(Date.now() / 1000)
+  nowSec = Math.floor(Date.now() / 1000),
+  timestampHeader?: string
 ): { valid: boolean; reason?: string } {
   if (!signatureHeader) return { valid: false, reason: 'Assinatura HMAC ausente.' };
   const parts = Object.fromEntries(
@@ -187,21 +188,24 @@ export function verifyHmacSignature(
       .map((kv) => kv.trim().split('='))
       .filter((pair) => pair.length === 2)
   );
-  const t = Number(parts['t']);
-  const v1 = parts['v1'];
-  if (!Number.isFinite(t) || !v1) {
+  const timestampValue = parts['t'] || timestampHeader;
+  const signatureValue = parts['v1'] || parts['sha256'] || signatureHeader.trim().replace(/^sha256=/i, '');
+  const hasTimestamp = Boolean(timestampValue);
+  const timestamp = Number(timestampValue);
+  if (hasTimestamp && (!Number.isFinite(timestamp) || Math.abs(nowSec - timestamp) > maxSkewSec)) {
+    return { valid: false, reason: 'Timestamp ausente, inválido ou expirado (protecção contra replay attack).' };
+  }
+  const candidates = hasTimestamp
+    ? [crypto.createHmac('sha256', secret).update(`${timestamp}.${payloadString}`).digest('hex')]
+    : [crypto.createHmac('sha256', secret).update(payloadString).digest('hex')];
+  const candidateBuf = Buffer.from(signatureValue, 'hex');
+  if (candidateBuf.length !== 32 || !/^[a-f0-9]{64}$/i.test(signatureValue)) {
     return { valid: false, reason: 'Formato de assinatura HMAC inválido.' };
   }
-  if (Math.abs(nowSec - t) > maxSkewSec) {
-    return { valid: false, reason: 'Timestamp expirado (protecção contra replay attack).' };
-  }
-  const expected = crypto.createHmac('sha256', secret).update(`${t}.${payloadString}`).digest('hex');
-  const candidateBuf = Buffer.from(v1, 'hex');
-  const expectedBuf = Buffer.from(expected, 'hex');
-  if (candidateBuf.length !== expectedBuf.length) {
-    return { valid: false, reason: 'Assinatura HMAC inválida.' };
-  }
-  const valid = crypto.timingSafeEqual(candidateBuf, expectedBuf);
+  const valid = candidates.some((expected) => {
+    const expectedBuf = Buffer.from(expected, 'hex');
+    return candidateBuf.length === expectedBuf.length && crypto.timingSafeEqual(candidateBuf, expectedBuf);
+  });
   return valid ? { valid: true } : { valid: false, reason: 'Assinatura HMAC não corresponde.' };
 }
 
