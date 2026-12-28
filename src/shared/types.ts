@@ -154,7 +154,8 @@ export interface WebhookPublic {
   variantsCount: number;
   subscribedEvents: string[];
   customHeaders: Record<string, string>;
-  authType: 'hmac' | 'bearer' | 'none' | 'basic';
+  authType: 'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header';
+  authHeaderName?: string;
   method?: HttpMethod;
   signingSecretHint: string;
   maxRetries: number;
