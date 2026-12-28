@@ -51,6 +51,15 @@ function parseStringRecord(input: unknown): Record<string, string> {
   return out;
 }
 
+function hasUnsafeOrSecretHeaders(headers: Record<string, string>): boolean {
+  return Object.entries(headers).some(([name, value]) =>
+    !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) ||
+    /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-webhook-signature|x-apigrade-signature)$/i.test(name) ||
+    /[\r\n]/.test(value) ||
+    value.length > 4096
+  );
+}
+
 export function registerWorkspaceRoutes(app: Express): void {
   // Workspace Base URLs (API Base URL + Webhook Ingest Base URL)
   app.get('/api/workspace/base-urls', requireUserAuth, (req: AuthedRequest, res) => {
@@ -697,6 +706,14 @@ export function registerWorkspaceRoutes(app: Express): void {
       ? (req.body.subscribedEvents.filter((e: unknown) => typeof e === 'string' && e.trim()).slice(0, 25) as string[])
       : ['payment.created'];
     const customHeaders = parseStringRecord(req.body?.customHeaders);
+    if (hasUnsafeOrSecretHeaders(customHeaders)) {
+      res.status(400).json({ error: 'Cabeçalhos inválidos ou credenciais detectadas. Configure a autenticação no campo Segurança para guardar segredos cifrados.' });
+      return;
+    }
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(authHeaderName)) {
+      res.status(400).json({ error: 'Nome do cabeçalho de autenticação inválido.' });
+      return;
+    }
     const maxRetries = Math.max(1, Math.min(10, Number(req.body?.maxRetries) || 3));
     const retryBackoffMs = Math.max(500, Math.min(30_000, Number(req.body?.retryBackoffMs) || 1500));
 
