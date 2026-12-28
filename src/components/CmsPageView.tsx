@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { apiRequest } from '../lib/apiClient';
 
 type Page = { path: string; title: string; body: string; metaDescription: string; updatedAt: string };
 
-export function CmsPageView({ path }: { path: string }) {
+export function CmsPageView({ path, fallback }: { path: string; fallback: ReactNode }) {
   const [page, setPage] = useState<Page | null>(null);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
@@ -15,7 +16,6 @@ export function CmsPageView({ path }: { path: string }) {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [path]);
-  if (loading) return <div className="min-h-screen grid place-items-center text-sm text-slate-500">A carregar página...</div>;
-  if (!page) return <div className="min-h-screen grid place-items-center text-sm text-slate-500">Página não encontrada.</div>;
+  if (loading || !page) return <>{fallback}</>;
   return <main className="min-h-screen bg-white"><article className="mx-auto max-w-4xl px-6 py-16"><h1 className="text-3xl font-bold text-slate-900">{page.title}</h1><div className="mt-8 whitespace-pre-wrap text-base leading-8 text-slate-700">{page.body}</div></article></main>;
 }
