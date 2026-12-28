@@ -303,6 +303,22 @@ async function startServer() {
         res.status(401).json({ error: 'Credenciais Basic Auth ausentes ou inválidas.' });
         return;
       }
+    } else if (webhook && webhook.signingSecretEncrypted && (webhook.authType === 'api_key' || webhook.authType === 'custom_header')) {
+      let secret: string;
+      try {
+        secret = decryptSecret(webhook.signingSecretEncrypted);
+      } catch {
+        res.status(503).json({ error: 'A chave deste webhook precisa de ser reintroduzida.', code: 'WEBHOOK_SECRET_REENTRY_REQUIRED' });
+        return;
+      }
+      const headerName = (webhook.authHeaderName || 'X-API-Key').toLowerCase();
+      const provided = typeof req.headers[headerName] === 'string' ? String(req.headers[headerName]).trim() : '';
+      const providedBuf = Buffer.from(provided, 'utf8');
+      const expectedBuf = Buffer.from(secret, 'utf8');
+      if (!providedBuf.length || providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+        res.status(401).json({ error: 'Chave de autenticação ausente ou inválida.' });
+        return;
+      }
     } else if (webhook && webhook.signingSecretEncrypted && webhook.authType === 'bearer') {
       let secret: string;
       try {
