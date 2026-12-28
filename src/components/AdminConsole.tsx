@@ -674,14 +674,14 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
                         <div className="text-slate-500 font-mono">{u.email} · {u.id}</div>
                       </td>
                       <td className="py-3 px-4">
-                        {admin.role === 'super_admin' && u.id !== admin.id ? (
+                        {(admin.role === 'super_admin' || can('admin:manage_roles')) && u.id !== admin.id && (admin.role === 'super_admin' || u.role !== 'super_admin') ? (
                           <select
                             aria-label={`Alterar função de ${u.email}`}
                             value={u.role}
                             onChange={(e) => handleRoleChange(u, e.target.value as RoleName)}
                             className="px-2 py-1 bg-white border border-slate-300 rounded font-mono text-xs"
                           >
-                            {(['super_admin', 'admin', 'support', 'developer', 'user', 'read_only'] as const).map(
+                            {(['super_admin', 'admin', 'support', 'developer', 'user', 'read_only'] as const).filter((r) => admin.role === 'super_admin' || r !== 'super_admin').map(
                               (r) => (
                                 <option key={r} value={r}>
                                   {r}
@@ -736,6 +736,13 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
                                   className="px-2 py-1 text-red-700 border border-red-200 rounded hover:bg-red-50"
                                 >
                                   Bloquear
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(u, 'deleted')}
+                                  className="px-2 py-1 text-red-900 border border-red-300 rounded hover:bg-red-100"
+                                >
+                                  Eliminar
                                 </button>
                               </>
                             )}
