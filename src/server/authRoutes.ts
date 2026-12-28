@@ -36,7 +36,7 @@ export function getClientIp(req: Request): string {
 }
 
 export function getBaseOrigin(req: Request): string {
-  const envUrl = process.env['APP_URL']?.trim();
+  const envUrl = (process.env['PUBLIC_WEBHOOK_ORIGIN'] || process.env['APP_URL'])?.trim();
   if (envUrl && /^https?:\/\//i.test(envUrl) && !envUrl.includes('MY_APP_URL')) {
     return envUrl.replace(/\/+$/, '');
   }
