@@ -688,7 +688,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     const customSlugInput = String(req.body?.slug ?? '').trim();
     const targetUrl = String(req.body?.targetUrl ?? '').trim();
     const direction = req.body?.direction === 'inbound' ? 'inbound' : 'outbound';
-    const authType = req.body?.authType === 'bearer' || req.body?.authType === 'none' ? req.body.authType : 'hmac';
+    const authType = req.body?.authType === 'bearer' || req.body?.authType === 'basic' || req.body?.authType === 'none' ? req.body.authType : 'hmac';
     const method = VALID_METHODS.includes(req.body?.method) ? req.body.method as HttpMethod : 'POST';
     const primaryApiId = typeof req.body?.primaryApiId === 'string' && req.body.primaryApiId ? req.body.primaryApiId : null;
     const secondaryApiId = typeof req.body?.secondaryApiId === 'string' && req.body.secondaryApiId ? req.body.secondaryApiId : null;
@@ -837,8 +837,10 @@ export function registerWorkspaceRoutes(app: Express): void {
             const secret = decryptSecret(wh.signingSecretEncrypted);
             if (wh.authType === 'hmac') {
               headers['X-ApiGrade-Signature'] = signHmacPayload(secret, bodyString).signatureHeader;
-            } else {
+            } else if (wh.authType === 'bearer') {
               headers.Authorization = `Bearer ${secret}`;
+            } else {
+              headers.Authorization = `Basic ${Buffer.from(secret, 'utf8').toString('base64')}`;
             }
           }
           const startedAt = Date.now();
@@ -927,7 +929,7 @@ export function registerWorkspaceRoutes(app: Express): void {
 
     const prefixBase = slugifyWebhookSlug(String(req.body?.prefix ?? parent.slug ?? parent.name));
     const authType =
-      req.body?.authType === 'bearer' || req.body?.authType === 'none' || req.body?.authType === 'hmac'
+      req.body?.authType === 'bearer' || req.body?.authType === 'basic' || req.body?.authType === 'none' || req.body?.authType === 'hmac'
         ? req.body.authType
         : parent.authType;
     const subscribedEvents =
@@ -1091,7 +1093,7 @@ export function registerWorkspaceRoutes(app: Express): void {
         }
       }
     }
-    if (req.body?.authType === 'hmac' || req.body?.authType === 'bearer' || req.body?.authType === 'none') {
+    if (req.body?.authType === 'hmac' || req.body?.authType === 'bearer' || req.body?.authType === 'basic' || req.body?.authType === 'none') {
       wh.authType = req.body.authType;
     }
     if (VALID_METHODS.includes(req.body?.method)) wh.method = req.body.method as HttpMethod;
