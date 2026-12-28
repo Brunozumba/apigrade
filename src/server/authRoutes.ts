@@ -326,7 +326,8 @@ export function registerAuthRoutes(app: Express): void {
     const path = String(req.body?.path ?? '').trim();
     if (!path.startsWith('/') || path.startsWith('/api/') || path.length > 300) { res.status(400).json({ error: 'Caminho inválido.' }); return; }
     const visitorHash = crypto.createHash('sha256').update(`${process.env['ANALYTICS_SALT'] || 'apigrade-analytics-v1'}:${ip}:${req.headers['user-agent'] || ''}`).digest('hex');
-    store.state.pageViews.unshift({ id: `pv_${crypto.randomBytes(6).toString('hex')}`, path, visitorHash, referrer: String(req.body?.referrer ?? '').slice(0,500), userAgent: String(req.headers['user-agent'] || '').slice(0,300), createdAt: new Date().toISOString() });
+    let referrer = ''; try { referrer = new URL(String(req.body?.referrer ?? '')).origin; } catch { /* invalid referrer is ignored */ }
+    store.state.pageViews.unshift({ id: `pv_${crypto.randomBytes(6).toString('hex')}`, path, visitorHash, referrer, userAgent: String(req.headers['user-agent'] || '').slice(0,300), createdAt: new Date().toISOString() });
     if (store.state.pageViews.length > 10000) store.state.pageViews.length = 10000;
     store.save();
     res.status(202).json({ accepted: true });
