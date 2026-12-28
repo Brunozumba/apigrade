@@ -204,7 +204,7 @@ export interface RetryJobInternal {
 
 export interface AdminNotificationRecord {
   id: string; title: string; message: string; kind: 'notification' | 'popup' | 'announcement' | 'advertisement' | 'cta';
-  audience: 'all' | 'users' | 'staff'; active: boolean; startsAt: string | null; endsAt: string | null; createdAt: string;
+  audience: 'all' | 'users' | 'staff'; actionUrl?: string | null; active: boolean; startsAt: string | null; endsAt: string | null; createdAt: string;
 }
 export interface ContentPageRecord {
   id: string; path: string; title: string; body: string; metaDescription: string; published: boolean; updatedAt: string;
