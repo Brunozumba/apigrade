@@ -343,11 +343,18 @@ async function startServer() {
       }
     }
 
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    const parsedFormBody = typeof req.body === 'string' && contentType.includes('application/x-www-form-urlencoded')
+      ? Object.fromEntries(new URLSearchParams(rawBody).entries())
+      : null;
+    const inboundBody = parsedFormBody || (req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : null);
     const eventName =
       (typeof req.headers['x-apigrade-event'] === 'string' && req.headers['x-apigrade-event'].trim()) ||
       (typeof req.headers['x-webhook-event'] === 'string' && req.headers['x-webhook-event'].trim()) ||
       (typeof req.headers['x-event-type'] === 'string' && req.headers['x-event-type'].trim()) ||
-      (typeof req.body?.event === 'string' && req.body.event.trim()) ||
+      (typeof req.headers['x-event-name'] === 'string' && req.headers['x-event-name'].trim()) ||
+      (typeof inboundBody?.event === 'string' && inboundBody.event.trim()) ||
+      (typeof inboundBody?.type === 'string' && inboundBody.type.trim()) ||
       primary?.pollingEventName ||
       webhook?.subscribedEvents.find((e) => e !== '*') ||
       'webhook.received';
@@ -359,11 +366,11 @@ async function startServer() {
       (typeof req.headers['x-event-id'] === 'string' && req.headers['x-event-id'].trim()) ||
       (typeof req.headers['x-delivery-id'] === 'string' && req.headers['x-delivery-id'].trim()) ||
       (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
-      (typeof req.body?.merchantTransactionId === 'string' && req.body.merchantTransactionId.trim()) ||
+      (typeof inboundBody?.merchantTransactionId === 'string' && inboundBody.merchantTransactionId.trim()) ||
+      (typeof inboundBody?.id === 'string' && inboundBody.id.trim()) ||
       undefined;
 
-    const payload =
-      req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : { raw: rawBody };
+    const payload = inboundBody || { raw: rawBody, contentType: contentType || 'application/octet-stream' };
 
     const requestOrigin = (() => {
       const envOrigin = (process.env['PUBLIC_WEBHOOK_ORIGIN'] ?? process.env['APP_URL'] ?? '').trim().replace(/\/+$/, '');
