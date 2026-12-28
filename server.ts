@@ -239,6 +239,9 @@ async function startServer() {
     const sigHeader =
       (typeof req.headers['x-apigrade-signature'] === 'string' && req.headers['x-apigrade-signature'].trim()) ||
       (typeof req.headers['x-webhook-signature'] === 'string' && req.headers['x-webhook-signature'].trim()) ||
+      (typeof req.headers['x-hub-signature-256'] === 'string' && req.headers['x-hub-signature-256'].trim()) ||
+      (typeof req.headers['x-signature'] === 'string' && req.headers['x-signature'].trim()) ||
+      (typeof req.headers['x-momenu-signature'] === 'string' && req.headers['x-momenu-signature'].trim()) ||
       '';
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
 
@@ -258,7 +261,7 @@ async function startServer() {
         res.status(401).json({ error: 'Assinatura HMAC obrigatória em falta (cabeçalho X-ApiGrade-Signature).' });
         return;
       }
-      const check = verifyHmacSignature(secret, rawBody, sigHeader);
+      const check = verifyHmacSignature(secret, rawBody, sigHeader, 300, Math.floor(Date.now() / 1000), typeof req.headers['x-webhook-timestamp'] === 'string' ? req.headers['x-webhook-timestamp'] : undefined);
       if (!check.valid) {
         res.status(401).json({ error: check.reason ?? 'Assinatura HMAC inválida.' });
         return;
