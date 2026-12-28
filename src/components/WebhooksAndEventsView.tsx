@@ -1142,11 +1142,11 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   <label htmlFor="wh-auth-secret" className="block text-xs font-medium text-slate-700 mb-1">
                     {authType === 'basic' ? 'Utilizador:senha (Basic Auth)' : authType === 'bearer' ? 'Token Bearer' : 'Valor da chave de API'}
                   </label>
-                  <input id="wh-auth-secret" type="password" value={authSecret} onChange={(e) => setAuthSecret(e.target.value)} required={modalMode === 'outbound' || authType === 'basic'} placeholder={authType === 'basic' ? 'utilizador:senha' : authType === 'bearer' ? 'Cole o token de acesso' : 'Cole a chave de API'} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" autoComplete="off" />
+                  <input id="wh-auth-secret" type="password" value={authSecret} onChange={(e) => setAuthSecret(e.target.value)} required={modalMode === 'outbound'} placeholder={authType === 'basic' ? 'utilizador:senha' : authType === 'bearer' ? 'Cole o token de acesso' : 'Cole a chave de API'} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" autoComplete="off" />
                   <p className="text-[11px] text-slate-500 mt-1">A credencial é cifrada no servidor e nunca é devolvida ao painel depois de guardada.</p>
                 </div>
               )}
-              {modalMode === 'outbound' && (authType === 'api_key' || authType === 'custom_header') && (
+              {(authType === 'api_key' || authType === 'custom_header') && (
                 <div>
                   <label htmlFor="wh-auth-header-name" className="block text-xs font-medium text-slate-700 mb-1">Nome do cabeçalho de autenticação</label>
                   <input id="wh-auth-header-name" value={authHeaderName} onChange={(e) => setAuthHeaderName(e.target.value)} placeholder="X-API-Key" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
