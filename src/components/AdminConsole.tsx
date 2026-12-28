@@ -426,13 +426,17 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const navItems: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
-    { id: 'overview', label: 'Visão Global', icon: <Activity className="w-4 h-4" /> },
-    { id: 'users', label: 'Utilizadores & RBAC', icon: <Users className="w-4 h-4" /> },
-    { id: 'platform', label: 'Plataforma & APIs', icon: <Globe className="w-4 h-4" /> },
-    { id: 'commercial', label: 'Gestão Comercial', icon: <CreditCard className="w-4 h-4" /> },
-    { id: 'audit', label: 'Auditoria & Segurança', icon: <ShieldAlert className="w-4 h-4" /> },
-    { id: 'settings', label: 'Configurações Gerais', icon: <Settings className="w-4 h-4" /> },
+  const navItems: Array<{ id: AdminTab; label: string; icon: React.ReactNode; permission: string }> = [
+    { id: 'overview', label: 'Visão Global', icon: <Activity className="w-4 h-4" />, permission: 'admin:read_overview' },
+    { id: 'users', label: 'Utilizadores & RBAC', icon: <Users className="w-4 h-4" />, permission: 'admin:read_users' },
+    { id: 'staff', label: 'Funcionários & Permissões', icon: <UserCog className="w-4 h-4" />, permission: 'admin:manage_staff' },
+    { id: 'platform', label: 'Plataforma & APIs', icon: <Globe className="w-4 h-4" />, permission: 'admin:read_platform' },
+    { id: 'communications', label: 'Notificações & Anúncios', icon: <Megaphone className="w-4 h-4" />, permission: 'admin:manage_notifications' },
+    { id: 'content', label: 'Conteúdos do Site', icon: <FileText className="w-4 h-4" />, permission: 'admin:manage_content' },
+    { id: 'traffic', label: 'Visitas & Tráfego', icon: <Eye className="w-4 h-4" />, permission: 'admin:read_traffic' },
+    { id: 'commercial', label: 'Gestão Comercial', icon: <CreditCard className="w-4 h-4" />, permission: 'admin:manage_billing' },
+    { id: 'audit', label: 'Auditoria & Segurança', icon: <ShieldAlert className="w-4 h-4" />, permission: 'admin:read_audit' },
+    { id: 'settings', label: 'Configurações Gerais', icon: <Settings className="w-4 h-4" />, permission: 'admin:manage_settings' },
   ];
 
   return (
@@ -445,7 +449,7 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
             <div className="text-[11px] text-slate-400 mt-0.5 font-mono uppercase">{admin.role}</div>
           </div>
           <nav className="space-y-1">
-            {navItems.map((item) => (
+            {navItems.filter((item) => can(item.permission)).map((item) => (
               <button
                 key={item.id}
                 type="button"
