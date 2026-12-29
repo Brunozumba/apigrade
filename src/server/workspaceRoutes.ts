@@ -70,8 +70,13 @@ export function registerWorkspaceRoutes(app: Express): void {
 
   // Workspace Base URLs (API Base URL + Webhook Ingest Base URL)
   app.get('/api/workspace/base-urls', requireUserAuth, (req: AuthedRequest, res) => {
-    const origin = getBaseOrigin(req);
-    res.json(buildWorkspaceBaseUrls(origin));
+    const liveOrigin = getBaseOrigin(req).replace(/\/+$/, '');
+    const customOrigin = (process.env['PUBLIC_WEBHOOK_ORIGIN'] ?? '').trim().replace(/\/+$/, '');
+    const effectiveOrigin = customOrigin && /^https?:\/\//i.test(customOrigin) ? customOrigin : liveOrigin;
+    res.json({
+      origin: effectiveOrigin,
+      ...buildWorkspaceBaseUrls(effectiveOrigin),
+    });
   });
 
   // Discover endpoint capabilities without sending credentials or changing remote state.

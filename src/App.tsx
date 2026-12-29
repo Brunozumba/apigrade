@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { UserPublic } from './shared/types';
 import { apiRequest } from './lib/apiClient';
-import { signOutFirebase } from './lib/firebase';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthViews } from './components/AuthViews';
 import { UserWorkspace } from './components/UserWorkspace';
@@ -74,7 +73,6 @@ export default function App() {
     } catch {
       // ignore
     }
-    await signOutFirebase();
     setUser(null);
     navigate('/login');
   };

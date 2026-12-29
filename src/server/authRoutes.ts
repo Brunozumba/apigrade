@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import type { Express, NextFunction, Request, Response } from 'express';
-import firebaseConfig from '../../firebase-applet-config.json';
 import {
   buildTotpUri,
   decryptSecret,
@@ -14,7 +13,6 @@ import {
   verifyTotpCode,
 } from './crypto.ts';
 import { isAdminRole, SlidingWindowRateLimiter, validatePasswordStrength } from './engine.ts';
-import { verifyIdTokenWithFirebaseAdmin } from './firestoreAdapter.ts';
 import { DEFAULT_PLANS, store, type SessionInternal, type UserInternal } from './store.ts';
 
 export const USER_COOKIE_NAME = 'apigrade_session';
@@ -165,28 +163,6 @@ export function resolveSession(req: Request, scope: 'user' | 'admin'): { user: U
   return { user, session };
 }
 
-async function resolveUserFromFirebaseBearer(req: Request): Promise<UserInternal | null> {
-  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
-  if (!authHeader.startsWith('Bearer ')) return null;
-  const idToken = authHeader.slice('Bearer '.length).trim();
-  if (!idToken || idToken.split('.').length !== 3) return null;
-
-  const verified = await verifyFirebaseIdToken(idToken);
-  if (!verified || !verified.emailVerified) return null;
-
-  const user = store.state.users.find(
-    (u) =>
-      u.status !== 'deleted' &&
-      u.status !== 'suspended' &&
-      u.status !== 'blocked' &&
-      !isAdminRole(u.role) && !u.isStaff &&
-      (u.firebaseUid === verified.uid || (u.email === verified.email && u.emailVerified))
-  );
-  if (!user) return null;
-  user.lastActivityAt = new Date().toISOString();
-  return user;
-}
-
 export async function requireUserAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
   if (store.state.settings.maintenanceMode) {
     res.status(503).json({
@@ -199,12 +175,6 @@ export async function requireUserAuth(req: AuthedRequest, res: Response, next: N
   if (resolved) {
     req.currentUser = resolved.user;
     req.currentSession = resolved.session;
-    next();
-    return;
-  }
-  const fbUser = await resolveUserFromFirebaseBearer(req);
-  if (fbUser) {
-    req.currentUser = fbUser;
     next();
     return;
   }
@@ -222,92 +192,8 @@ export function requireAdminAuth(req: AuthedRequest, res: Response, next: NextFu
   next();
 }
 
-// Cryptographic Firebase ID token verification using Google public X509 certificates (no IAM required)
-let googleCertsCache: { certs: Record<string, string>; expiresAt: number } | null = null;
-
-async function getGoogleFirebaseCerts(): Promise<Record<string, string>> {
-  if (googleCertsCache && Date.now() < googleCertsCache.expiresAt) {
-    return googleCertsCache.certs;
-  }
-  const res = await fetch(
-    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
-  );
-  if (!res.ok) throw new Error('Unable to fetch Firebase public certificates');
-  const cacheControl = res.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const ttlSec = maxAgeMatch ? Math.max(60, Math.min(86400, Number(maxAgeMatch[1]))) : 1800;
-  const certs = (await res.json()) as Record<string, string>;
-  googleCertsCache = { certs, expiresAt: Date.now() + ttlSec * 1000 };
-  return certs;
-}
-
 export function isProductionRuntime(): boolean {
   return process.env['NODE_ENV'] === 'production';
-}
-
-export async function verifyFirebaseIdToken(idToken: string): Promise<{
-  uid: string;
-  email: string;
-  emailVerified: boolean;
-  name: string;
-  picture?: string;
-} | null> {
-  // Prefer Firebase Admin SDK when configured (production / Render Free)
-  const adminVerified = await verifyIdTokenWithFirebaseAdmin(idToken);
-  if (adminVerified) {
-    return adminVerified;
-  }
-
-  try {
-    const projectId = process.env['FIREBASE_PROJECT_ID']?.trim() || firebaseConfig.projectId;
-    if (!projectId) return null;
-    const parts = idToken.split('.');
-    if (parts.length !== 3) return null;
-    const [headerB64, payloadB64, sigB64] = parts;
-    const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8')) as {
-      alg?: string;
-      kid?: string;
-    };
-    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
-      aud?: string;
-      iss?: string;
-      sub?: string;
-      exp?: number;
-      iat?: number;
-      auth_time?: number;
-      email?: string;
-      email_verified?: boolean;
-      name?: string;
-      picture?: string;
-    };
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (header.alg !== 'RS256' || !header.kid) return null;
-    if (payload.aud !== projectId) return null;
-    if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
-    if (!payload.sub || payload.sub.length > 128) return null;
-    if (!payload.exp || payload.exp <= nowSec) return null;
-    if (typeof payload.iat === 'number' && payload.iat > nowSec + 300) return null;
-    if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) return null;
-
-    const certs = await getGoogleFirebaseCerts();
-    const cert = certs[header.kid];
-    if (!cert) return null;
-    const verifier = crypto.createVerify('RSA-SHA256');
-    verifier.update(`${headerB64}.${payloadB64}`);
-    verifier.end();
-    const signatureValid = verifier.verify(cert, Buffer.from(sigB64, 'base64url'));
-    if (!signatureValid) return null;
-
-    return {
-      uid: payload.sub,
-      email: (payload.email || '').toLowerCase(),
-      emailVerified: Boolean(payload.email_verified),
-      name: payload.name || payload.email?.split('@')[0] || 'Utilizador ApiGrade',
-      picture: payload.picture,
-    };
-  } catch {
-    return null;
-  }
 }
 
 export function registerAuthRoutes(app: Express): void {
@@ -437,7 +323,7 @@ export function registerAuthRoutes(app: Express): void {
       user: store.toPublicUser(user),
       smtpDelivered: store.state.settings.smtpConfigured,
     };
-    if (!isProductionRuntime() && !store.state.settings.smtpConfigured) {
+    if (!store.state.settings.smtpConfigured) {
       registerPayload.verificationToken = rawVerifyToken;
       registerPayload.verificationPreviewUrl = `${origin}/verify-email?token=${encodeURIComponent(rawVerifyToken)}`;
     }
@@ -611,147 +497,6 @@ export function registerAuthRoutes(app: Express): void {
     res.json({ user: store.toPublicUser(user) });
   });
 
-  // Firebase Auth cryptographic bridge (Google & Email/Password)
-  app.post('/api/auth/firebase-sync', verifyCsrf, async (req, res) => {
-    const idToken = String(req.body?.idToken ?? '').trim();
-    const requestedFullName = String(req.body?.fullName ?? '').trim().slice(0, 120);
-    const provider = req.body?.provider === 'password' ? 'password' : 'google';
-    const isSignup = Boolean(req.body?.isSignup);
-    const totpCode = String(req.body?.totpCode ?? '').trim();
-
-    if (!idToken) {
-      res.status(400).json({ error: 'Token Firebase ausente.' });
-      return;
-    }
-    const verified = await verifyFirebaseIdToken(idToken);
-    if (!verified || !verified.email) {
-      res.status(401).json({ error: 'Não foi possível validar o token de autenticação Firebase.' });
-      return;
-    }
-
-    let user = store.state.users.find((u) => u.firebaseUid === verified.uid && u.status !== 'deleted');
-    if (!user) {
-      const byEmail = store.state.users.find((u) => u.email === verified.email && u.status !== 'deleted');
-      if (byEmail) {
-        if (!verified.emailVerified) {
-          res.status(403).json({
-            error:
-              'O e-mail desta conta Firebase precisa de estar verificado antes de ser associado a uma conta ApiGrade existente.',
-            code: 'FIREBASE_EMAIL_NOT_VERIFIED',
-          });
-          return;
-        }
-        user = byEmail;
-      }
-    }
-    if (user && (isAdminRole(user.role) || user.isStaff)) {
-      res.status(403).json({ error: 'Esta conta utiliza o acesso administrativo separado.' });
-      return;
-    }
-
-    const now = new Date().toISOString();
-    let createdNew = false;
-
-    if (!user) {
-      const starter = store.state.plans.find((p) => p.id === 'starter') ?? DEFAULT_PLANS[0];
-      user = {
-        id: `usr_${crypto.randomBytes(8).toString('hex')}`,
-        fullName: requestedFullName || verified.name,
-        email: verified.email,
-        passwordHash: hashPassword(generateOpaqueToken(24)),
-        avatarUrl: verified.picture ?? null,
-        role: 'user',
-        status: 'active',
-        emailVerified: verified.emailVerified,
-        twoFactorEnabled: false,
-        twoFactorSecretEncrypted: null,
-        planId: starter.id,
-        quotas: {
-          maxPrimaryApis: starter.maxPrimaryApis,
-          maxSecondaryPerPrimary: starter.maxSecondaryPerPrimary,
-          maxWebhooks: starter.maxWebhooks,
-          maxEventsPerMonth: starter.maxEventsPerMonth,
-          maxRequestsPerMonth: starter.maxRequestsPerMonth,
-        },
-        preferences: {
-          emailAlerts: true,
-          webhookFailureAlerts: true,
-          timezone: 'Europe/Lisbon',
-        },
-        firebaseUid: verified.uid,
-        failedLoginCount: 0,
-        lockedUntil: null,
-        createdAt: now,
-        lastLoginAt: now,
-        lastActivityAt: now,
-      };
-      store.state.users.push(user);
-      createdNew = true;
-    } else {
-      if (user.status === 'suspended' || user.status === 'blocked') {
-        res.status(403).json({ error: 'Esta conta encontra-se suspensa ou bloqueada.' });
-        return;
-      }
-      user.firebaseUid = verified.uid;
-      if (verified.emailVerified) user.emailVerified = true;
-      if (verified.picture) user.avatarUrl = verified.picture;
-      if (requestedFullName && !user.fullName) user.fullName = requestedFullName;
-    }
-
-    // Require email verification before opening a session on password-based accounts
-    if (provider === 'password' && !verified.emailVerified && !user.emailVerified) {
-      store.addAudit({
-        actorId: user.id,
-        actorEmail: user.email,
-        actorRole: user.role,
-        scope: 'user',
-        action: createdNew ? 'auth.firebase_email_register' : 'auth.firebase_email_unverified_login',
-        targetType: 'user',
-        targetId: user.id,
-        metadata: { firebaseUid: verified.uid, provider },
-        ipAddress: getClientIp(req),
-      });
-      res.status(isSignup ? 201 : 403).json({
-        requiresEmailVerification: true,
-        message: isSignup
-          ? 'Conta criada no Firebase Authentication. Verifique a sua caixa de entrada e clique no link de confirmação antes de iniciar sessão.'
-          : 'Confirme primeiro o seu endereço de e-mail através do link enviado pelo Firebase antes de iniciar sessão.',
-      });
-      return;
-    }
-
-    // Enforce 2FA TOTP if enabled on the account
-    if (user.twoFactorEnabled && user.twoFactorSecretEncrypted) {
-      if (!totpCode) {
-        res.json({
-          requires2fa: true,
-          message: 'Introduza o código de 6 dígitos da sua aplicação 2FA.',
-        });
-        return;
-      }
-      const secret = decryptSecret(user.twoFactorSecretEncrypted);
-      if (!verifyTotpCode(secret, totpCode)) {
-        res.status(401).json({ error: 'Código 2FA inválido ou expirado.' });
-        return;
-      }
-    }
-
-    createSessionForUser(req, res, user, 'user');
-    store.addAudit({
-      actorId: user.id,
-      actorEmail: user.email,
-      actorRole: user.role,
-      scope: 'user',
-      action: provider === 'password' ? 'auth.firebase_email_login' : 'auth.firebase_google_login',
-      targetType: 'user',
-      targetId: user.id,
-      metadata: { firebaseUid: verified.uid, provider, twoFactorUsed: user.twoFactorEnabled },
-      ipAddress: getClientIp(req),
-    });
-
-    res.json({ user: store.toPublicUser(user) });
-  });
-
   app.post('/api/auth/logout', verifyCsrf, (req, res) => {
     const rawToken = req.cookies?.[USER_COOKIE_NAME];
     if (typeof rawToken === 'string' && rawToken) {
@@ -766,15 +511,10 @@ export function registerAuthRoutes(app: Express): void {
     res.json({ ok: true });
   });
 
-  app.get('/api/auth/me', async (req, res) => {
+  app.get('/api/auth/me', (req, res) => {
     const resolved = resolveSession(req, 'user');
     if (resolved) {
       res.json({ authenticated: true, user: store.toPublicUser(resolved.user) });
-      return;
-    }
-    const fbUser = await resolveUserFromFirebaseBearer(req);
-    if (fbUser) {
-      res.json({ authenticated: true, user: store.toPublicUser(fbUser) });
       return;
     }
     res.json({ authenticated: false, user: null });

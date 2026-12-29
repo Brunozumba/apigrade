@@ -45,12 +45,18 @@ test('AES-256-GCM encrypts and decrypts primary API credentials without leaking 
   }
 });
 
-test('production runtime fails fast when APIGRADE_ENCRYPTION_KEY is missing or weak', () => {
+test('production runtime fails fast in strict mode when APIGRADE_ENCRYPTION_KEY is missing or weak, and falls back gracefully otherwise', () => {
   const prevNodeEnv = process.env['NODE_ENV'];
   const prevKey = process.env['APIGRADE_ENCRYPTION_KEY'];
+  const prevStrict = process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'];
   try {
     process.env['NODE_ENV'] = 'production';
     delete process.env['APIGRADE_ENCRYPTION_KEY'];
+    delete process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'];
+    resetEncryptionKeyCacheForTests();
+    assert.doesNotThrow(() => assertEncryptionKeyReady());
+
+    process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] = 'true';
     resetEncryptionKeyCacheForTests();
     assert.throws(() => assertEncryptionKeyReady(), /APIGRADE_ENCRYPTION_KEY/);
 
@@ -66,6 +72,8 @@ test('production runtime fails fast when APIGRADE_ENCRYPTION_KEY is missing or w
     else process.env['NODE_ENV'] = prevNodeEnv;
     if (prevKey === undefined) delete process.env['APIGRADE_ENCRYPTION_KEY'];
     else process.env['APIGRADE_ENCRYPTION_KEY'] = prevKey;
+    if (prevStrict === undefined) delete process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'];
+    else process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] = prevStrict;
     resetEncryptionKeyCacheForTests();
   }
 });

@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import {
-  parseFirebaseServiceAccountFromEnv,
-  verifyCronSecret,
-} from './firestoreAdapter.ts';
+import { verifyCronSecret } from './crypto.ts';
 import { processCronTick } from './dispatcher.ts';
 import { store } from './store.ts';
 
@@ -16,30 +13,6 @@ test('verifyCronSecret enforces minimum length and constant-time equality', () =
   assert.equal(verifyCronSecret('', strongSecret), false);
   assert.equal(verifyCronSecret(undefined, strongSecret), false);
   assert.equal(verifyCronSecret(strongSecret, undefined), false);
-});
-
-test('parseFirebaseServiceAccountFromEnv parses raw JSON and Base64 JSON and normalizes private_key newlines', () => {
-  const sampleSa = {
-    project_id: 'apigrade-001',
-    client_email: 'firebase-adminsdk@apigrade-001.iam.gserviceaccount.com',
-    private_key: '-----BEGIN PRIVATE KEY-----\\nMOCKKEYDATA\\n-----END PRIVATE KEY-----\\n',
-  };
-  const jsonStr = JSON.stringify(sampleSa);
-  const b64Str = Buffer.from(jsonStr, 'utf8').toString('base64');
-
-  const fromJson = parseFirebaseServiceAccountFromEnv({ FIREBASE_SERVICE_ACCOUNT_JSON: jsonStr });
-  assert.ok(fromJson);
-  assert.equal(fromJson.projectId, 'apigrade-001');
-  assert.equal(fromJson.clientEmail, sampleSa.client_email);
-  assert.equal(fromJson.privateKey.includes('\nMOCKKEYDATA\n'), true);
-
-  const fromB64 = parseFirebaseServiceAccountFromEnv({ FIREBASE_SERVICE_ACCOUNT_BASE64: b64Str });
-  assert.ok(fromB64);
-  assert.equal(fromB64.projectId, 'apigrade-001');
-  assert.equal(fromB64.privateKey.includes('\nMOCKKEYDATA\n'), true);
-
-  assert.equal(parseFirebaseServiceAccountFromEnv({}), null);
-  assert.throws(() => parseFirebaseServiceAccountFromEnv({ FIREBASE_SERVICE_ACCOUNT_JSON: '{invalid' }));
 });
 
 test('processCronTick cleans expired sessions, tokens, old idempotency keys, and leaves future retry jobs intact', async () => {

@@ -10,13 +10,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { PrimaryApiPublic, SecondaryApiPublic } from '../shared/types';
+import type { PrimaryApiPublic, SecondaryApiPublic, WorkspaceBaseUrls } from '../shared/types';
 import { apiRequest, ApiError, copyToClipboard, formatDateTime } from '../lib/apiClient';
+import { GeneratedBaseUrlsBar } from './GeneratedBaseUrlsBar';
 
 interface SecondaryApisViewProps {
   mode: 'secondary' | 'keys';
   primaryApis: PrimaryApiPublic[];
   secondaryApis: SecondaryApiPublic[];
+  baseUrls?: WorkspaceBaseUrls;
   events: string[];
   preselectedPrimary: PrimaryApiPublic | null;
   onClearPreselected: () => void;
@@ -28,6 +30,7 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
   mode,
   primaryApis,
   secondaryApis,
+  baseUrls,
   events,
   preselectedPrimary,
   onClearPreselected,
@@ -110,8 +113,8 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
       setRevealedKeys(
         res.created.map((c) => ({
           name: c.secondaryApi.name,
-          endpointUrl: c.secondaryApi.endpointUrl,
-          webhookUrl: c.secondaryApi.webhookUrl,
+          endpointUrl: c.secondaryApi.apiBaseUrl || c.secondaryApi.endpointUrl,
+          webhookUrl: c.secondaryApi.generatedWebhookUrl || c.secondaryApi.webhookUrl,
           plainApiKey: c.plainApiKey,
         }))
       );
@@ -140,8 +143,8 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
     setRevealedKeys([
       {
         name: `${res.secondaryApi.name} (Nova Chave)`,
-        endpointUrl: res.secondaryApi.endpointUrl,
-        webhookUrl: res.secondaryApi.webhookUrl,
+        endpointUrl: res.secondaryApi.apiBaseUrl || res.secondaryApi.endpointUrl,
+        webhookUrl: res.secondaryApi.generatedWebhookUrl || res.secondaryApi.webhookUrl,
         plainApiKey: res.plainApiKey,
       },
     ]);
@@ -208,13 +211,15 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
         </button>
       </div>
 
+      {baseUrls && <GeneratedBaseUrlsBar baseUrls={baseUrls} />}
+
       {/* One-time Key Vault Reveal Banner */}
       {revealedKeys.length > 0 && (
         <div className="bg-[#0F172A] text-slate-100 rounded-xl p-5 space-y-4">
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2 className="text-sm font-semibold text-white">
-                Chaves de Acesso Geradas (Apresentação Única)
+                APIs, Webhooks e Chaves Gerados (Apresentação Única)
               </h2>
               <p className="text-xs text-slate-300 mt-0.5">
                 Guarde estas chaves agora. Por segurança, o ApiGrade armazena apenas o hash SHA-256 e não voltará a mostrar o texto completo.
@@ -233,20 +238,47 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
             {revealedKeys.map((item, idx) => (
               <div
                 key={idx}
-                className="p-3 bg-slate-800/80 border border-slate-700 rounded-lg grid grid-cols-1 lg:grid-cols-12 gap-2 items-center text-xs"
+                className="p-3 bg-slate-800/80 border border-slate-700 rounded-lg space-y-2 text-xs"
               >
-                <div className="lg:col-span-3 font-medium text-white truncate">{item.name}</div>
-                <div className="lg:col-span-4 font-mono text-slate-300 truncate">{item.endpointUrl}</div>
-                <div className="lg:col-span-3 font-mono text-emerald-300 truncate">{item.plainApiKey}</div>
-                <div className="lg:col-span-2 flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(item.plainApiKey)}
-                    className="px-2.5 py-1 bg-slate-700 hover:bg-slate-600 rounded text-white flex items-center gap-1"
-                  >
-                    {copiedValue === item.plainApiKey ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                    <span>{copiedValue === item.plainApiKey ? 'Copiado' : 'Copiar Key'}</span>
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-white">{item.name}</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(item.endpointUrl)}
+                      className="px-2.5 py-1 bg-slate-700 hover:bg-slate-600 rounded text-white flex items-center gap-1"
+                    >
+                      {copiedValue === item.endpointUrl ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedValue === item.endpointUrl ? 'API Copiada' : 'Copiar API'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(item.webhookUrl)}
+                      className="px-2.5 py-1 bg-slate-700 hover:bg-slate-600 rounded text-white flex items-center gap-1"
+                    >
+                      {copiedValue === item.webhookUrl ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedValue === item.webhookUrl ? 'Webhook Copiado' : 'Copiar Webhook'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(item.plainApiKey)}
+                      className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 rounded text-white flex items-center gap-1"
+                    >
+                      {copiedValue === item.plainApiKey ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedValue === item.plainApiKey ? 'Copiado' : 'Copiar Key'}</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-2 font-mono text-[11px]">
+                  <div className="text-sky-300 truncate" title={item.endpointUrl}>
+                    API Base: {item.endpointUrl}
+                  </div>
+                  <div className="text-indigo-300 truncate" title={item.webhookUrl}>
+                    Webhook: {item.webhookUrl}
+                  </div>
+                  <div className="text-emerald-300 truncate" title={item.plainApiKey}>
+                    Key: {item.plainApiKey}
+                  </div>
                 </div>
               </div>
             ))}
@@ -311,21 +343,43 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                         Origem: {sec.primaryApiName} · {sec.rateLimitPerMin} req/min
                       </div>
                     </td>
-                    <td className="py-3 px-4 space-y-1">
+                    <td className="py-3 px-4 space-y-1.5">
                       <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-semibold uppercase text-slate-400 shrink-0">API</span>
                         <code
                           className="font-mono text-xs text-slate-800 block max-w-[260px] truncate"
-                          title={sec.endpointUrl}
+                          title={sec.apiBaseUrl || sec.endpointUrl}
                         >
-                          {sec.endpointUrl}
+                          {sec.apiBaseUrl || sec.endpointUrl}
                         </code>
                         <button
                           type="button"
-                          onClick={() => handleCopy(sec.endpointUrl)}
-                          aria-label={`Copiar URL de ${sec.name}`}
+                          onClick={() => handleCopy(sec.apiBaseUrl || sec.endpointUrl)}
+                          aria-label={`Copiar URL Base da API ${sec.name}`}
                           className="text-slate-400 hover:text-[#1D4ED8] shrink-0"
                         >
-                          {copiedValue === sec.endpointUrl ? (
+                          {copiedValue === (sec.apiBaseUrl || sec.endpointUrl) ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-700" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-semibold uppercase text-slate-400 shrink-0">WH</span>
+                        <code
+                          className="font-mono text-[11px] text-slate-600 block max-w-[260px] truncate"
+                          title={sec.generatedWebhookUrl || sec.webhookUrl}
+                        >
+                          {sec.generatedWebhookUrl || sec.webhookUrl}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(sec.generatedWebhookUrl || sec.webhookUrl)}
+                          aria-label={`Copiar Webhook de ${sec.name}`}
+                          className="text-slate-400 hover:text-[#1D4ED8] shrink-0"
+                        >
+                          {copiedValue === (sec.generatedWebhookUrl || sec.webhookUrl) ? (
                             <Check className="w-3.5 h-3.5 text-emerald-700" />
                           ) : (
                             <Copy className="w-3.5 h-3.5" />

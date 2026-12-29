@@ -9,11 +9,13 @@ import {
   YAxis,
 } from 'recharts';
 import { Plus, RefreshCw, Send, Zap } from 'lucide-react';
-import type { DashboardMetrics, SecondaryApiPublic } from '../shared/types';
+import type { DashboardMetrics, SecondaryApiPublic, WorkspaceBaseUrls } from '../shared/types';
+import { GeneratedBaseUrlsBar } from './GeneratedBaseUrlsBar';
 
 interface OverviewProps {
   metrics: DashboardMetrics | null;
   secondaryApis: SecondaryApiPublic[];
+  baseUrls: WorkspaceBaseUrls;
   loading: boolean;
   onRefresh: () => void;
   onNavigate: (tab: string) => void;
@@ -22,6 +24,7 @@ interface OverviewProps {
 export const DashboardOverview: React.FC<OverviewProps> = ({
   metrics,
   secondaryApis,
+  baseUrls,
   loading,
   onRefresh,
   onNavigate,
@@ -89,6 +92,9 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Generated System Base URLs */}
+      <GeneratedBaseUrlsBar baseUrls={baseUrls} />
 
       {/* Primary KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">

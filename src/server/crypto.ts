@@ -28,10 +28,11 @@ export function getEncryptionKeyStatus(): {
   };
 }
 
-export function assertEncryptionKeyReady(): void {
+export function assertEncryptionKeyReady(options?: { strict?: boolean }): void {
   const isProd = process.env['NODE_ENV'] === 'production';
+  const strict = options?.strict ?? process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] === 'true';
   const envKey = process.env['APIGRADE_ENCRYPTION_KEY']?.trim() ?? '';
-  if (isProd && envKey.length < 32) {
+  if (isProd && strict && envKey.length < 32) {
     throw new Error(
       'APIGRADE_ENCRYPTION_KEY é obrigatória em produção e deve ter pelo menos 32 caracteres. Configure-a no Secret Manager / Secrets antes de iniciar.'
     );
@@ -41,6 +42,7 @@ export function assertEncryptionKeyReady(): void {
 
 function getEncryptionKey(): Buffer {
   const isProd = process.env['NODE_ENV'] === 'production';
+  const strict = process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] === 'true';
   const envKey = process.env['APIGRADE_ENCRYPTION_KEY']?.trim() ?? '';
   const minLen = isProd ? 32 : 16;
 
@@ -53,20 +55,20 @@ function getEncryptionKey(): Buffer {
     return cachedKey;
   }
 
-  if (isProd) {
+  if (isProd && strict) {
     throw new Error(
       'APIGRADE_ENCRYPTION_KEY ausente ou demasiado curta (< 32 caracteres) em ambiente de produção.'
     );
   }
 
   if (!cachedKey) {
-    // Ephemeral fallback strictly restricted to non-production development previews
+    // Ephemeral fallback when APIGRADE_ENCRYPTION_KEY is not yet configured in the runtime environment
     cachedKey = crypto.randomBytes(32);
     cachedKeyMode = 'ephemeral_dev';
     if (!warnedEphemeral) {
       warnedEphemeral = true;
       console.warn(
-        '[ApiGrade Security] APIGRADE_ENCRYPTION_KEY não configurada no ambiente actual. A usar chave temporária de desenvolvimento (segredos não sobreviverão a reinícios).'
+        '[ApiGrade Security] APIGRADE_ENCRYPTION_KEY não configurada no ambiente actual. A usar chave temporária de sessão (configure APIGRADE_ENCRYPTION_KEY com >= 32 caracteres para persistência de segredos entre reinícios).'
       );
     }
   }
@@ -485,4 +487,14 @@ export function redactSensitiveData(input: unknown, depth = 0): unknown {
     return out;
   }
   return input;
+}
+
+export function verifyCronSecret(provided: string | undefined, expected: string | undefined): boolean {
+  const a = (provided ?? '').trim();
+  const b = (expected ?? '').trim();
+  if (!a || !b || b.length < 16) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }

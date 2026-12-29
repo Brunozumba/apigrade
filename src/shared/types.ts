@@ -6,6 +6,12 @@ export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 
 
 export type PrimaryAuthType = 'none' | 'api_key' | 'bearer' | 'basic' | 'custom_header';
 
+export interface WorkspaceBaseUrls {
+  origin: string;
+  apiBaseUrl: string;
+  webhookReceiveBaseUrl: string;
+}
+
 export interface PlanRecord {
   id: string;
   name: string;
@@ -99,6 +105,8 @@ export interface PrimaryApiPublic {
   endpoints: PrimaryApiEndpoint[];
   inboundWebhookUrl: string;
   inboundWebhookToken: string;
+  gatewayApiBaseUrl: string;
+  webhookBaseUrl: string;
   hasWebhookSigningSecret: boolean;
   webhookSecretNeedsReentry?: boolean;
   pollingEnabled: boolean;
@@ -121,7 +129,10 @@ export interface SecondaryApiPublic {
   primaryApiName: string;
   name: string;
   slug: string;
+  apiBaseUrl: string;
   endpointUrl: string;
+  webhookBaseUrl: string;
+  generatedWebhookUrl: string;
   webhookUrl: string;
   webhookIngestToken: string;
   keyPrefix: string;
@@ -145,6 +156,8 @@ export interface WebhookPublic {
   slug: string;
   direction: 'outbound' | 'inbound';
   targetUrl: string;
+  apiBaseUrl: string;
+  webhookBaseUrl: string;
   brandedWebhookUrl: string;
   generatedIngestUrl: string;
   ingestToken: string;

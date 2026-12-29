@@ -24,8 +24,10 @@ import type {
   RequestLogPublic,
   SecondaryApiPublic,
   WebhookPublic,
+  WorkspaceBaseUrls,
 } from '../shared/types';
 import { apiRequest, ApiError, copyToClipboard, formatDateTime } from '../lib/apiClient';
+import { GeneratedBaseUrlsBar } from './GeneratedBaseUrlsBar';
 
 function toClientWebhookSlug(input: string): string {
   const normalized = input
@@ -42,6 +44,7 @@ interface WebhooksViewProps {
   webhooks: WebhookPublic[];
   primaryApis: PrimaryApiPublic[];
   secondaryApis: SecondaryApiPublic[];
+  baseUrls?: WorkspaceBaseUrls;
   events: EventDefinitionPublic[];
   onRefresh: () => Promise<void>;
 }
@@ -50,6 +53,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   webhooks,
   primaryApis,
   secondaryApis,
+  baseUrls,
   events,
   onRefresh,
 }) => {
@@ -469,6 +473,8 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
         </div>
       </div>
 
+      {baseUrls && <GeneratedBaseUrlsBar baseUrls={baseUrls} />}
+
       {/* Plain-language operational strip */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -519,9 +525,24 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
+          {baseUrls && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
+              <div className="font-mono text-indigo-300 break-all">
+                URL Base da API: {baseUrls.apiBaseUrl}
+              </div>
+              <button
+                type="button"
+                onClick={() => handleCopy('rev-api-base', baseUrls.apiBaseUrl)}
+                className="text-slate-300 hover:text-white flex items-center gap-1 shrink-0"
+              >
+                {copiedKey === 'rev-api-base' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>Copiar</span>
+              </button>
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
             <div className="font-mono text-sky-300 break-all">
-              URL ApiGrade: {revealedSecret.brandedUrl}
+              URL do Webhook Gerado: {revealedSecret.brandedUrl}
             </div>
             <button
               type="button"
@@ -546,7 +567,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
             </button>
           </div>
           <div className="font-mono text-[11px] text-slate-400 break-all">
-            Endpoint activo para testes directos: {revealedSecret.liveIngestUrl}
+            URL Base de Webhooks: {baseUrls?.webhookReceiveBaseUrl || `${liveWebhookOrigin}/webhooks`}
           </div>
         </div>
       )}
@@ -672,31 +693,61 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                         </span>
                       </div>
 
-                      {/* Branded ApiGrade URL */}
-                      <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-                        <span className="text-[11px] font-medium text-slate-500 uppercase tracking-wide shrink-0">
-                          URL ApiGrade
-                        </span>
-                        <code className="font-mono text-xs text-slate-900 font-medium break-all flex-1">
-                          {wh.brandedWebhookUrl}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(`branded-${wh.id}`, wh.brandedWebhookUrl)}
-                          className="text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] flex items-center gap-1 shrink-0"
-                        >
-                          {copiedKey === `branded-${wh.id}` ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              <span>Copiado</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copiar</span>
-                            </>
-                          )}
-                        </button>
+                      {/* Generated Webhook & API Base URLs */}
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                          <span className="text-[11px] font-medium text-slate-500 uppercase tracking-wide shrink-0">
+                            URL Webhook
+                          </span>
+                          <code className="font-mono text-xs text-slate-900 font-medium break-all flex-1">
+                            {wh.brandedWebhookUrl}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(`branded-${wh.id}`, wh.brandedWebhookUrl)}
+                            className="text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] flex items-center gap-1 shrink-0"
+                          >
+                            {copiedKey === `branded-${wh.id}` ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                <span>Copiado</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Copiar</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5">
+                          <span className="text-[11px] font-medium text-slate-500 uppercase tracking-wide shrink-0">
+                            URL Base API
+                          </span>
+                          <code className="font-mono text-xs text-slate-700 break-all flex-1">
+                            {wh.apiBaseUrl || baseUrls?.apiBaseUrl || `${liveWebhookOrigin}/v1`}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopy(`api-base-${wh.id}`, wh.apiBaseUrl || baseUrls?.apiBaseUrl || `${liveWebhookOrigin}/v1`)
+                            }
+                            className="text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] flex items-center gap-1 shrink-0"
+                          >
+                            {copiedKey === `api-base-${wh.id}` ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                <span>Copiado</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Copiar</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
 
                       {wh.targetUrl && (

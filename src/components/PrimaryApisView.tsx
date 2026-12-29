@@ -16,13 +16,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { HttpMethod, PrimaryApiPublic, PrimaryAuthType } from '../shared/types';
+import type { HttpMethod, PrimaryApiPublic, PrimaryAuthType, WorkspaceBaseUrls } from '../shared/types';
 import { apiRequest, ApiError, copyToClipboard, formatDateTime } from '../lib/apiClient';
-import { syncPrimaryApiToFirestore } from '../lib/firebase';
+import { GeneratedBaseUrlsBar } from './GeneratedBaseUrlsBar';
 import { SectionGuideBanner, TermHelp } from './GlossaryAndHelp';
 
 interface PrimaryApisViewProps {
   primaryApis: PrimaryApiPublic[];
+  baseUrls?: WorkspaceBaseUrls;
   events: string[];
   onRefresh: () => Promise<void>;
   onOpenGenerator: (primary: PrimaryApiPublic) => void;
@@ -33,6 +34,7 @@ const ALL_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEA
 
 export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
   primaryApis,
+  baseUrls,
   events,
   onRefresh,
   onOpenGenerator,
@@ -229,18 +231,9 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
         await apiRequest(`/api/primary-apis/${editingId}`, { method: 'PATCH', body });
         setActionMessage('API principal actualizada com sucesso.');
       } else {
-        const res = await apiRequest<{ primaryApi: PrimaryApiPublic }>('/api/primary-apis', {
+        await apiRequest<{ primaryApi: PrimaryApiPublic }>('/api/primary-apis', {
           method: 'POST',
           body,
-        });
-        void syncPrimaryApiToFirestore({
-          id: res.primaryApi.id,
-          name: res.primaryApi.name,
-          baseUrl: res.primaryApi.baseUrl,
-          authType: res.primaryApi.authType,
-          status: res.primaryApi.status,
-          pollingEnabled: res.primaryApi.pollingEnabled,
-          pollingIntervalSec: res.primaryApi.pollingIntervalSec,
         });
         setActionMessage('API principal registada com credenciais encriptadas no servidor.');
       }
@@ -336,6 +329,8 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
           <span>Inserir Nova API</span>
         </button>
       </div>
+
+      {baseUrls && <GeneratedBaseUrlsBar baseUrls={baseUrls} />}
 
       <SectionGuideBanner
         title="Como funciona o menu Inserir API?"
@@ -534,26 +529,47 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200 text-xs">
-                <div className="min-w-0 truncate">
-                  <span className="text-slate-500 mr-1.5">
-                    Webhook Gerado (para receber eventos desta API):
-                    <TermHelp termKey="webhook-inbound" />
-                  </span>
-                  <code className="font-mono text-slate-800 ml-1">{api.inboundWebhookUrl}</code>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200 text-xs">
+                  <div className="min-w-0 truncate">
+                    <span className="text-slate-500 mr-1.5">URL Base da API Gerada (Gateway):</span>
+                    <code className="font-mono text-slate-900 ml-1">{api.gatewayApiBaseUrl}</code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await copyToClipboard(api.gatewayApiBaseUrl);
+                      setCopiedId(`api-${api.id}`);
+                      setTimeout(() => setCopiedId(null), 1500);
+                    }}
+                    className="text-[#1D4ED8] hover:text-[#1E40AF] font-medium flex items-center gap-1 shrink-0"
+                  >
+                    {copiedId === `api-${api.id}` ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedId === `api-${api.id}` ? 'Copiado' : 'Copiar URL Base API'}</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await copyToClipboard(api.inboundWebhookUrl);
-                    setCopiedId(api.id);
-                    setTimeout(() => setCopiedId(null), 1500);
-                  }}
-                  className="text-[#1D4ED8] hover:text-[#1E40AF] font-medium flex items-center gap-1 shrink-0"
-                >
-                  {copiedId === api.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedId === api.id ? 'Copiado' : 'Copiar Webhook'}</span>
-                </button>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200 text-xs">
+                  <div className="min-w-0 truncate">
+                    <span className="text-slate-500 mr-1.5">
+                      URL do Webhook Gerado (para receber eventos desta API):
+                      <TermHelp termKey="webhook-inbound" />
+                    </span>
+                    <code className="font-mono text-slate-800 ml-1">{api.inboundWebhookUrl}</code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await copyToClipboard(api.inboundWebhookUrl);
+                      setCopiedId(api.id);
+                      setTimeout(() => setCopiedId(null), 1500);
+                    }}
+                    className="text-[#1D4ED8] hover:text-[#1E40AF] font-medium flex items-center gap-1 shrink-0"
+                  >
+                    {copiedId === api.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedId === api.id ? 'Copiado' : 'Copiar Webhook'}</span>
+                  </button>
+                </div>
               </div>
             </div>
           ))}

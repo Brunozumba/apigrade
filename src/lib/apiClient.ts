@@ -1,5 +1,3 @@
-import { auth } from './firebase';
-
 const API_BASE_URL = (
   (import.meta.env?.['VITE_API_BASE_URL'] as string | undefined) || ''
 ).replace(/\/+$/, '');
@@ -28,19 +26,6 @@ export async function apiRequest<T>(
   };
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
-  }
-
-  // Attach Firebase ID Token when user is signed into Firebase Auth (enables cross-origin Hosting -> Render)
-  try {
-    const fbUser = auth.currentUser;
-    if (fbUser) {
-      const idToken = await fbUser.getIdToken();
-      if (idToken) {
-        headers['Authorization'] = `Bearer ${idToken}`;
-      }
-    }
-  } catch {
-    // Fallback gracefully to HttpOnly session cookie
   }
 
   const targetUrl = /^https?:\/\//i.test(path) ? path : `${API_BASE_URL}${path}`;

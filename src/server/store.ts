@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type {
@@ -23,7 +24,6 @@ import type {
 } from '../shared/types.ts';
 import { canDecryptSecret, encryptSecret, hashPassword, maskSecretHint } from './crypto.ts';
 import { buildBrandedWebhookUrls, slugifyWebhookSlug } from './engine.ts';
-import { FirestoreStateSync, getFirebaseAdminContext } from './firestoreAdapter.ts';
 
 export interface UserInternal {
   id: string;
@@ -429,18 +429,8 @@ function createInitialState(): DatabaseState {
   };
 }
 
-export function assertProductionPersistenceAvailable(
-  persistenceContext: unknown,
-  env: Record<string, string | undefined> = process.env
-): void {
-  if (!persistenceContext && env['NODE_ENV'] === 'production') {
-    throw new Error('Persistência de produção indisponível: configure FIREBASE_SERVICE_ACCOUNT_BASE64 e confirme o acesso ao Firestore antes de iniciar o ApiGrade.');
-  }
-}
-
 class ApiGradeStore {
   public state: DatabaseState;
-  private firestoreSync: FirestoreStateSync | null = null;
   private initialized = false;
 
   constructor() {
@@ -451,63 +441,20 @@ class ApiGradeStore {
   public async init(): Promise<void> {
     if (this.initialized) return;
     this.initialized = true;
-
-    try {
-      const ctx = getFirebaseAdminContext();
-      assertProductionPersistenceAvailable(ctx);
-      if (!ctx) {
-        console.log('[ApiGrade Store] Modo local (.apigrade-data/state.json) — configure FIREBASE_SERVICE_ACCOUNT_BASE64 para persistência Firestore.');
-        return;
-      }
-
-      const sync = new FirestoreStateSync(ctx);
-      const loaded = await sync.loadState(createInitialState());
-      this.firestoreSync = sync;
-
-      if (loaded.hasRemoteData) {
-        this.state = loaded.state;
-        console.log(
-          `[ApiGrade Store] Firestore activo (${ctx.projectId}/${ctx.databaseId}) — ${this.state.users.length} utilizador(es), ${this.state.primaryApis.length} API(s) principal(is), ${this.state.webhooks.length} webhook(s).`
-        );
-      } else {
-        // Initialize base plans/system events in Firestore without overwriting existing data
-        this.state = createInitialState();
-        this.bootstrapAdminFromEnvIfConfigured();
-        await sync.commitDiff(this.state);
-        console.log(
-          `[ApiGrade Store] Firestore inicializado (${ctx.projectId}/${ctx.databaseId}) com planos e eventos base.`
-        );
-      }
-      this.state.notifications ??= [];
-      this.state.contentPages ??= [];
-      this.state.pageViews ??= [];
-      this.bootstrapAdminFromEnvIfConfigured();
-    } catch (err) {
-      if (process.env['NODE_ENV'] === 'production') {
-        throw err;
-      }
-      console.error('[ApiGrade Store] Falha ao inicializar Firestore; a manter fallback local em desenvolvimento:', err);
-    }
+    this.state.notifications ??= [];
+    this.state.contentPages ??= [];
+    this.state.pageViews ??= [];
+    this.bootstrapAdminFromEnvIfConfigured();
   }
 
   public getPersistenceStatus(): {
-    mode: 'firestore' | 'local_json';
-    projectId?: string;
-    databaseId?: string;
-    trackedDocuments?: number;
-    totalWritesThisProcess?: number;
-    lastSyncedAt?: string | null;
+    mode: 'local_json';
   } {
-    if (this.firestoreSync) {
-      return this.firestoreSync.getDiagnostics();
-    }
     return { mode: 'local_json' };
   }
 
   public async flush(): Promise<void> {
-    if (this.firestoreSync) {
-      await this.firestoreSync.flush();
-    }
+    this.save();
   }
 
   public exportStateSnapshot(): { json: string; sha256: string } {
@@ -589,19 +536,25 @@ class ApiGradeStore {
   }
 
   public save(): void {
-    if (this.firestoreSync) {
-      void this.firestoreSync.enqueueSync(this.state);
-      return;
-    }
+    const serialized = JSON.stringify(this.state, null, 2);
     try {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
       const tmp = `${DATA_FILE}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
+      fs.writeFileSync(tmp, serialized, 'utf8');
       fs.renameSync(tmp, DATA_FILE);
     } catch (err) {
-      console.error('Failed to persist ApiGrade state:', err);
+      try {
+        const fallbackDir = path.join(os.tmpdir(), 'apigrade-data');
+        const fallbackFile = path.join(fallbackDir, 'state.json');
+        if (!fs.existsSync(fallbackDir)) {
+          fs.mkdirSync(fallbackDir, { recursive: true });
+        }
+        fs.writeFileSync(fallbackFile, serialized, 'utf8');
+      } catch {
+        console.error('Failed to persist ApiGrade state:', err);
+      }
     }
   }
 
@@ -646,6 +599,9 @@ class ApiGradeStore {
   }
 
   public toPublicPrimaryApi(api: PrimaryApiInternal, baseOrigin: string): PrimaryApiPublic {
+    const cleanOrigin = baseOrigin.trim().replace(/\/+$/, '');
+    const customOrigin = (process.env['PUBLIC_WEBHOOK_ORIGIN'] ?? '').trim().replace(/\/+$/, '');
+    const activeOrigin = customOrigin && /^https?:\/\//i.test(customOrigin) ? customOrigin : cleanOrigin;
     const secondaryCount = this.state.secondaryApis.filter((s) => s.primaryApiId === api.id).length;
     return {
       id: api.id,
@@ -663,8 +619,10 @@ class ApiGradeStore {
       defaultParams: { ...api.defaultParams },
       defaultPayload: api.defaultPayload,
       endpoints: api.endpoints.map((e) => ({ ...e })),
-      inboundWebhookUrl: `${baseOrigin}/api/webhooks/ingest/${api.inboundWebhookToken}`,
+      inboundWebhookUrl: `${activeOrigin}/api/webhooks/ingest/${api.inboundWebhookToken}`,
       inboundWebhookToken: api.inboundWebhookToken,
+      gatewayApiBaseUrl: `${activeOrigin}/v1`,
+      webhookBaseUrl: `${activeOrigin}/webhooks`,
       hasWebhookSigningSecret: Boolean(api.webhookSigningSecretEncrypted),
       webhookSecretNeedsReentry:
         Boolean(api.webhookSigningSecretEncrypted) && !canDecryptSecret(api.webhookSigningSecretEncrypted),
@@ -683,7 +641,11 @@ class ApiGradeStore {
   }
 
   public toPublicSecondaryApi(sec: SecondaryApiInternal, baseOrigin: string): SecondaryApiPublic {
+    const cleanOrigin = baseOrigin.trim().replace(/\/+$/, '');
+    const customOrigin = (process.env['PUBLIC_WEBHOOK_ORIGIN'] ?? '').trim().replace(/\/+$/, '');
+    const activeOrigin = customOrigin && /^https?:\/\//i.test(customOrigin) ? customOrigin : cleanOrigin;
     const parent = this.state.primaryApis.find((p) => p.id === sec.primaryApiId);
+    const endpointUrl = `${activeOrigin}/v1/${sec.slug}`;
     return {
       id: sec.id,
       ownerId: sec.ownerId,
@@ -691,8 +653,11 @@ class ApiGradeStore {
       primaryApiName: parent?.name ?? 'API Principal',
       name: sec.name,
       slug: sec.slug,
-      endpointUrl: `${baseOrigin}/v1/${sec.slug}`,
-      webhookUrl: `${baseOrigin}/api/webhooks/ingest/${sec.webhookIngestToken}`,
+      apiBaseUrl: endpointUrl,
+      endpointUrl,
+      webhookBaseUrl: `${activeOrigin}/webhooks`,
+      generatedWebhookUrl: `${activeOrigin}/webhooks/${sec.slug}`,
+      webhookUrl: `${activeOrigin}/api/webhooks/ingest/${sec.webhookIngestToken}`,
       webhookIngestToken: sec.webhookIngestToken,
       keyPrefix: sec.keyPrefix,
       status: sec.status,
@@ -710,10 +675,16 @@ class ApiGradeStore {
   }
 
   public toPublicWebhook(wh: WebhookInternal, baseOrigin: string): WebhookPublic {
+    const cleanOrigin = baseOrigin.trim().replace(/\/+$/, '');
+    const customOrigin = (process.env['PUBLIC_WEBHOOK_ORIGIN'] ?? '').trim().replace(/\/+$/, '');
+    const activeOrigin = customOrigin && /^https?:\/\//i.test(customOrigin) ? customOrigin : cleanOrigin;
     const slug = wh.slug || slugifyWebhookSlug(wh.name);
     const urls = buildBrandedWebhookUrls(slug, baseOrigin);
     const parent = wh.parentWebhookId
       ? this.state.webhooks.find((item) => item.id === wh.parentWebhookId) ?? null
+      : null;
+    const linkedSecondary = wh.secondaryApiId
+      ? this.state.secondaryApis.find((s) => s.id === wh.secondaryApiId) ?? null
       : null;
     const variantsCount = this.state.webhooks.filter((item) => item.parentWebhookId === wh.id).length;
     return {
@@ -723,6 +694,8 @@ class ApiGradeStore {
       slug,
       direction: wh.direction,
       targetUrl: wh.targetUrl,
+      apiBaseUrl: linkedSecondary ? `${activeOrigin}/v1/${linkedSecondary.slug}` : `${activeOrigin}/v1`,
+      webhookBaseUrl: `${activeOrigin}/webhooks`,
       brandedWebhookUrl: urls.brandedWebhookUrl,
       generatedIngestUrl: urls.liveIngestUrl,
       ingestToken: wh.ingestToken,

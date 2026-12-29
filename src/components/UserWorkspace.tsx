@@ -27,6 +27,7 @@ import type {
   SecondaryApiPublic,
   UserPublic,
   WebhookPublic,
+  WorkspaceBaseUrls,
 } from '../shared/types';
 import { apiRequest } from '../lib/apiClient';
 import { DashboardOverview } from './OverviewAndAnalytics';
@@ -93,6 +94,20 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
   const [deliveries, setDeliveries] = useState<DeliveryLogPublic[]>([]);
   const [requestLogs, setRequestLogs] = useState<RequestLogPublic[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogPublic[]>([]);
+  const [baseUrls, setBaseUrls] = useState<WorkspaceBaseUrls>(() => {
+    const envBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '');
+    const fallbackOrigin =
+      envBase && /^https?:\/\//i.test(envBase)
+        ? envBase
+        : typeof window !== 'undefined' && window.location?.origin
+          ? window.location.origin.replace(/\/+$/, '')
+          : '';
+    return {
+      origin: fallbackOrigin,
+      apiBaseUrl: `${fallbackOrigin}/v1`,
+      webhookReceiveBaseUrl: `${fallbackOrigin}/webhooks`,
+    };
+  });
   const [loading, setLoading] = useState(true);
 
   const [preselectedPrimary, setPreselectedPrimary] = useState<PrimaryApiPublic | null>(null);
@@ -101,7 +116,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
   const refreshData = useCallback(async () => {
     setLoading(true);
     try {
-      const [dash, pri, sec, wh, ev, dlv, reqs, aud] = await Promise.all([
+      const [dash, pri, sec, wh, ev, dlv, reqs, aud, urls] = await Promise.all([
         apiRequest<{ metrics: DashboardMetrics }>('/api/dashboard'),
         apiRequest<{ primaryApis: PrimaryApiPublic[] }>('/api/primary-apis'),
         apiRequest<{ secondaryApis: SecondaryApiPublic[] }>('/api/secondary-apis'),
@@ -110,6 +125,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
         apiRequest<{ deliveries: DeliveryLogPublic[] }>('/api/deliveries'),
         apiRequest<{ requestLogs: RequestLogPublic[] }>('/api/request-logs'),
         apiRequest<{ auditLogs: AuditLogPublic[] }>('/api/audit-logs'),
+        apiRequest<WorkspaceBaseUrls>('/api/workspace/base-urls'),
       ]);
       setMetrics(dash.metrics);
       setPrimaryApis(pri.primaryApis);
@@ -119,6 +135,9 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
       setDeliveries(dlv.deliveries);
       setRequestLogs(reqs.requestLogs);
       setAuditLogs(aud.auditLogs);
+      if (urls?.apiBaseUrl && urls?.webhookReceiveBaseUrl) {
+        setBaseUrls(urls);
+      }
     } finally {
       setLoading(false);
     }
@@ -257,6 +276,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
             <DashboardOverview
               metrics={metrics}
               secondaryApis={secondaryApis}
+              baseUrls={baseUrls}
               loading={loading}
               onRefresh={refreshData}
               onNavigate={(t) => setActiveTab(t as NavTab)}
@@ -266,6 +286,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
           {(activeTab === 'primary-apis' || activeTab === 'integrations') && (
             <PrimaryApisView
               primaryApis={primaryApis}
+              baseUrls={baseUrls}
               events={eventNames}
               onRefresh={refreshData}
               onOpenGenerator={handleOpenGenerator}
@@ -277,6 +298,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
               mode={activeTab === 'api-keys' ? 'keys' : 'secondary'}
               primaryApis={primaryApis}
               secondaryApis={secondaryApis}
+              baseUrls={baseUrls}
               events={eventNames}
               preselectedPrimary={preselectedPrimary}
               onClearPreselected={() => setPreselectedPrimary(null)}
@@ -290,6 +312,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
               webhooks={webhooks}
               primaryApis={primaryApis}
               secondaryApis={secondaryApis}
+              baseUrls={baseUrls}
               events={events}
               onRefresh={refreshData}
             />

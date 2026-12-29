@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import path from 'node:path';
@@ -7,7 +8,14 @@ import type { HttpMethod } from './src/shared/types.ts';
 import { registerAuthRoutes } from './src/server/authRoutes.ts';
 import { registerWorkspaceRoutes } from './src/server/workspaceRoutes.ts';
 import { registerAdminRoutes } from './src/server/adminRoutes.ts';
-import { assertEncryptionKeyReady, decryptSecret, verifyHmacSignature, verifyTokenHash } from './src/server/crypto.ts';
+import {
+  assertEncryptionKeyReady,
+  decryptSecret,
+  getEncryptionKeyStatus,
+  verifyCronSecret,
+  verifyHmacSignature,
+  verifyTokenHash,
+} from './src/server/crypto.ts';
 import {
   dispatchEvent,
   processCronTick,
@@ -15,23 +23,18 @@ import {
   runPollingForPrimaryApi,
 } from './src/server/dispatcher.ts';
 import { SlidingWindowRateLimiter } from './src/server/engine.ts';
-import { verifyCronSecret } from './src/server/firestoreAdapter.ts';
 import { store } from './src/server/store.ts';
 
 const PORT = Number(process.env['PORT']) || 3000;
 const gatewayRateLimiter = new SlidingWindowRateLimiter();
 
 function getAllowedOrigins(): Set<string> {
-  const defaults = [
-    'https://apigrade-001.web.app',
-    'https://apigrade-001.firebaseapp.com',
-  ];
   const configured = (process.env['ALLOWED_ORIGINS'] ?? '')
     .split(',')
     .map((s) => s.trim().replace(/\/+$/, ''))
     .filter(Boolean);
   const appUrl = (process.env['APP_URL'] ?? '').trim().replace(/\/+$/, '');
-  const all = [...defaults, ...configured];
+  const all = [...configured];
   if (appUrl && /^https?:\/\//i.test(appUrl) && !appUrl.includes('MY_APP_URL')) {
     all.push(appUrl);
   }
@@ -47,7 +50,7 @@ async function startServer() {
 
   const allowedOrigins = getAllowedOrigins();
 
-  // Strict CORS for Firebase Hosting -> Render Free cross-origin requests
+  // Strict CORS for configured origins
   app.use((req, res, next) => {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
     if (origin && (allowedOrigins.has(origin) || process.env['NODE_ENV'] !== 'production')) {
@@ -86,13 +89,15 @@ async function startServer() {
     next();
   });
 
-  // Healthcheck (used by Render Free health check & uptime probes)
+  // Healthcheck (used by Cloud Run / Render health checks & uptime probes)
   app.get('/api/health', (_req, res) => {
     const persistence = store.getPersistenceStatus();
+    const encryption = getEncryptionKeyStatus();
     res.json({
       status: 'ok',
       service: 'ApiGrade',
       persistence: persistence.mode,
+      encryption: encryption.mode,
       timestamp: new Date().toISOString(),
     });
   });
@@ -205,7 +210,9 @@ async function startServer() {
     const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? JSON.stringify(req.body ?? {});
 
     const primary = store.state.primaryApis.find((p) => p.inboundWebhookToken === token);
-    const secondary = store.state.secondaryApis.find((s) => s.webhookIngestToken === token);
+    const secondary = store.state.secondaryApis.find(
+      (s) => s.webhookIngestToken === token || s.slug === normalizedToken
+    );
     const webhook = store.state.webhooks.find(
       (w) =>
         w.slug === normalizedToken ||
@@ -409,18 +416,32 @@ async function startServer() {
     const webhook = store.state.webhooks.find(
       (w) => w.slug === normalized || w.ingestToken === token || w.ingestToken === normalized
     );
-    if (!webhook) {
-      res.status(404).json({ ok: false, error: 'Endpoint de Webhook não encontrado.' });
+    if (webhook) {
+      res.json({
+        ok: true,
+        service: 'ApiGrade Webhook Endpoint',
+        slug: webhook.slug || webhook.ingestToken,
+        status: webhook.status,
+        authType: webhook.authType,
+        securityRequired: webhook.authType !== 'none',
+      });
       return;
     }
-    res.json({
-      ok: true,
-      service: 'ApiGrade Webhook Endpoint',
-      slug: webhook.slug || webhook.ingestToken,
-      status: webhook.status,
-      authType: webhook.authType,
-      securityRequired: webhook.authType !== 'none',
-    });
+    const secondary = store.state.secondaryApis.find(
+      (s) => s.slug === normalized || s.webhookIngestToken === token
+    );
+    if (secondary) {
+      res.json({
+        ok: true,
+        service: 'ApiGrade Secondary API Webhook Endpoint',
+        slug: secondary.slug,
+        status: secondary.status,
+        authType: 'hmac',
+        securityRequired: false,
+      });
+      return;
+    }
+    res.status(404).json({ ok: false, error: 'Endpoint de Webhook não encontrado.' });
   });
 
   app.all('/webhooks/:ingestToken', handleWebhookIngest);
@@ -455,9 +476,14 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
+    const indexHtml = path.join(distDir, 'index.html');
     app.use(express.static(distDir));
     app.get(/^\/(?!api\/|v1\/|webhooks\/).*/, (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      if (fs.existsSync(indexHtml)) {
+        res.sendFile(indexHtml);
+      } else {
+        res.status(503).send('ApiGrade frontend build não encontrado. Execute npm run build.');
+      }
     });
   }
 
@@ -465,7 +491,7 @@ async function startServer() {
     console.log(`ApiGrade server running on http://0.0.0.0:${PORT}`);
   });
 
-  // Graceful shutdown: flush any pending Firestore WriteBatch before Render Free spin-down/deploy
+  // Graceful shutdown: flush state before exit
   const gracefulShutdown = async (signal: string) => {
     console.log(`[ApiGrade] Sinal ${signal} recebido — a sincronizar persistência...`);
     try {
