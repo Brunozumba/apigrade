@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, CheckCircle2, KeyRound, Lock, LockKeyhole, Mail, ShieldCheck, Webhook } from 'lucide-react';
+import { ArrowRight, CheckCircle2, KeyRound, Lock, Mail, Webhook } from 'lucide-react';
 import type { OnboardingProvisionBundle, UserPublic } from '../shared/types';
 import { apiRequest, ApiError } from '../lib/apiClient';
 import { authClient } from '../lib/authClient';
@@ -662,11 +662,11 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
           <button
             type="button"
             onClick={onNavigateAdmin}
-            aria-label="Acesso administrativo"
-            title="Acesso administrativo"
-            className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
+            aria-label="ApiGrade"
+            title="ApiGrade"
+            className="p-1.5 rounded-lg opacity-80 hover:opacity-100 hover:bg-slate-100 transition-all cursor-pointer"
           >
-            <LockKeyhole className="w-4 h-4" />
+            <img src="/icon.svg" alt="ApiGrade" className="w-5 h-5 rounded" />
           </button>
         </div>
       </footer>

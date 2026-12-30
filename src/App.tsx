@@ -6,10 +6,11 @@ import { AuthViews } from './components/AuthViews';
 import { UserWorkspace } from './components/UserWorkspace';
 import { AdminConsole, AdminLoginView } from './components/AdminConsole';
 import { UserCommunications } from './components/UserCommunications';
-import { LockKeyhole, Cookie } from 'lucide-react';
+import { Cookie } from 'lucide-react';
 import { CmsPageView } from './components/CmsPageView';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { LandingPage } from './components/LandingPage';
 
 function getPathInfo() {
   const path = window.location.pathname;
@@ -103,7 +104,8 @@ export default function App() {
 
     const routeTitles: Record<string, string> = {
       '/': 'ApiGrade — Gestão Segura de APIs, Webhooks e Eventos',
-      '/login': 'Entrar ou Criar Conta — ApiGrade',
+      '/login': 'Entrar — ApiGrade',
+      '/register': 'Criar Conta — ApiGrade',
       '/dashboard': 'Painel do Utilizador — ApiGrade',
       '/admin': 'Consola Administrativa — ApiGrade',
       '/admin/login': 'Acesso Administrativo — ApiGrade',
@@ -186,15 +188,36 @@ export default function App() {
                   >
                     <Cookie className="h-4 w-4" />
                   </button>
-                  <button type="button" onClick={() => navigate('/admin/login')} aria-label="Acesso administrativo" title="Acesso administrativo" className="rounded-full border border-slate-200 bg-white/90 p-2 text-slate-400 shadow-sm hover:text-slate-700">
-                    <LockKeyhole className="h-4 w-4" />
+                  <button
+                    type="button"
+                    onClick={() => navigate('/admin/login')}
+                    aria-label="ApiGrade"
+                    title="ApiGrade"
+                    className="rounded-lg border border-slate-200 bg-white/90 p-1.5 shadow-sm hover:bg-white transition-colors cursor-pointer"
+                  >
+                    <img src="/icon.svg" alt="ApiGrade" className="h-5 w-5 rounded" />
                   </button>
                 </footer>
               </>
+            ) : route === '/' ? (
+              <LandingPage
+                onGetStarted={() => navigate('/register')}
+                onLogin={() => navigate('/login')}
+                onNavigate={navigate}
+                onAdminAccess={() => navigate('/admin/login')}
+              />
             ) : (
               <>
                 <AuthViews
-                  initialMode={route === '/verify-email' ? 'verify' : route === '/reset-password' ? 'reset' : 'login'}
+                  initialMode={
+                    route === '/register'
+                      ? 'register'
+                      : route === '/verify-email'
+                      ? 'verify'
+                      : route === '/reset-password'
+                      ? 'reset'
+                      : 'login'
+                  }
                   initialToken={queryToken}
                   onAuthenticated={(u, bundle) => {
                     setUser(u);
