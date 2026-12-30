@@ -221,6 +221,41 @@ export function signHmacPayload(
   };
 }
 
+function parseWebhookTimestamp(rawValue: string): { valid: true; raw: string; sec: number } | { valid: false } {
+  const raw = rawValue.trim();
+  if (!raw) return { valid: false };
+
+  if (/^-?\d+(\.\d+)?$/.test(raw)) {
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num <= 0) return { valid: false };
+    // >= 1e12 unambiguously indicates Unix epoch milliseconds (dates >= 2001-09-09)
+    const sec = num >= 1e12 ? Math.floor(num / 1000) : Math.floor(num);
+    return { valid: true, raw, sec };
+  }
+
+  const parsedMs = Date.parse(raw);
+  if (!Number.isFinite(parsedMs) || parsedMs <= 0) {
+    return { valid: false };
+  }
+  return { valid: true, raw, sec: Math.floor(parsedMs / 1000) };
+}
+
+function decodeHmacDigest(rawDigest: string): Buffer | null {
+  const clean = rawDigest.trim();
+  if (!clean) return null;
+  if (/^[a-f0-9]{64}$/i.test(clean)) {
+    const buf = Buffer.from(clean, 'hex');
+    return buf.length === 32 ? buf : null;
+  }
+  // Support standard or URL-safe Base64 SHA-256 digests (32 bytes = 43-44 chars)
+  if (/^[A-Za-z0-9+/=_-]{43,44}$/.test(clean)) {
+    const normalized = clean.replace(/-/g, '+').replace(/_/g, '/');
+    const buf = Buffer.from(normalized, 'base64');
+    return buf.length === 32 ? buf : null;
+  }
+  return null;
+}
+
 export function verifyHmacSignature(
   secret: string,
   payloadString: string,
@@ -230,28 +265,60 @@ export function verifyHmacSignature(
   timestampHeader?: string
 ): { valid: boolean; reason?: string } {
   if (!signatureHeader) return { valid: false, reason: 'Assinatura HMAC ausente.' };
-  const parts = Object.fromEntries(
-    signatureHeader
-      .split(',')
-      .map((kv) => kv.trim().split('='))
-      .filter((pair) => pair.length === 2)
-  );
-  const timestampValue = parts['t'] || timestampHeader;
-  const signatureValue = parts['v1'] || parts['sha256'] || signatureHeader.trim().replace(/^sha256=/i, '');
-  const hasTimestamp = Boolean(timestampValue);
-  const timestamp = Number(timestampValue);
-  if (hasTimestamp && (!Number.isFinite(timestamp) || Math.abs(nowSec - timestamp) > maxSkewSec)) {
-    return { valid: false, reason: 'Timestamp ausente, inválido ou expirado (protecção contra replay attack).' };
+
+  const parts: Record<string, string> = {};
+  for (const segment of signatureHeader.split(',')) {
+    const trimmed = segment.trim();
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = trimmed.slice(0, eqIdx).trim().toLowerCase();
+    const val = trimmed.slice(eqIdx + 1).trim();
+    if (key && val) parts[key] = val;
   }
-  const candidates = hasTimestamp
-    ? [crypto.createHmac('sha256', secret).update(`${timestamp}.${payloadString}`).digest('hex'), crypto.createHmac('sha256', secret).update(payloadString).digest('hex')]
-    : [crypto.createHmac('sha256', secret).update(payloadString).digest('hex')];
-  const candidateBuf = Buffer.from(signatureValue, 'hex');
-  if (candidateBuf.length !== 32 || !/^[a-f0-9]{64}$/i.test(signatureValue)) {
+
+  const rawTimestampValue = parts['t'] || timestampHeader?.trim() || '';
+  const signatureValue =
+    parts['v1'] ||
+    parts['sha256'] ||
+    parts['hmac-sha256'] ||
+    signatureHeader.trim().replace(/^(?:hmac-)?sha256=/i, '').trim();
+
+  const hasTimestamp = Boolean(rawTimestampValue);
+  let parsedTimestamp: { valid: true; raw: string; sec: number } | null = null;
+  if (hasTimestamp) {
+    const parsed = parseWebhookTimestamp(rawTimestampValue);
+    if (!parsed.valid) {
+      return {
+        valid: false,
+        reason: 'Timestamp inválido (formato não reconhecido — protecção contra replay attack).',
+      };
+    }
+    if (Math.abs(nowSec - parsed.sec) > maxSkewSec) {
+      return {
+        valid: false,
+        reason: 'Timestamp expirado (diferença superior ao limite de segurança — protecção contra replay attack).',
+      };
+    }
+    parsedTimestamp = parsed;
+  }
+
+  const candidateBuf = decodeHmacDigest(signatureValue);
+  if (!candidateBuf) {
     return { valid: false, reason: 'Formato de assinatura HMAC inválido.' };
   }
-  const valid = candidates.some((expected) => {
-    const expectedBuf = Buffer.from(expected, 'hex');
+
+  const payloadCandidates = parsedTimestamp
+    ? Array.from(
+        new Set([
+          `${parsedTimestamp.raw}.${payloadString}`,
+          `${parsedTimestamp.sec}.${payloadString}`,
+          payloadString,
+        ])
+      )
+    : [payloadString];
+
+  const valid = payloadCandidates.some((signedPayload) => {
+    const expectedBuf = crypto.createHmac('sha256', secret).update(signedPayload).digest();
     return candidateBuf.length === expectedBuf.length && crypto.timingSafeEqual(candidateBuf, expectedBuf);
   });
   return valid ? { valid: true } : { valid: false, reason: 'Assinatura HMAC não corresponde.' };

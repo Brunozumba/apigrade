@@ -545,13 +545,29 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     }
 
     // Mandatory signature / token verification based on endpoint configuration
-    const sigHeader =
-      (typeof req.headers['x-apigrade-signature'] === 'string' && req.headers['x-apigrade-signature'].trim()) ||
-      (typeof req.headers['x-webhook-signature'] === 'string' && req.headers['x-webhook-signature'].trim()) ||
-      (typeof req.headers['x-hub-signature-256'] === 'string' && req.headers['x-hub-signature-256'].trim()) ||
-      (typeof req.headers['x-signature'] === 'string' && req.headers['x-signature'].trim()) ||
-      (typeof req.headers['x-momenu-signature'] === 'string' && req.headers['x-momenu-signature'].trim()) ||
-      '';
+    const getFirstHeader = (names: string[]): string => {
+      for (const name of names) {
+        const val = req.headers[name];
+        if (typeof val === 'string' && val.trim()) return val.trim();
+      }
+      return '';
+    };
+
+    const sigHeader = getFirstHeader([
+      'x-apigrade-signature',
+      'x-webhook-signature',
+      'webhook-signature',
+      'x-hub-signature-256',
+      'x-signature',
+      'x-momenu-signature',
+    ]);
+    const timestampHeader = getFirstHeader([
+      'x-webhook-timestamp',
+      'webhook-timestamp',
+      'x-apigrade-timestamp',
+      'x-momenu-timestamp',
+      'x-timestamp',
+    ]);
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
 
     if (primary?.webhookSigningSecretEncrypted) {
@@ -570,8 +586,31 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
         res.status(401).json({ error: 'Assinatura HMAC obrigatória em falta (cabeçalho X-ApiGrade-Signature).' });
         return;
       }
-      const check = verifyHmacSignature(secret, rawBody, sigHeader, 300, Math.floor(Date.now() / 1000), typeof req.headers['x-webhook-timestamp'] === 'string' ? req.headers['x-webhook-timestamp'] : undefined);
+      const check = verifyHmacSignature(
+        secret,
+        rawBody,
+        sigHeader,
+        300,
+        Math.floor(Date.now() / 1000),
+        timestampHeader || undefined
+      );
       if (!check.valid) {
+        logger.warn('Inbound primary webhook HMAC verification failed', {
+          endpoint: `/webhooks/${normalizedToken}`,
+          meta: {
+            reason: check.reason,
+            hasTimestampHeader: Boolean(timestampHeader),
+            timestampKind: !timestampHeader
+              ? 'none'
+              : /^\d{13,}$/.test(timestampHeader)
+              ? 'ms'
+              : /^\d{9,11}$/.test(timestampHeader)
+              ? 'sec'
+              : Number.isFinite(Date.parse(timestampHeader))
+              ? 'iso'
+              : 'unknown',
+          },
+        });
         res.status(401).json({ error: check.reason ?? 'Assinatura HMAC inválida.' });
         return;
       }
@@ -597,9 +636,25 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
         sigHeader,
         300,
         Math.floor(Date.now() / 1000),
-        typeof req.headers['x-webhook-timestamp'] === 'string' ? req.headers['x-webhook-timestamp'] : undefined
+        timestampHeader || undefined
       );
       if (!check.valid) {
+        logger.warn('Inbound webhook HMAC verification failed', {
+          endpoint: `/webhooks/${webhook.slug || normalizedToken}`,
+          meta: {
+            reason: check.reason,
+            hasTimestampHeader: Boolean(timestampHeader),
+            timestampKind: !timestampHeader
+              ? 'none'
+              : /^\d{13,}$/.test(timestampHeader)
+              ? 'ms'
+              : /^\d{9,11}$/.test(timestampHeader)
+              ? 'sec'
+              : Number.isFinite(Date.parse(timestampHeader))
+              ? 'iso'
+              : 'unknown',
+          },
+        });
         res.status(401).json({ error: check.reason ?? 'Assinatura HMAC inválida.' });
         return;
       }

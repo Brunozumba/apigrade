@@ -369,3 +369,108 @@ test('user account email change, billing honesty (pending for paid plans without
   const meAfterDelete = await reqJson('/api/auth/me', { cookie: userCookie });
   assert.equal(meAfterDelete.data.authenticated, false);
 });
+
+test('POST /webhooks/:slug accepts MoMenu webhook.test with ISO 8601 & ms timestamps, deduplicates redelivery, and rejects expired timestamps', async () => {
+  const { createHmac } = await import('node:crypto');
+  const { createApp } = await import('../../server.ts');
+
+  const secret = 'whsec_momenu_integration_test_999';
+  const slug = 'momenu-test-hook';
+  const now = new Date().toISOString();
+  store.state.webhooks.push({
+    id: 'wh_momenu_test_1',
+    ownerId: 'usr_momenu_owner',
+    primaryApiId: null,
+    secondaryApiId: null,
+    name: 'MoMenu Test',
+    slug,
+    ingestToken: slug,
+    targetUrl: '',
+    authType: 'hmac',
+    authHeaderName: 'X-Webhook-Signature',
+    signingSecretEncrypted: cryptoMod.encryptSecret(secret),
+    signingSecretHint: 'whse••••999',
+    subscribedEvents: ['*'],
+    status: 'active',
+    maxRetries: 3,
+    timeoutMs: 5000,
+    deliveryCount: 0,
+    failureCount: 0,
+    lastDeliveredAt: null,
+    lastStatusCode: null,
+    createdAt: now,
+    updatedAt: now,
+  } as any);
+
+  const app = createApp({ serveStaticFrontend: false });
+  const whServer = app.listen(0, '127.0.0.1');
+  try {
+    await new Promise<void>((resolve) => whServer.once('listening', resolve));
+    const whPort = (whServer.address() as AddressInfo).port;
+    const url = `http://127.0.0.1:${whPort}/webhooks/${slug}`;
+
+    const sentAtIso = new Date().toISOString();
+    const body = JSON.stringify({
+      event: 'webhook.test',
+      test: true,
+      merchantTransactionId: 'TEST-DB712E4E',
+      ekwanzaTransactionId: null,
+      operationStatus: 'test',
+      operationData: { status: 'test' },
+      message: 'Evento de teste enviado a partir do portal MoMenu. Responda 2xx e não o trate como pagamento.',
+      sentAt: sentAtIso,
+    });
+    const sigHex = createHmac('sha256', secret).update(body).digest('hex');
+
+    // 1. ISO 8601 timestamp header -> 202 Accepted
+    const resIso = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-webhook-id': 'test-db712e4e-760e-44eb-b132-f4af9bb6a796',
+        'x-webhook-timestamp': sentAtIso,
+        'x-webhook-signature': `sha256=${sigHex}`,
+      },
+      body,
+    });
+    assert.equal(resIso.status, 202);
+    const jsonIso = (await resIso.json()) as Record<string, any>;
+    assert.equal(jsonIso.ok, true);
+    assert.equal(jsonIso.test, true);
+    assert.equal(jsonIso.deduplicated, false);
+
+    // 2. Millisecond timestamp redelivery with same x-webhook-id -> 202 Accepted & deduplicated: true
+    const resMsRedelivery = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-webhook-id': 'test-db712e4e-760e-44eb-b132-f4af9bb6a796',
+        'x-webhook-redelivery': 'true',
+        'x-webhook-timestamp': String(Date.now()),
+        'x-momenu-signature': sigHex,
+      },
+      body,
+    });
+    assert.equal(resMsRedelivery.status, 202);
+    const jsonMs = (await resMsRedelivery.json()) as Record<string, any>;
+    assert.equal(jsonMs.ok, true);
+    assert.equal(jsonMs.deduplicated, true);
+
+    // 3. Expired timestamp (> 300s ago) -> 401 Rejected (replay protection strictly active)
+    const expiredIso = new Date(Date.now() - 10 * 60_000).toISOString();
+    const resExpired = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-webhook-id': 'test-expired-evt',
+        'x-webhook-timestamp': expiredIso,
+        'x-webhook-signature': `sha256=${sigHex}`,
+      },
+      body,
+    });
+    assert.equal(resExpired.status, 401);
+  } finally {
+    await new Promise<void>((resolve) => whServer.close(() => resolve()));
+  }
+});
+

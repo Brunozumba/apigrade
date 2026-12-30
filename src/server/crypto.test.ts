@@ -253,6 +253,44 @@ test('HMAC verifier accepts common sha256= provider signatures over the raw requ
   assert.equal(verifyHmacSignature(secret, body + ' ', `sha256=${digest}`).valid, false);
 });
 
+test('HMAC verifier supports milliseconds and ISO 8601 timestamps plus base64 digests while enforcing replay window', () => {
+  const secret = 'momenu_test_secret_456';
+  const nowSec = 1_798_665_333;
+  const nowMs = nowSec * 1000 + 398;
+  const iso = new Date(nowMs).toISOString();
+  const body = JSON.stringify({
+    event: 'webhook.test',
+    test: true,
+    merchantTransactionId: 'TEST-DB712E4E',
+    sentAt: iso,
+  });
+
+  // Milliseconds timestamp with raw-body signature
+  const rawDigestHex = createHmac('sha256', secret).update(body).digest('hex');
+  assert.equal(verifyHmacSignature(secret, body, `sha256=${rawDigestHex}`, 300, nowSec + 10, String(nowMs)).valid, true);
+  // Milliseconds timestamp signed as `${ms}.${body}`
+  const msSignedHex = createHmac('sha256', secret).update(`${nowMs}.${body}`).digest('hex');
+  assert.equal(verifyHmacSignature(secret, body, `t=${nowMs},v1=${msSignedHex}`, 300, nowSec + 10).valid, true);
+  // Milliseconds timestamp expired (> 300s) MUST still be rejected
+  assert.equal(verifyHmacSignature(secret, body, `sha256=${rawDigestHex}`, 300, nowSec + 600, String(nowMs)).valid, false);
+
+  // ISO 8601 timestamp with separate header & body-only signature
+  assert.equal(verifyHmacSignature(secret, body, rawDigestHex, 300, nowSec + 10, iso).valid, true);
+  // ISO 8601 timestamp signed as `${iso}.${body}`
+  const isoSignedHex = createHmac('sha256', secret).update(`${iso}.${body}`).digest('hex');
+  assert.equal(verifyHmacSignature(secret, body, `sha256=${isoSignedHex}`, 300, nowSec + 10, iso).valid, true);
+  // ISO 8601 expired MUST still be rejected
+  assert.equal(verifyHmacSignature(secret, body, `sha256=${isoSignedHex}`, 300, nowSec + 600, iso).valid, false);
+
+  // Invalid garbage timestamp MUST be rejected
+  assert.equal(verifyHmacSignature(secret, body, `sha256=${rawDigestHex}`, 300, nowSec, 'not-a-timestamp').valid, false);
+
+  // Base64 SHA-256 signature (preserving '=' padding)
+  const rawDigestB64 = createHmac('sha256', secret).update(body).digest('base64');
+  assert.equal(verifyHmacSignature(secret, body, `sha256=${rawDigestB64}`, 300, nowSec + 5, String(nowMs)).valid, true);
+  assert.equal(verifyHmacSignature('wrong_secret', body, `sha256=${rawDigestB64}`, 300, nowSec + 5, String(nowMs)).valid, false);
+});
+
 test('safeExternalFetch returns a 3xx response without following it when maxRedirects is zero', async () => {
   let calls = 0;
   const response = await safeExternalFetch(
