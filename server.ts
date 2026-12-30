@@ -360,6 +360,8 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       service: 'ApiGrade',
       runtimeTarget: cfg.runtimeTarget,
       persistence: persistence.mode,
+      snapshotVersion: persistence.snapshotVersion,
+      schemaTables: persistence.schemaTables ?? null,
       database: dbHealth,
       encryptionConfigured: encryption.configured,
       encryptionReady,

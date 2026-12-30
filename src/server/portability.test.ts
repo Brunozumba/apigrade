@@ -14,7 +14,11 @@ import {
 import { classifyOutboundError, ProviderCircuitBreaker } from './reliability.ts';
 import { LocalStorageAdapter, validateUploadInput } from './storage.ts';
 import * as schema from '../db/schema.ts';
-import { REQUIRED_POSTGRES_TABLES } from '../db/index.ts';
+import {
+  parseSafeMigrationStatements,
+  REQUIRED_POSTGRES_TABLES,
+  sanitizeDbError,
+} from '../db/index.ts';
 import { createApp } from '../../server.ts';
 import { store } from './store.ts';
 import { generateOpaqueToken, hashToken } from './crypto.ts';
@@ -384,3 +388,26 @@ test('admin logout revokes the server-side admin session immediately', async () 
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('sanitizeDbError strips Drizzle params, database URLs, and PEM keys from error logs', () => {
+  const err = new Error(
+    'Failed query: insert into "apigrade_state_snapshots" values ($1, $2)\nparams: primary,{"email":"-----begin private key-----\\nSECRET\\n-----end private key-----"} postgres://user:pass@ep-x.neon.tech/neondb'
+  ) as Error & { code?: string };
+  err.code = '42P01';
+  const info = sanitizeDbError(err);
+  assert.equal(info.code, '42P01');
+  assert.ok(!info.summary.includes('params:'));
+  assert.ok(!info.summary.toLowerCase().includes('private key'));
+  assert.ok(!info.summary.includes('user:pass'));
+});
+
+test('parseSafeMigrationStatements accepts drizzle/0000_initial.sql and blocks destructive SQL', () => {
+  const sql = fs.readFileSync(path.resolve(process.cwd(), 'drizzle', '0000_initial.sql'), 'utf8');
+  const statements = parseSafeMigrationStatements(sql);
+  assert.equal(statements.length, 97);
+  assert.throws(() => parseSafeMigrationStatements('DROP TABLE "users";'));
+  assert.throws(() => parseSafeMigrationStatements('TRUNCATE TABLE "plans";'));
+  assert.throws(() => parseSafeMigrationStatements('DELETE FROM "plans";'));
+  assert.throws(() => parseSafeMigrationStatements('INSERT INTO "plans" VALUES (1);'));
+});
+

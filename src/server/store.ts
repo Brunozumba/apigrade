@@ -25,9 +25,11 @@ import type {
 import { canDecryptSecret, encryptSecret, hashPassword, maskSecretHint } from './crypto.ts';
 import { buildBrandedWebhookUrls, slugifyWebhookSlug } from './engine.ts';
 import {
+  ensurePostgresSchema,
   getDatabaseProviderLabel,
   isDatabaseConfigured,
   loadNeonStateSnapshot,
+  sanitizeDbError,
   saveNeonStateSnapshotWithVersion,
   syncCoreEntitiesToPostgres,
 } from '../db/index.ts';
@@ -457,6 +459,10 @@ class ApiGradeStore {
   private initialized = false;
   private snapshotVersion: number | null = null;
   private pendingNeonSync: NodeJS.Timeout | null = null;
+  private postgresSchemaMissing = false;
+  private warnedSchemaMissing = false;
+  private schemaTablesPresent: number | null = null;
+  private schemaTablesRequired: number | null = null;
 
   constructor() {
     const cfg = loadConfig();
@@ -470,6 +476,27 @@ class ApiGradeStore {
     const cfg = loadConfig();
     if (cfg.effectivePersistence === 'postgres' && isDatabaseConfigured()) {
       try {
+        const schemaStatus = await ensurePostgresSchema();
+        this.schemaTablesPresent = schemaStatus.presentCount;
+        this.schemaTablesRequired = schemaStatus.requiredCount;
+        if (schemaStatus.ok) {
+          this.postgresSchemaMissing = false;
+          if (schemaStatus.applied) {
+            console.log(
+              `[ApiGrade Postgres] Migração inicial segura aplicada (${schemaStatus.appliedStatements} instruções; ${schemaStatus.presentCount}/${schemaStatus.requiredCount} tabelas verificadas).`
+            );
+          } else {
+            console.log(
+              `[ApiGrade Postgres] Esquema PostgreSQL verificado (${schemaStatus.presentCount}/${schemaStatus.requiredCount} tabelas presentes).`
+            );
+          }
+        } else {
+          this.postgresSchemaMissing = true;
+          console.warn(
+            `[ApiGrade Postgres] Ainda faltam tabelas após a migração (${schemaStatus.missingTables.length}): ${schemaStatus.missingTables.join(', ')}`
+          );
+        }
+
         const remote = await loadNeonStateSnapshot<Partial<DatabaseState>>();
         if (remote && typeof remote === 'object' && remote.payload) {
           this.snapshotVersion = remote.version;
@@ -483,14 +510,43 @@ class ApiGradeStore {
             retryJobs: Array.isArray(remote.payload.retryJobs) ? remote.payload.retryJobs : [],
             settings: { ...initial.settings, ...(remote.payload.settings ?? {}) },
           };
-        }
-      } catch (err) {
-        if (cfg.isProduction && cfg.persistenceMode === 'postgres') {
-          throw new Error(
-            `Falha crítica ao ligar ao PostgreSQL em produção: ${err instanceof Error ? err.message : String(err)}`
+          this.state.notifications ??= [];
+          this.state.contentPages ??= [];
+          this.state.pageViews ??= [];
+          this.bootstrapAdminFromEnvIfConfigured();
+        } else if (schemaStatus.ok) {
+          // Fresh empty PostgreSQL database: preserve valid local state (if any) and seed snapshot v1
+          this.state = this.loadLocalFile();
+          this.state.notifications ??= [];
+          this.state.contentPages ??= [];
+          this.state.pageViews ??= [];
+          this.bootstrapAdminFromEnvIfConfigured();
+          if (this.pendingNeonSync) {
+            clearTimeout(this.pendingNeonSync);
+            this.pendingNeonSync = null;
+          }
+          await this.persistToPostgresWithCas();
+          console.log(
+            `[ApiGrade Postgres] Estado inicial persistido no PostgreSQL (snapshot v${this.snapshotVersion ?? 1}).`
           );
         }
-        console.warn('[ApiGrade Postgres] Falha ao carregar snapshot inicial — usando estado local:', err instanceof Error ? err.message : err);
+      } catch (err) {
+        const info = sanitizeDbError(err);
+        if (info.code === '42P01') {
+          this.postgresSchemaMissing = true;
+          this.warnSchemaMissingOnce();
+        }
+        if (cfg.isProduction && cfg.persistenceMode === 'postgres') {
+          throw new Error(
+            `Falha crítica ao ligar ao PostgreSQL em produção (${info.code ?? 'DB_ERROR'}): ${info.summary}`
+          );
+        }
+        if (info.code !== '42P01') {
+          console.warn(
+            '[ApiGrade Postgres] Falha ao inicializar esquema/snapshot — usando estado local:',
+            info.code ? `${info.code}: ${info.summary}` : info.summary
+          );
+        }
         this.state = this.loadLocalFile();
       }
     } else {
@@ -510,12 +566,17 @@ class ApiGradeStore {
     mode: 'neon_postgres' | 'postgres' | 'local_json';
     configuredMode: string;
     snapshotVersion: number | null;
+    schemaTables?: { present: number; required: number } | null;
   } {
     const cfg = loadConfig();
     return {
       mode: cfg.effectivePersistence === 'postgres' ? getDatabaseProviderLabel() : 'local_json',
       configuredMode: cfg.persistenceMode,
       snapshotVersion: this.snapshotVersion,
+      schemaTables:
+        this.schemaTablesPresent !== null && this.schemaTablesRequired !== null
+          ? { present: this.schemaTablesPresent, required: this.schemaTablesRequired }
+          : null,
     };
   }
 
@@ -545,19 +606,39 @@ class ApiGradeStore {
       clearTimeout(this.pendingNeonSync);
       this.pendingNeonSync = null;
     }
-    if (cfg.effectivePersistence === 'postgres' && isDatabaseConfigured()) {
+    if (cfg.effectivePersistence === 'postgres' && isDatabaseConfigured() && !this.postgresSchemaMissing) {
       try {
         await this.persistToPostgresWithCas();
       } catch (err) {
-        if (cfg.isProduction) {
-          throw err;
+        const info = sanitizeDbError(err);
+        if (info.code === '42P01') {
+          this.postgresSchemaMissing = true;
+          this.warnSchemaMissingOnce();
         }
-        console.warn('[ApiGrade Postgres] Falha ao sincronizar snapshot:', err instanceof Error ? err.message : err);
+        if (cfg.isProduction && cfg.persistenceMode === 'postgres') {
+          throw new Error(
+            `Falha ao persistir estado no PostgreSQL (${info.code ?? 'DB_ERROR'}): ${info.summary}`
+          );
+        }
+        if (info.code !== '42P01') {
+          console.warn(
+            '[ApiGrade Postgres] Falha ao sincronizar snapshot:',
+            info.code ? `${info.code}: ${info.summary}` : info.summary
+          );
+        }
       }
     }
-    if (cfg.effectivePersistence === 'local_json' || !cfg.isProduction) {
+    if (cfg.effectivePersistence === 'local_json' || this.postgresSchemaMissing || !cfg.isProduction) {
       this.saveLocalOnly();
     }
+  }
+
+  private warnSchemaMissingOnce(): void {
+    if (this.warnedSchemaMissing) return;
+    this.warnedSchemaMissing = true;
+    console.warn(
+      '[ApiGrade Postgres] As tabelas PostgreSQL ainda não existem (erro 42P01). Aplique drizzle/0000_initial.sql e reinicie o servidor para activar a persistência no Neon. Sync diferido pausado para evitar erros repetidos.'
+    );
   }
 
   public exportStateSnapshot(): { json: string; sha256: string } {
@@ -593,6 +674,18 @@ class ApiGradeStore {
     const password = process.env['APIGRADE_ADMIN_BOOTSTRAP_PASSWORD']?.trim();
     const totpSecret = process.env['APIGRADE_ADMIN_BOOTSTRAP_TOTP_SECRET']?.trim().toUpperCase() ?? '';
     if (!email || !password) return;
+    // Strictly validate email format and reject accidentally pasted keys/secrets (never log the value)
+    if (
+      email.length > 160 ||
+      /[\r\n]/.test(email) ||
+      email.includes('private key') ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    ) {
+      console.warn(
+        '[ApiGrade Security] APIGRADE_ADMIN_BOOTSTRAP_EMAIL não contém um endereço de e-mail válido. Bootstrap ignorado por segurança (verifique a Secret e rode qualquer chave eventualmente colada por engano).'
+      );
+      return;
+    }
     const exists = this.state.users.some((u) => u.role === 'super_admin');
     if (exists) return;
     if (process.env['NODE_ENV'] === 'production' && !totpSecret) {
@@ -663,14 +756,28 @@ class ApiGradeStore {
 
   public save(): void {
     const cfg = loadConfig();
-    if (cfg.effectivePersistence === 'local_json' || !cfg.isProduction) {
+    if (cfg.effectivePersistence === 'local_json' || this.postgresSchemaMissing || !cfg.isProduction) {
       this.saveLocalOnly();
     }
-    if (cfg.effectivePersistence === 'postgres' && isDatabaseConfigured() && !this.pendingNeonSync) {
+    if (
+      cfg.effectivePersistence === 'postgres' &&
+      isDatabaseConfigured() &&
+      !this.postgresSchemaMissing &&
+      !this.pendingNeonSync
+    ) {
       this.pendingNeonSync = setTimeout(() => {
         this.pendingNeonSync = null;
         void this.persistToPostgresWithCas().catch((err) => {
-          console.error('[ApiGrade Postgres] Sync diferido falhou — use await store.flush() em operações críticas:', err instanceof Error ? err.message : err);
+          const info = sanitizeDbError(err);
+          if (info.code === '42P01') {
+            this.postgresSchemaMissing = true;
+            this.warnSchemaMissingOnce();
+            return;
+          }
+          console.error(
+            '[ApiGrade Postgres] Sync diferido falhou — use await store.flush() em operações críticas:',
+            info.code ? `${info.code}: ${info.summary}` : info.summary
+          );
         });
       }, 150);
       this.pendingNeonSync.unref?.();

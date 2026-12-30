@@ -2,6 +2,8 @@ import { neon } from '@neondatabase/serverless';
 import { drizzle, type NeonHttpDatabase } from 'drizzle-orm/neon-http';
 import { and, eq, lte, sql as drizzleSql } from 'drizzle-orm';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import * as schema from './schema.ts';
 
 let cachedDb: NeonHttpDatabase<typeof schema> | null = null;
@@ -597,30 +599,78 @@ export async function recordConsentInNeon(entry: {
     });
     return true;
   } catch (err) {
+    const info = sanitizeDbError(err);
     console.warn(
       '[ApiGrade Postgres] Não foi possível gravar consentimento no Postgres:',
-      err instanceof Error ? err.message : err
+      info.code ? `${info.code}: ${info.summary}` : info.summary
     );
     return false;
   }
 }
 
+export function sanitizeDbError(err: unknown): { code: string | null; summary: string } {
+  const rawErr = err as { code?: unknown; cause?: { code?: unknown }; message?: unknown };
+  const code =
+    typeof rawErr?.code === 'string'
+      ? rawErr.code
+      : typeof rawErr?.cause?.code === 'string'
+      ? rawErr.cause.code
+      : null;
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  // Drop Drizzle `params: ...` section completely so user data/secrets never enter logs
+  const withoutParams = rawMessage.split(/\r?\nparams:/i)[0] ?? rawMessage;
+  let cleaned = withoutParams
+    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[REDACTED_DB_URL]')
+    .replace(/password\s*[:=]\s*[^\s,'"]+/gi, 'password=[REDACTED]')
+    .replace(/-----begin [^-]+-----[\s\S]*?(-----end [^-]+-----|$)/gi, '[REDACTED_PEM]')
+    .slice(0, 200);
+  if (process.env['NODE_ENV'] === 'production' && cleaned.startsWith('Failed query:')) {
+    cleaned = code === '42P01' ? 'Required table missing — run database migrations.' : 'Database query failed.';
+  }
+  return { code, summary: cleaned };
+}
+
 export async function checkDatabaseHealth(): Promise<{
   configured: boolean;
   reachable: boolean;
+  schemaReady?: boolean;
   provider: 'neon_postgres' | 'postgres' | 'local_json';
   latencyMs: number;
   version?: number;
+  errorCode?: string | null;
+  errorSummary?: string;
 }> {
   const provider = getDatabaseProviderLabel();
   if (!isDatabaseConfigured()) {
-    return { configured: false, reachable: true, provider: 'local_json', latencyMs: 0 };
+    return { configured: false, reachable: true, schemaReady: true, provider: 'local_json', latencyMs: 0 };
   }
   const db = getDb();
   if (!db) {
-    return { configured: true, reachable: false, provider, latencyMs: 0 };
+    return {
+      configured: true,
+      reachable: false,
+      schemaReady: false,
+      provider,
+      latencyMs: 0,
+      errorSummary: 'Cliente Drizzle/PostgreSQL não inicializado.',
+    };
   }
   const started = Date.now();
+  try {
+    await db.execute(drizzleSql`SELECT 1 AS ok`);
+  } catch (err) {
+    const info = sanitizeDbError(err);
+    return {
+      configured: true,
+      reachable: false,
+      schemaReady: false,
+      provider,
+      latencyMs: Date.now() - started,
+      errorCode: info.code,
+      errorSummary: info.summary,
+    };
+  }
+
   try {
     const rows = await db
       .select({ id: schema.stateSnapshots.id, version: schema.stateSnapshots.version })
@@ -629,12 +679,22 @@ export async function checkDatabaseHealth(): Promise<{
     return {
       configured: true,
       reachable: true,
+      schemaReady: true,
       provider,
       latencyMs: Date.now() - started,
       version: rows[0]?.version ?? 0,
     };
-  } catch {
-    return { configured: true, reachable: false, provider, latencyMs: Date.now() - started };
+  } catch (err) {
+    const info = sanitizeDbError(err);
+    return {
+      configured: true,
+      reachable: true,
+      schemaReady: false,
+      provider,
+      latencyMs: Date.now() - started,
+      errorCode: info.code,
+      errorSummary: info.summary,
+    };
   }
 }
 
@@ -679,7 +739,9 @@ export async function verifyPostgresSchema(): Promise<{
   const result = await db.execute(
     drizzleSql`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`
   );
-  const rows = (result as unknown as { rows?: Array<{ table_name: string }> }).rows ?? [];
+  const rows = Array.isArray(result)
+    ? (result as Array<{ table_name: string }>)
+    : (result as unknown as { rows?: Array<{ table_name: string }> }).rows ?? [];
   const existingSet = new Set(rows.map((r) => r.table_name));
   const presentTables = REQUIRED_POSTGRES_TABLES.filter((t) => existingSet.has(t));
   const missingTables = REQUIRED_POSTGRES_TABLES.filter((t) => !existingSet.has(t));
@@ -689,3 +751,90 @@ export async function verifyPostgresSchema(): Promise<{
     missingTables: [...missingTables],
   };
 }
+
+const SAFE_MIGRATION_STATEMENT_RE =
+  /^(CREATE\s+(TABLE|UNIQUE\s+INDEX|INDEX)\s+IF\s+NOT\s+EXISTS|ALTER\s+TABLE\s+"[a-z_]+"\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS)\b/i;
+
+const DESTRUCTIVE_SQL_RE =
+  /\b(DROP\s+(TABLE|DATABASE|INDEX|SCHEMA|COLUMN)|TRUNCATE\s+|DELETE\s+FROM)\b/i;
+
+/**
+ * Splits an idempotent migration SQL file into individual statements and
+ * enforces a strict non-destructive DDL allowlist before execution.
+ */
+export function parseSafeMigrationStatements(sqlContent: string): string[] {
+  const withoutComments = sqlContent
+    .split(/\r?\n/)
+    .filter((line) => !line.trimStart().startsWith('--'))
+    .join('\n');
+
+  const statements = withoutComments
+    .split(';')
+    .map((stmt) => stmt.trim())
+    .filter((stmt) => stmt.length > 0 && !/^(BEGIN|COMMIT)$/i.test(stmt));
+
+  for (const stmt of statements) {
+    if (!SAFE_MIGRATION_STATEMENT_RE.test(stmt) || DESTRUCTIVE_SQL_RE.test(stmt)) {
+      const preview = stmt.replace(/\s+/g, ' ').slice(0, 64);
+      throw new Error(`Unsafe migration statement blocked by safety allowlist: "${preview}"`);
+    }
+  }
+
+  return statements;
+}
+
+export interface EnsureSchemaResult {
+  applied: boolean;
+  alreadyReady: boolean;
+  appliedStatements: number;
+  ok: boolean;
+  presentCount: number;
+  requiredCount: number;
+  missingTables: string[];
+}
+
+/**
+ * Safely applies drizzle/0000_initial.sql if any required PostgreSQL table is missing.
+ * Runs each statement individually over the Neon HTTP / Drizzle driver without dropping data.
+ */
+export async function ensurePostgresSchema(): Promise<EnsureSchemaResult> {
+  const db = getDb();
+  if (!db) {
+    throw new Error('PostgreSQL database is not configured.');
+  }
+
+  const before = await verifyPostgresSchema();
+  if (before.ok) {
+    return {
+      applied: false,
+      alreadyReady: true,
+      appliedStatements: 0,
+      ok: true,
+      presentCount: before.presentTables.length,
+      requiredCount: REQUIRED_POSTGRES_TABLES.length,
+      missingTables: [],
+    };
+  }
+
+  const migrationPath = path.resolve(process.cwd(), 'drizzle', '0000_initial.sql');
+  const sqlContent = fs.readFileSync(migrationPath, 'utf8');
+  const statements = parseSafeMigrationStatements(sqlContent);
+
+  let appliedStatements = 0;
+  for (const stmt of statements) {
+    await db.execute(drizzleSql.raw(stmt));
+    appliedStatements += 1;
+  }
+
+  const after = await verifyPostgresSchema();
+  return {
+    applied: true,
+    alreadyReady: false,
+    appliedStatements,
+    ok: after.ok,
+    presentCount: after.presentTables.length,
+    requiredCount: REQUIRED_POSTGRES_TABLES.length,
+    missingTables: after.missingTables,
+  };
+}
+
