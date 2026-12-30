@@ -11,6 +11,7 @@ import { CmsPageView } from './components/CmsPageView';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { LandingPage } from './components/LandingPage';
+import { useI18n } from './lib/i18n';
 
 function getPathInfo() {
   const path = window.location.pathname;
@@ -19,6 +20,7 @@ function getPathInfo() {
 }
 
 export default function App() {
+  const { locale, t } = useI18n();
   const [route, setRoute] = useState(() => getPathInfo().path);
   const [queryToken, setQueryToken] = useState(() => getPathInfo().token);
   const [user, setUser] = useState<UserPublic | null>(null);
@@ -91,7 +93,7 @@ export default function App() {
     canonical.href = `${window.location.origin}${route === '/' ? '/' : route}`;
 
     const absoluteUrl = canonical.href;
-    for (const lang of ['pt', 'pt-PT', 'pt-AO', 'x-default']) {
+    for (const lang of ['pt', 'pt-PT', 'pt-AO', 'en', 'x-default']) {
       let alt = document.querySelector<HTMLLinkElement>(`link[rel="alternate"][hreflang="${lang}"]`);
       if (!alt) {
         alt = document.createElement('link');
@@ -102,7 +104,7 @@ export default function App() {
       alt.href = absoluteUrl;
     }
 
-    const routeTitles: Record<string, string> = {
+    const routeTitlesPt: Record<string, string> = {
       '/': 'ApiGrade — Gestão Segura de APIs, Webhooks e Eventos',
       '/login': 'Entrar — ApiGrade',
       '/register': 'Criar Conta — ApiGrade',
@@ -114,8 +116,21 @@ export default function App() {
       '/cookies': 'Política de Cookies — ApiGrade',
       '/sobre': 'Sobre o ApiGrade — Plataforma de APIs e Webhooks',
     };
-    document.title = routeTitles[route] ?? 'ApiGrade — Gestão Segura de APIs, Webhooks e Eventos';
-  }, [route]);
+    const routeTitlesEn: Record<string, string> = {
+      '/': 'ApiGrade — Secure API, Webhook and Event Management',
+      '/login': 'Sign In — ApiGrade',
+      '/register': 'Create Account — ApiGrade',
+      '/dashboard': 'Workspace Dashboard — ApiGrade',
+      '/admin': 'Admin Console — ApiGrade',
+      '/admin/login': 'Admin Access — ApiGrade',
+      '/privacidade': 'Privacy Policy — ApiGrade',
+      '/termos': 'Terms of Service — ApiGrade',
+      '/cookies': 'Cookie Policy — ApiGrade',
+      '/sobre': 'About ApiGrade — API and Webhook Platform',
+    };
+    const titles = locale === 'en' ? routeTitlesEn : routeTitlesPt;
+    document.title = titles[route] ?? (locale === 'en' ? routeTitlesEn['/'] : routeTitlesPt['/']);
+  }, [route, locale]);
 
   useEffect(() => {
     void apiRequest('/api/public/track-view', { method: 'POST', body: { path: route, referrer: document.referrer } }).catch(() => undefined);
@@ -147,7 +162,7 @@ export default function App() {
       <div id="main-content" tabIndex={-1} className="outline-none">
         {bootstrapping ? (
           <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
-            <div className="text-sm text-slate-500">A carregar ApiGrade...</div>
+            <div className="text-sm text-slate-500">{t('A carregar ApiGrade...', 'Loading ApiGrade...')}</div>
           </div>
         ) : route.startsWith('/admin') ? (
           admin ? (

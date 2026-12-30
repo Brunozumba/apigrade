@@ -594,6 +594,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       ipAddress: getClientIp(req),
     });
 
+    await store.flush();
     res.status(201).json({
       primaryApi: store.toPublicPrimaryApi(primary, origin),
       conformityTest,
@@ -682,7 +683,7 @@ export function registerWorkspaceRoutes(app: Express): void {
   });
 
   // Delete Primary API (and cascade secondary APIs)
-  app.delete('/api/primary-apis/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.delete('/api/primary-apis/:id', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const idx = store.state.primaryApis.findIndex((p) => p.id === req.params.id && p.ownerId === user.id);
     if (idx === -1) {
@@ -702,6 +703,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       metadata: { name: removed.name },
       ipAddress: getClientIp(req),
     });
+    await store.flush();
     res.json({ ok: true });
   });
 
@@ -1008,7 +1010,7 @@ export function registerWorkspaceRoutes(app: Express): void {
   });
 
   // Rotate Secondary API Key
-  app.post('/api/secondary-apis/:id/rotate-key', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.post('/api/secondary-apis/:id/rotate-key', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const sec = store.state.secondaryApis.find((s) => s.id === req.params.id && s.ownerId === user.id);
     if (!sec) {
@@ -1030,6 +1032,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       metadata: { slug: sec.slug },
       ipAddress: getClientIp(req),
     });
+    await store.flush();
     res.json({
       secondaryApi: store.toPublicSecondaryApi(sec, getBaseOrigin(req)),
       plainApiKey: generated.rawKey,
@@ -1339,6 +1342,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       ipAddress: getClientIp(req),
     });
 
+    await store.flush();
     res.status(201).json({
       webhook: store.toPublicWebhook(wh, getBaseOrigin(req)),
       plainSigningSecret: rawSigningSecret,
@@ -1774,7 +1778,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     });
   });
 
-  app.delete('/api/webhooks/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.delete('/api/webhooks/:id', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const idx = store.state.webhooks.findIndex((w) => w.id === req.params.id && w.ownerId === user.id);
     if (idx === -1) {
@@ -1797,6 +1801,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       metadata: { name: removed.name, removedVariants },
       ipAddress: getClientIp(req),
     });
+    await store.flush();
     res.json({ ok: true, removedVariants });
   });
 
@@ -1905,6 +1910,52 @@ export function registerWorkspaceRoutes(app: Express): void {
     res.json({ deliveries: list.slice(0, 150) });
   });
 
+  app.post('/api/deliveries/retry-failed', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const maxBatch = Math.max(1, Math.min(25, Number(req.body?.limit ?? 15) || 15));
+    const candidates = store.state.deliveryLogs
+      .filter(
+        (d) =>
+          d.ownerId === user.id &&
+          Boolean(d.webhookId) &&
+          (d.status === 'dead_letter' || d.status === 'retrying' || (d.httpStatus > 0 && d.httpStatus >= 400))
+      )
+      .slice(0, maxBatch);
+
+    const results: Array<{ id: string; ok: boolean; httpStatus?: number; error?: string }> = [];
+    let succeededCount = 0;
+    let failedCount = 0;
+
+    for (const candidate of candidates) {
+      const outcome = await retryDeliveryManually(user.id, candidate.id, false);
+      if (outcome.ok && outcome.delivery) {
+        const delivered = outcome.delivery.status === 'delivered';
+        if (delivered) succeededCount += 1;
+        else failedCount += 1;
+        results.push({
+          id: candidate.id,
+          ok: delivered,
+          httpStatus: outcome.delivery.httpStatus,
+          error: outcome.delivery.errorMessage ?? undefined,
+        });
+      } else {
+        failedCount += 1;
+        results.push({ id: candidate.id, ok: false, error: outcome.error });
+      }
+    }
+
+    if (candidates.length > 0) {
+      await store.flush();
+    }
+
+    res.json({
+      retriedCount: candidates.length,
+      succeededCount,
+      failedCount,
+      results,
+    });
+  });
+
   app.post('/api/deliveries/:id/retry', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const result = await retryDeliveryManually(user.id, String(req.params.id), false);
@@ -1976,10 +2027,10 @@ export function registerWorkspaceRoutes(app: Express): void {
       events: store.state.deliveryLogs.filter((d) => d.ownerId === user.id).length,
       requests: store.state.requestLogs.filter((r) => r.ownerId === user.id).length,
     };
-    res.json({ plans, currentPlan, quotas: user.quotas, usage, invoices });
+    res.json({ plans, currentPlan, quotas: user.quotas, usage, invoices, paymentsConfigured: false });
   });
 
-  app.post('/api/billing/subscribe', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.post('/api/billing/subscribe', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const planId = String(req.body?.planId ?? '').trim();
     const promoCodeInput = String(req.body?.promoCode ?? '').trim().toUpperCase();
@@ -2013,6 +2064,9 @@ export function registerWorkspaceRoutes(app: Express): void {
       maxRequestsPerMonth: plan.maxRequestsPerMonth,
     };
 
+    const invoiceStatus: 'paid' | 'trial' | 'pending' =
+      finalPrice === 0 ? 'paid' : plan.trialDays > 0 ? 'trial' : 'pending';
+
     store.state.invoices.unshift({
       id: `inv_${crypto.randomBytes(6).toString('hex')}`,
       userId: user.id,
@@ -2020,7 +2074,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       planName: plan.name,
       amountEur: finalPrice,
       promoCode: appliedPromo,
-      status: plan.trialDays > 0 && finalPrice > 0 ? 'trial' : 'paid',
+      status: invoiceStatus,
       createdAt: new Date().toISOString(),
     });
 
@@ -2032,11 +2086,19 @@ export function registerWorkspaceRoutes(app: Express): void {
       action: 'billing.plan_changed',
       targetType: 'plan',
       targetId: plan.id,
-      metadata: { planName: plan.name, amountEur: finalPrice, promoCode: appliedPromo },
+      metadata: { planName: plan.name, amountEur: finalPrice, promoCode: appliedPromo, status: invoiceStatus },
       ipAddress: getClientIp(req),
     });
 
-    res.json({ user: store.toPublicUser(user), message: `Plano actualizado para ${plan.name}.` });
+    await store.flush();
+    res.json({
+      user: store.toPublicUser(user),
+      invoiceStatus,
+      message:
+        finalPrice > 0
+          ? `Plano seleccionado: ${plan.name} (registo ${invoiceStatus === 'trial' ? 'em período de teste' : 'pendente'}). Nenhuma cobrança real foi efectuada porque os pagamentos online ainda não estão activos.`
+          : `Plano actualizado para ${plan.name}.`,
+    });
   });
 
   // Support Tickets
@@ -2046,7 +2108,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     res.json({ tickets });
   });
 
-  app.post('/api/support/tickets', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.post('/api/support/tickets', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const subject = String(req.body?.subject ?? '').trim();
     const message = String(req.body?.message ?? '').trim();
@@ -2072,6 +2134,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     };
     store.state.supportTickets.unshift(ticket);
     store.save();
+    await store.flush();
     res.status(201).json({ ticket });
   });
 }

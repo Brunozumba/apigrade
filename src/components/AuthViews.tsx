@@ -4,6 +4,7 @@ import type { OnboardingProvisionBundle, UserPublic } from '../shared/types';
 import { apiRequest, ApiError } from '../lib/apiClient';
 import { authClient } from '../lib/authClient';
 import { trackConversionEvent } from '../lib/analytics';
+import { LanguageSwitcher, useI18n } from '../lib/i18n';
 
 interface AuthViewsProps {
   initialMode?: 'login' | 'register' | 'recover' | 'verify' | 'reset';
@@ -18,12 +19,15 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
   onAuthenticated,
   onNavigateAdmin,
 }) => {
+  const { t } = useI18n();
   const [mode, setMode] = useState<'login' | 'register' | 'recover' | 'verify' | 'reset'>(initialMode);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [requires2fa, setRequires2fa] = useState(false);
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
+  const [emailUnverified, setEmailUnverified] = useState(false);
   const [betterAuthActive, setBetterAuthActive] = useState(false);
 
   const [tokenInput, setTokenInput] = useState(initialToken);
@@ -71,17 +75,26 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
         '/api/auth/login',
         {
           method: 'POST',
-          body: { email, password, totpCode: requires2fa ? totpCode : undefined },
+          body: {
+            email,
+            password,
+            totpCode: requires2fa && !useRecoveryCode ? totpCode : undefined,
+            recoveryCode: requires2fa && useRecoveryCode ? totpCode : undefined,
+          },
         }
       );
       if (res.requires2fa) {
         setRequires2fa(true);
-        setNotice(res.message || 'Introduza o código de 6 dígitos da sua aplicação 2FA.');
+        setNotice(res.message || 'Introduza o código de 6 dígitos da sua aplicação 2FA ou um código de recuperação.');
       } else if (res.user) {
+        setEmailUnverified(false);
         trackConversionEvent('login', { method: 'native' });
         onAuthenticated(res.user);
       }
     } catch (err) {
+      if (err instanceof ApiError && err.message.toLowerCase().includes('confirme o seu endereço')) {
+        setEmailUnverified(true);
+      }
       setError(err instanceof ApiError ? err.message : 'Não foi possível iniciar sessão.');
     } finally {
       setLoading(false);
@@ -238,7 +251,9 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
             <span className="text-slate-300" aria-hidden="true">/</span>
             <span className="whitespace-nowrap shrink-0">Isolamento Zero-Trust</span>
           </nav>
-          <div className="shrink-0" aria-hidden="true" />
+          <div className="shrink-0 flex items-center gap-2">
+            <LanguageSwitcher compact />
+          </div>
         </div>
       </header>
 
@@ -352,7 +367,7 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
                   mode === 'login' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Iniciar Sessão
+                {t('Iniciar Sessão', 'Sign In')}
               </button>
               <button
                 type="button"
@@ -366,7 +381,7 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
                   mode === 'register' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Criar Conta
+                {t('Criar Conta', 'Sign Up')}
               </button>
               <button
                 type="button"
@@ -382,7 +397,7 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Recuperar
+                {t('Recuperar', 'Recover')}
               </button>
             </div>
 
@@ -465,31 +480,62 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
                   />
                 </div>
 
+                {emailUnverified && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setError(null);
+                      try {
+                        const res = await apiRequest<{ message: string }>('/api/auth/resend-verification', {
+                          method: 'POST',
+                          body: { email },
+                        });
+                        setNotice(res.message);
+                      } catch (err) {
+                        setError(err instanceof ApiError ? err.message : 'Erro ao reenviar e-mail.');
+                      }
+                    }}
+                    className="text-xs text-[#1D4ED8] hover:underline cursor-pointer"
+                  >
+                    Reenviar e-mail de confirmação
+                  </button>
+                )}
+
                 {requires2fa && (
-                  <div>
-                    <label htmlFor="login-2fa" className="block text-xs font-medium text-slate-700 mb-1.5">
-                      Código 2FA (6 dígitos)
+                  <div className="space-y-2">
+                    <label htmlFor="login-2fa" className="block text-xs font-medium text-slate-700">
+                      {useRecoveryCode ? 'Código de recuperação 2FA' : 'Código 2FA (6 dígitos)'}
                     </label>
                     <input
                       id="login-2fa"
                       type="text"
-                      inputMode="numeric"
-                      maxLength={6}
+                      inputMode={useRecoveryCode ? 'text' : 'numeric'}
+                      maxLength={useRecoveryCode ? 20 : 6}
                       required
                       value={totpCode}
                       onChange={(e) => setTotpCode(e.target.value)}
-                      placeholder="123456"
+                      placeholder={useRecoveryCode ? 'XXXX-XXXX' : '123456'}
                       className="w-full px-3 py-2 text-sm font-mono tracking-widest bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                     />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUseRecoveryCode((v) => !v);
+                        setTotpCode('');
+                      }}
+                      className="text-xs text-[#1D4ED8] hover:underline cursor-pointer"
+                    >
+                      {useRecoveryCode ? 'Usar código de 6 dígitos da app' : 'Usar código de recuperação'}
+                    </button>
                   </div>
                 )}
 
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full py-2.5 px-4 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg transition-colors flex items-center justify-center gap-2"
+                  className="w-full py-2.5 px-4 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <span>{loading ? 'A autenticar...' : 'Entrar no Painel'}</span>
+                  <span>{loading ? t('A autenticar...', 'Signing in...') : t('Entrar no Painel', 'Sign In to Workspace')}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </form>
@@ -536,22 +582,40 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Mínimo 8 caracteres, maiúscula e número"
+                    placeholder={t('Mínimo 8 caracteres, maiúscula e número', 'Min 8 chars, uppercase & number')}
                     className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Deve incluir letras maiúsculas, minúsculas e pelo menos um número.
-                  </p>
+                  <div className="mt-2 grid grid-cols-2 gap-1.5 text-[11px]">
+                    {[
+                      { ok: password.length >= 8, label: t('8+ caracteres', '8+ characters') },
+                      { ok: /[A-Z]/.test(password), label: t('Letra maiúscula', 'Uppercase letter') },
+                      { ok: /[a-z]/.test(password), label: t('Letra minúscula', 'Lowercase letter') },
+                      { ok: /\d/.test(password), label: t('Um número', 'One number') },
+                    ].map((rule) => (
+                      <div
+                        key={rule.label}
+                        className={`flex items-center gap-1 ${rule.ok ? 'text-emerald-700 font-medium' : 'text-slate-400'}`}
+                      >
+                        <span>{rule.ok ? '✓' : '·'}</span>
+                        <span>{rule.label}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full py-2.5 px-4 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg transition-colors"
+                  className="w-full py-2.5 px-4 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
                 >
-                  {loading ? 'A criar conta e testar API + Webhook...' : 'Criar Conta e Gerar Minha API + Webhook'}
+                  {loading
+                    ? t('A criar conta e testar API + Webhook...', 'Creating account & testing API + Webhook...')
+                    : t('Criar Conta e Gerar Minha API + Webhook', 'Create Account & Generate API + Webhook')}
                 </button>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Ao concluir o cadastro, geramos e testamos automaticamente o seu URL Base, 1 API funcional e 1 Webhook seguro com assinatura HMAC.
+                  {t(
+                    'Ao concluir o cadastro, geramos e testamos automaticamente o seu URL Base, 1 API funcional e 1 Webhook seguro com assinatura HMAC.',
+                    'Upon signup, we automatically generate and verify your Base URL, 1 working API, and 1 signed HMAC webhook.'
+                  )}
                 </p>
               </form>
             )}

@@ -11,6 +11,8 @@ import {
   Link2,
   LogOut,
   Menu,
+  Pause,
+  Radio,
   Server,
   Shield,
   Webhook,
@@ -41,6 +43,7 @@ import {
   ProfileSecurityView,
   SupportView,
 } from './DocsBillingSupportProfile';
+import { LanguageSwitcher, useI18n } from '../lib/i18n';
 
 interface UserWorkspaceProps {
   user: UserPublic;
@@ -65,20 +68,25 @@ type NavTab =
   | 'profile'
   | 'support';
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'primary-apis', label: 'Minhas APIs', icon: Server },
-  { id: 'secondary-apis', label: 'APIs Secundárias', icon: Layers },
-  { id: 'webhooks', label: 'Webhooks', icon: Webhook },
-  { id: 'events', label: 'Eventos', icon: Zap },
-  { id: 'logs', label: 'Logs & DLQ', icon: FileText },
-  { id: 'stats', label: 'Estatísticas', icon: BarChart3 },
-  { id: 'api-keys', label: 'Chaves de API', icon: KeyRound },
-  { id: 'integrations', label: 'Integrações', icon: Link2 },
-  { id: 'docs', label: 'Documentação', icon: BookOpen },
-  { id: 'billing', label: 'Plano e Facturação', icon: CreditCard },
-  { id: 'profile', label: 'Perfil e Segurança', icon: Shield },
-  { id: 'support', label: 'Suporte', icon: HelpCircle },
+const NAV_ITEMS: Array<{
+  id: NavTab;
+  labelPt: string;
+  labelEn: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'dashboard', labelPt: 'Dashboard', labelEn: 'Dashboard', icon: LayoutDashboard },
+  { id: 'primary-apis', labelPt: 'Minhas APIs', labelEn: 'Primary APIs', icon: Server },
+  { id: 'secondary-apis', labelPt: 'APIs Secundárias', labelEn: 'Secondary APIs', icon: Layers },
+  { id: 'webhooks', labelPt: 'Webhooks', labelEn: 'Webhooks', icon: Webhook },
+  { id: 'events', labelPt: 'Eventos', labelEn: 'Events', icon: Zap },
+  { id: 'logs', labelPt: 'Logs & DLQ', labelEn: 'Logs & DLQ', icon: FileText },
+  { id: 'stats', labelPt: 'Estatísticas', labelEn: 'Analytics', icon: BarChart3 },
+  { id: 'api-keys', labelPt: 'Chaves de API', labelEn: 'API Keys', icon: KeyRound },
+  { id: 'integrations', labelPt: 'Integrações', labelEn: 'Integrations', icon: Link2 },
+  { id: 'docs', labelPt: 'Documentação', labelEn: 'Documentation', icon: BookOpen },
+  { id: 'billing', labelPt: 'Planos & Limites', labelEn: 'Plans & Limits', icon: CreditCard },
+  { id: 'profile', labelPt: 'Perfil e Segurança', labelEn: 'Profile & Security', icon: Shield },
+  { id: 'support', labelPt: 'Suporte', labelEn: 'Support', icon: HelpCircle },
 ];
 
 export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
@@ -88,8 +96,11 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
   onUserUpdated,
   onLogout,
 }) => {
+  const { locale, t } = useI18n();
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [liveMode, setLiveMode] = useState(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
 
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
   const [primaryApis, setPrimaryApis] = useState<PrimaryApiPublic[]>([]);
@@ -118,8 +129,8 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
   const [preselectedPrimary, setPreselectedPrimary] = useState<PrimaryApiPublic | null>(null);
   const [docsSecondaryId, setDocsSecondaryId] = useState<string | null>(null);
 
-  const refreshData = useCallback(async () => {
-    setLoading(true);
+  const refreshData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [dash, pri, sec, wh, ev, dlv, reqs, aud, urls] = await Promise.all([
         apiRequest<{ metrics: DashboardMetrics }>('/api/dashboard'),
@@ -143,16 +154,32 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
       if (urls?.apiBaseUrl && urls?.webhookReceiveBaseUrl) {
         setBaseUrls(urls);
       }
+      setLastRefreshedAt(new Date());
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void refreshData();
+    void refreshData(false);
   }, [refreshData]);
 
-  const currentNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'Dashboard';
+  useEffect(() => {
+    if (!liveMode) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        void refreshData(true);
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [liveMode, refreshData]);
+
+  const currentNavItem = NAV_ITEMS.find((n) => n.id === activeTab);
+  const currentNavLabel = currentNavItem
+    ? locale === 'en'
+      ? currentNavItem.labelEn
+      : currentNavItem.labelPt
+    : 'Dashboard';
 
   const handleOpenGenerator = (primary: PrimaryApiPublic) => {
     setPreselectedPrimary(primary);
@@ -174,17 +201,18 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => setMobileMenuOpen(false)}
-            aria-label="Fechar menu"
+            aria-label={t('Fechar menu', 'Close menu')}
             className="lg:hidden text-slate-400 hover:text-white"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <nav aria-label="Navegação principal" className="space-y-0.5">
+        <nav aria-label={t('Navegação principal', 'Primary navigation')} className="space-y-0.5">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
+            const label = locale === 'en' ? item.labelEn : item.labelPt;
             return (
               <button
                 key={item.id}
@@ -200,7 +228,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
+                <span>{label}</span>
               </button>
             );
           })}
@@ -218,7 +246,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
           className="w-full px-3 py-1.5 text-left text-red-300 hover:text-red-200 hover:bg-slate-800 rounded-lg flex items-center gap-2"
         >
           <LogOut className="w-3.5 h-3.5" />
-          <span>Terminar Sessão</span>
+          <span>{t('Terminar Sessão', 'Sign Out')}</span>
         </button>
       </div>
     </div>
@@ -251,7 +279,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              aria-label="Abrir menu de navegação"
+              aria-label={t('Abrir menu de navegação', 'Open navigation menu')}
               className="lg:hidden p-1.5 text-slate-600 hover:text-slate-900"
             >
               <Menu className="w-5 h-5" />
@@ -263,13 +291,33 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-4 text-xs text-slate-600 shrink-0">
-            <span className="hidden sm:inline font-mono">Plano: {user.planId}</span>
-            <span className="hidden sm:inline text-slate-300" aria-hidden="true">·</span>
+          <div className="flex items-center gap-3 text-xs text-slate-600 shrink-0">
+            <button
+              type="button"
+              onClick={() => setLiveMode((v) => !v)}
+              title={
+                lastRefreshedAt
+                  ? `${t('Última actualização', 'Last update')}: ${lastRefreshedAt.toLocaleTimeString()}`
+                  : t('Actualização automática a cada 5s', 'Auto-refresh every 5s')
+              }
+              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                liveMode
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {liveMode ? <Radio className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+              <span>{liveMode ? t('Ao vivo (5s)', 'Live (5s)') : t('Tempo real', 'Live off')}</span>
+            </button>
+            <LanguageSwitcher compact />
+            <span className="hidden md:inline font-mono text-slate-500">
+              {t('Plano', 'Plan')}: {user.planId}
+            </span>
+            <span className="hidden md:inline text-slate-300" aria-hidden="true">·</span>
             <button
               type="button"
               onClick={() => setActiveTab('profile')}
-              className="font-medium text-slate-800 hover:text-[#1D4ED8] whitespace-nowrap"
+              className="hidden sm:inline font-medium text-slate-800 hover:text-[#1D4ED8] whitespace-nowrap"
             >
               {user.fullName}
             </button>
@@ -334,7 +382,9 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
               deliveries={deliveries}
               requestLogs={requestLogs}
               auditLogs={auditLogs}
-              onRefresh={refreshData}
+              onRefresh={() => refreshData(false)}
+              liveMode={liveMode}
+              onToggleLive={() => setLiveMode((v) => !v)}
             />
           )}
 

@@ -29,6 +29,7 @@ import type {
 } from '../shared/types';
 import { apiRequest, ApiError, copyToClipboard, formatDateTime } from '../lib/apiClient';
 import { GeneratedBaseUrlsBar } from './GeneratedBaseUrlsBar';
+import { useI18n } from '../lib/i18n';
 
 function toClientWebhookSlug(input: string): string {
   const normalized = input
@@ -1734,21 +1735,62 @@ interface LogsViewProps {
   onRefresh: () => Promise<void>;
 }
 
-export const LogsAndDlqView: React.FC<LogsViewProps> = ({
+export const LogsAndDlqView: React.FC<
+  LogsViewProps & { liveMode?: boolean; onToggleLive?: () => void }
+> = ({
   deliveries,
   requestLogs,
   auditLogs,
   onRefresh,
+  liveMode = false,
+  onToggleLive,
 }) => {
+  const { t } = useI18n();
   const [subTab, setSubTab] = useState<'deliveries' | 'dlq' | 'requests' | 'audit'>('deliveries');
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [retryingAll, setRetryingAll] = useState(false);
+  const [bulkMessage, setBulkMessage] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const failedDeliveries = deliveries.filter(
+    (d) =>
+      Boolean(d.webhookId) &&
+      (d.status === 'dead_letter' || d.status === 'retrying' || (d.httpStatus > 0 && d.httpStatus >= 400))
+  );
   const dlqItems = deliveries.filter((d) => d.status === 'dead_letter');
-  const visibleDeliveries = subTab === 'dlq' ? dlqItems : deliveries;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const matchesSearch = (textParts: Array<string | number | null | undefined>) => {
+    if (!normalizedQuery) return true;
+    return textParts.some((p) => String(p ?? '').toLowerCase().includes(normalizedQuery));
+  };
+
+  const visibleDeliveries = (subTab === 'dlq' ? dlqItems : deliveries).filter((d) =>
+    matchesSearch([d.eventName, d.webhookName, d.targetUrl, d.httpStatus, d.status, d.errorMessage, d.id])
+  );
+  const visibleRequests = requestLogs.filter((r) =>
+    matchesSearch([r.method, r.path, r.httpStatus, r.latencyMs])
+  );
+  const visibleAudits = auditLogs.filter((a) =>
+    matchesSearch([a.action, a.targetType, a.targetId, a.ipAddress])
+  );
+
+  const copyValue = async (key: string, text: string) => {
+    await copyToClipboard(text);
+    setCopiedId(key);
+    setTimeout(() => setCopiedId(null), 1600);
+  };
+
+  const buildCurlReplay = (d: DeliveryLogPublic) => {
+    const body = JSON.stringify(d.requestPayload ?? {}).replace(/'/g, "'\\''");
+    return `curl -X POST "${d.targetUrl}" \\\n  -H "Content-Type: application/json" \\\n  -H "x-webhook-event: ${d.eventName}" \\\n  -H "x-webhook-redelivery: true" \\\n  -H "x-idempotency-key: ${d.idempotencyKey}" \\\n  -d '${body}'`;
+  };
 
   const handleManualRetry = async (id: string) => {
     setRetryingId(id);
+    setBulkMessage(null);
     try {
       await apiRequest(`/api/deliveries/${id}/retry`, { method: 'POST' });
       await onRefresh();
@@ -1757,45 +1799,118 @@ export const LogsAndDlqView: React.FC<LogsViewProps> = ({
     }
   };
 
+  const handleRetryAllFailed = async () => {
+    setRetryingAll(true);
+    setBulkMessage(null);
+    try {
+      const res = await apiRequest<{
+        retriedCount: number;
+        succeededCount: number;
+        failedCount: number;
+      }>('/api/deliveries/retry-failed', { method: 'POST', body: { limit: 15 } });
+      setBulkMessage(
+        t(
+          `Reenvio em lote concluído: ${res.retriedCount} processados (${res.succeededCount} entregues, ${res.failedCount} com falha).`,
+          `Bulk replay complete: ${res.retriedCount} processed (${res.succeededCount} delivered, ${res.failedCount} failed).`
+        )
+      );
+      await onRefresh();
+    } finally {
+      setRetryingAll(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900">Logs, Filas & Dead Letter Queue</h1>
+          <h1 className="font-display text-2xl font-bold text-slate-900">
+            {t('Logs, Filas & Dead Letter Queue', 'Logs, Queues & Dead Letter Queue')}
+          </h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Inspeccione payloads entregues, pedidos HTTP redigidos, auditoria e reprocesse falhas manualmente.
+            {t(
+              'Inspeccione payloads entregues, copie comandos cURL, acompanhe em tempo real e reenvie falhas num clique.',
+              'Inspect delivered payloads, copy cURL replay commands, monitor live, and replay failures in one click.'
+            )}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onRefresh}
-          className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          <span>Actualizar Registos</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {failedDeliveries.length > 0 && (
+            <button
+              type="button"
+              onClick={handleRetryAllFailed}
+              disabled={retryingAll}
+              className="px-3.5 py-2 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 disabled:opacity-60 rounded-lg flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${retryingAll ? 'animate-spin' : ''}`} />
+              <span>
+                {retryingAll
+                  ? t('A reenviar...', 'Replaying...')
+                  : t(`Reenviar Falhas (${failedDeliveries.length})`, `Retry Failed (${failedDeliveries.length})`)}
+              </span>
+            </button>
+          )}
+          {onToggleLive && (
+            <button
+              type="button"
+              onClick={onToggleLive}
+              className={`px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                liveMode
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {liveMode ? t('Ao vivo: Ligado (5s)', 'Live: On (5s)') : t('Activar Ao Vivo', 'Enable Live')}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{t('Actualizar', 'Refresh')}</span>
+          </button>
+        </div>
       </div>
 
-      <div className="flex flex-wrap gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
-        {(
-          [
-            ['deliveries', `Entregas (${deliveries.length})`],
-            ['dlq', `Dead Letter Queue (${dlqItems.length})`],
-            ['requests', `Pedidos HTTP (${requestLogs.length})`],
-            ['audit', `Auditoria (${auditLogs.length})`],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setSubTab(key)}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-              subTab === key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+      {bulkMessage && (
+        <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900">
+          {bulkMessage}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
+          {(
+            [
+              ['deliveries', `${t('Entregas', 'Deliveries')} (${deliveries.length})`],
+              ['dlq', `Dead Letter (${dlqItems.length})`],
+              ['requests', `${t('Pedidos HTTP', 'HTTP Requests')} (${requestLogs.length})`],
+              ['audit', `${t('Auditoria', 'Audit')} (${auditLogs.length})`],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setSubTab(key)}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                subTab === key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <input
+          type="search"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder={t('Filtrar por evento, URL, estado HTTP...', 'Filter by event, URL, HTTP status...')}
+          aria-label={t('Filtrar registos', 'Filter logs')}
+          className="w-full sm:w-72 px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+        />
       </div>
 
       {(subTab === 'deliveries' || subTab === 'dlq') && (
@@ -1803,8 +1918,8 @@ export const LogsAndDlqView: React.FC<LogsViewProps> = ({
           {visibleDeliveries.length === 0 ? (
             <div className="p-8 text-center text-sm text-slate-500">
               {subTab === 'dlq'
-                ? 'Sem mensagens na Dead Letter Queue.'
-                : 'Ainda não existem registos de entrega de eventos.'}
+                ? t('Sem mensagens na Dead Letter Queue.', 'No messages in the Dead Letter Queue.')
+                : t('Nenhum registo de entrega encontrado.', 'No delivery logs found.')}
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
@@ -1824,33 +1939,33 @@ export const LogsAndDlqView: React.FC<LogsViewProps> = ({
                         }`}
                       >
                         {d.status === 'delivered'
-                          ? 'Entregue'
+                          ? t('Entregue', 'Delivered')
                           : d.status === 'retrying'
-                          ? 'Em Reenvio'
+                          ? t('Em Reenvio', 'Retrying')
                           : 'Dead Letter'}
                       </span>
                       <span className="text-slate-300">·</span>
                       <span className="font-mono text-slate-600 tabular-nums">
-                        HTTP {d.httpStatus || 'ERR'} · {d.latencyMs}ms · Tentativa {d.attempts}/{d.maxAttempts}
+                        HTTP {d.httpStatus || 'ERR'} · {d.latencyMs}ms · {t('Tentativa', 'Attempt')} {d.attempts}/{d.maxAttempts}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2.5">
                       <span className="text-slate-400">{formatDateTime(d.createdAt)}</span>
                       <button
                         type="button"
                         onClick={() => setExpandedId(expandedId === d.id ? null : d.id)}
-                        className="text-[#1D4ED8] hover:underline font-medium"
+                        className="text-[#1D4ED8] hover:underline font-medium cursor-pointer"
                       >
-                        {expandedId === d.id ? 'Ocultar' : 'Payload'}
+                        {expandedId === d.id ? t('Ocultar', 'Hide') : t('Inspeccionar', 'Inspect')}
                       </button>
                       {d.webhookId && (
                         <button
                           type="button"
                           onClick={() => handleManualRetry(d.id)}
                           disabled={retryingId === d.id}
-                          className="px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md"
+                          className="px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
                         >
-                          {retryingId === d.id ? 'A reenviar...' : 'Reenviar'}
+                          {retryingId === d.id ? t('A reenviar...', 'Replaying...') : t('Reenviar', 'Replay')}
                         </button>
                       )}
                     </div>
@@ -1860,19 +1975,58 @@ export const LogsAndDlqView: React.FC<LogsViewProps> = ({
                   </div>
                   {d.errorMessage && <div className="text-xs text-red-700">{d.errorMessage}</div>}
                   {expandedId === d.id && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
-                      <div>
-                        <div className="text-[11px] font-medium text-slate-500 mb-1">Payload Enviado</div>
-                        <pre className="p-2.5 bg-slate-900 text-slate-100 rounded-lg text-[11px] font-mono overflow-x-auto max-h-40">
-                          {JSON.stringify(d.requestPayload, null, 2)}
-                        </pre>
+                    <div className="space-y-3 pt-2">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
+                            <span>{t('Payload Enviado', 'Request Payload')}</span>
+                            <button
+                              type="button"
+                              onClick={() => void copyValue(`req-${d.id}`, JSON.stringify(d.requestPayload, null, 2))}
+                              className="text-[#1D4ED8] hover:underline cursor-pointer"
+                            >
+                              {copiedId === `req-${d.id}` ? t('Copiado', 'Copied') : t('Copiar JSON', 'Copy JSON')}
+                            </button>
+                          </div>
+                          <pre className="p-2.5 bg-slate-900 text-slate-100 rounded-lg text-[11px] font-mono overflow-x-auto max-h-48">
+                            {JSON.stringify(d.requestPayload, null, 2)}
+                          </pre>
+                        </div>
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
+                            <span>{t('Resposta HTTP', 'HTTP Response')}</span>
+                            {d.responseBody && (
+                              <button
+                                type="button"
+                                onClick={() => void copyValue(`res-${d.id}`, d.responseBody || '')}
+                                className="text-[#1D4ED8] hover:underline cursor-pointer"
+                              >
+                                {copiedId === `res-${d.id}` ? t('Copiado', 'Copied') : t('Copiar', 'Copy')}
+                              </button>
+                            )}
+                          </div>
+                          <pre className="p-2.5 bg-slate-50 border border-slate-200 text-slate-800 rounded-lg text-[11px] font-mono overflow-x-auto max-h-48">
+                            {d.responseBody || t('(Sem resposta)', '(No response body)')}
+                          </pre>
+                        </div>
                       </div>
-                      <div>
-                        <div className="text-[11px] font-medium text-slate-500 mb-1">Resposta HTTP</div>
-                        <pre className="p-2.5 bg-slate-50 border border-slate-200 text-slate-800 rounded-lg text-[11px] font-mono overflow-x-auto max-h-40">
-                          {d.responseBody || '(Sem resposta)'}
-                        </pre>
-                      </div>
+                      {d.targetUrl && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
+                            <span>{t('Comando cURL para Replay / Debug', 'cURL Replay / Debug Command')}</span>
+                            <button
+                              type="button"
+                              onClick={() => void copyValue(`curl-${d.id}`, buildCurlReplay(d))}
+                              className="text-[#1D4ED8] hover:underline cursor-pointer"
+                            >
+                              {copiedId === `curl-${d.id}` ? t('Copiado', 'Copied') : t('Copiar cURL', 'Copy cURL')}
+                            </button>
+                          </div>
+                          <pre className="p-2.5 bg-slate-950 text-sky-200 rounded-lg text-[11px] font-mono overflow-x-auto">
+                            {buildCurlReplay(d)}
+                          </pre>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1884,21 +2038,23 @@ export const LogsAndDlqView: React.FC<LogsViewProps> = ({
 
       {subTab === 'requests' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          {requestLogs.length === 0 ? (
-            <div className="p-8 text-center text-sm text-slate-500">Sem pedidos HTTP registados.</div>
+          {visibleRequests.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">
+              {t('Sem pedidos HTTP registados.', 'No HTTP requests recorded.')}
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                    <th className="py-2.5 px-4">Método & Caminho</th>
-                    <th className="py-2.5 px-4">Estado</th>
-                    <th className="py-2.5 px-4 text-right">Latência</th>
-                    <th className="py-2.5 px-4">Data</th>
+                    <th className="py-2.5 px-4">{t('Método & Caminho', 'Method & Path')}</th>
+                    <th className="py-2.5 px-4">{t('Estado', 'Status')}</th>
+                    <th className="py-2.5 px-4 text-right">{t('Latência', 'Latency')}</th>
+                    <th className="py-2.5 px-4">{t('Data', 'Timestamp')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-mono">
-                  {requestLogs.map((r) => (
+                  {visibleRequests.map((r) => (
                     <tr key={r.id}>
                       <td className="py-2.5 px-4 text-slate-900">
                         <span className="font-semibold mr-2">{r.method}</span>
@@ -1922,30 +2078,36 @@ export const LogsAndDlqView: React.FC<LogsViewProps> = ({
 
       {subTab === 'audit' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                  <th className="py-2.5 px-4">Acção</th>
-                  <th className="py-2.5 px-4">Alvo</th>
-                  <th className="py-2.5 px-4">IP</th>
-                  <th className="py-2.5 px-4">Data</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {auditLogs.map((a) => (
-                  <tr key={a.id}>
-                    <td className="py-2.5 px-4 font-mono text-slate-900">{a.action}</td>
-                    <td className="py-2.5 px-4 text-slate-600">
-                      {a.targetType} {a.targetId ? `(${a.targetId})` : ''}
-                    </td>
-                    <td className="py-2.5 px-4 font-mono text-slate-500">{a.ipAddress}</td>
-                    <td className="py-2.5 px-4 text-slate-500">{formatDateTime(a.createdAt)}</td>
+          {visibleAudits.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">
+              {t('Sem registos de auditoria.', 'No audit logs recorded.')}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                    <th className="py-2.5 px-4">{t('Acção', 'Action')}</th>
+                    <th className="py-2.5 px-4">{t('Alvo', 'Target')}</th>
+                    <th className="py-2.5 px-4">IP</th>
+                    <th className="py-2.5 px-4">{t('Data', 'Timestamp')}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleAudits.map((a) => (
+                    <tr key={a.id}>
+                      <td className="py-2.5 px-4 font-mono text-slate-900">{a.action}</td>
+                      <td className="py-2.5 px-4 text-slate-600">
+                        {a.targetType} {a.targetId ? `(${a.targetId})` : ''}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-slate-500">{a.ipAddress}</td>
+                      <td className="py-2.5 px-4 text-slate-500">{formatDateTime(a.createdAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </div>

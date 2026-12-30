@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import QRCode from 'qrcode';
 import type { Express, NextFunction, Response } from 'express';
 import type { AccountStatus, PlanRecord, PromoCodeRecord, RoleName } from '../shared/types.ts';
 import {
@@ -14,8 +15,11 @@ import {
 } from './authRoutes.ts';
 import {
   buildTotpUri,
+  consumeRecoveryCode,
   decryptSecret,
   encryptSecret,
+  generateOpaqueToken,
+  generateRecoveryCodes,
   generateTotpCode,
   generateTotpSecret,
   hashPassword,
@@ -30,12 +34,58 @@ import {
   validatePasswordStrength,
   type Permission,
 } from './engine.ts';
+import { sendTransactionalEmail } from './emailService.ts';
 import { retryDeliveryManually } from './dispatcher.ts';
 import { DEFAULT_PLANS, store, type UserInternal } from './store.ts';
 
 const adminLoginLimiter = new SlidingWindowRateLimiter();
-const VALID_ROLES: RoleName[] = ['super_admin', 'admin', 'support', 'developer', 'user', 'read_only'];
+const adminMfaLimiter = new SlidingWindowRateLimiter();
+const VALID_ROLES: RoleName[] = [
+  'super_admin',
+  'admin',
+  'manager',
+  'operator',
+  'support',
+  'developer',
+  'user',
+  'read_only',
+];
 const VALID_STATUSES: AccountStatus[] = ['active', 'pending', 'suspended', 'blocked', 'deleted'];
+
+async function resolveAdminMfaTarget(
+  req: AuthedRequest
+): Promise<
+  | { ok: true; user: UserInternal; enrollmentRecord: NonNullable<typeof store.state.mfaEnrollmentTokens>[number] | null }
+  | { ok: false; status: number; error: string }
+> {
+  const rawToken = typeof req.body?.enrollmentToken === 'string' ? req.body.enrollmentToken.trim() : '';
+  if (rawToken) {
+    store.state.mfaEnrollmentTokens ??= [];
+    const tokenHash = hashToken(rawToken);
+    const now = Date.now();
+    const rec = store.state.mfaEnrollmentTokens.find(
+      (t) =>
+        t.scope === 'admin' &&
+        t.tokenHash === tokenHash &&
+        !t.usedAt &&
+        t.failedAttempts < 5 &&
+        Date.parse(t.expiresAt) > now
+    );
+    if (!rec) {
+      return { ok: false, status: 401, error: 'Sessão de configuração 2FA inválida ou expirada. Inicie sessão novamente.' };
+    }
+    const user = store.state.users.find((u) => u.id === rec.userId && isAdminRole(u.role) && u.status === 'active');
+    if (!user) {
+      return { ok: false, status: 401, error: 'Conta administrativa indisponível para configuração 2FA.' };
+    }
+    return { ok: true, user, enrollmentRecord: rec };
+  }
+  const resolved = resolveSession(req, 'admin');
+  if (!resolved) {
+    return { ok: false, status: 401, error: 'Autenticação administrativa ou token de configuração 2FA obrigatório.' };
+  }
+  return { ok: true, user: resolved.user, enrollmentRecord: null };
+}
 
 function verifyBootstrapSecret(provided: unknown): boolean {
   const expected = process.env['APIGRADE_ADMIN_BOOTSTRAP_SECRET'] ?? '';
@@ -66,8 +116,8 @@ export function registerAdminRoutes(app: Express): void {
     });
   });
 
-  // Generate temporary TOTP secret for first-run Super Admin bootstrap (only works when NO Super Admin exists)
-  app.post('/api/admin/bootstrap/totp-init', verifyCsrf, (req, res) => {
+  // Generate temporary TOTP secret + QR code for first-run Super Admin bootstrap (only works when NO Super Admin exists)
+  app.post('/api/admin/bootstrap/totp-init', verifyCsrf, async (req, res) => {
     if ((process.env['APIGRADE_ADMIN_BOOTSTRAP_SECRET'] ?? '').length < 32) { res.status(503).json({ error: 'Configure APIGRADE_ADMIN_BOOTSTRAP_SECRET (mínimo 32 caracteres) no servidor antes do primeiro bootstrap.' }); return; }
     if (!verifyBootstrapSecret(req.body?.bootstrapSecret)) { res.status(403).json({ error: 'Segredo de bootstrap administrativo inválido.' }); return; }
     if (store.hasSuperAdmin()) {
@@ -76,9 +126,12 @@ export function registerAdminRoutes(app: Express): void {
     }
     const email = String(req.body?.email ?? 'admin@apigrade.com').trim().toLowerCase();
     const secret = generateTotpSecret();
+    const otpauthUrl = buildTotpUri(secret, email, 'ApiGrade Admin');
+    const qrCodeDataUrl = await QRCode.toDataURL(otpauthUrl, { width: 220, margin: 1 });
     const payload: Record<string, unknown> = {
       secret,
-      otpauthUrl: buildTotpUri(secret, email, 'ApiGrade Admin'),
+      otpauthUrl,
+      qrCodeDataUrl,
     };
     if (process.env['NODE_ENV'] !== 'production') {
       payload.currentCodePreview = generateTotpCode(secret);
@@ -151,6 +204,9 @@ export function registerAdminRoutes(app: Express): void {
       lastActivityAt: now,
     };
 
+    const recovery = generateRecoveryCodes(10);
+    adminUser.twoFactorRecoveryCodeHashes = recovery.hashes;
+
     store.state.users.push(adminUser);
     createSessionForUser(req, res, adminUser, 'admin');
     store.addAudit({
@@ -161,12 +217,12 @@ export function registerAdminRoutes(app: Express): void {
       action: 'admin.bootstrap_completed',
       targetType: 'user',
       targetId: adminUser.id,
-      metadata: { twoFactorEnforced: true },
+      metadata: { twoFactorEnforced: true, recoveryCodesGenerated: recovery.codes.length },
       ipAddress: getClientIp(req),
     });
 
     await store.flush();
-    res.status(201).json({ admin: store.toPublicUser(adminUser) });
+    res.status(201).json({ admin: store.toPublicUser(adminUser), recoveryCodes: recovery.codes });
   });
 
   // Independent Admin Login (strictly separate session cookie, mandatory 2FA for super_admin)
@@ -226,29 +282,96 @@ export function registerAdminRoutes(app: Express): void {
     }
 
     if (user.role === 'super_admin' && !user.twoFactorEnabled && process.env['NODE_ENV'] === 'production') {
-      recordAttempt(false, '2FA obrigatório para Super Admin em produção');
-      res.status(403).json({ error: 'Acesso administrativo bloqueado: 2FA obrigatório para Super Admin em produção.' });
+      // Never bypass mandatory 2FA in production: issue a short-lived single-purpose enrollment token (NO admin cookie!)
+      store.state.mfaEnrollmentTokens ??= [];
+      const nowMs = Date.now();
+      store.state.mfaEnrollmentTokens = store.state.mfaEnrollmentTokens.filter(
+        (t) => !(t.userId === user.id && t.scope === 'admin') && Date.parse(t.expiresAt) > nowMs
+      );
+      const rawEnrollmentToken = generateOpaqueToken(32);
+      store.state.mfaEnrollmentTokens.unshift({
+        tokenHash: hashToken(rawEnrollmentToken),
+        userId: user.id,
+        scope: 'admin',
+        failedAttempts: 0,
+        expiresAt: new Date(nowMs + 10 * 60_000).toISOString(),
+        usedAt: null,
+        createdAt: new Date(nowMs).toISOString(),
+      });
+      user.failedLoginCount = 0;
+      user.lockedUntil = null;
+      recordAttempt(false, 'Configuração 2FA obrigatória iniciada para Super Admin');
+      store.addAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        scope: 'security',
+        action: 'admin.2fa_enrollment_required',
+        targetType: 'user',
+        targetId: user.id,
+        metadata: {},
+        ipAddress: ip,
+      });
+      await store.flush();
+      res.status(200).json({
+        requires2faSetup: true,
+        enrollmentToken: rawEnrollmentToken,
+        message:
+          '2FA obrigatório para Super Admin em produção. Configure agora a sua app autenticadora (Google ou Microsoft Authenticator) para aceder ao painel.',
+      });
       return;
     }
 
     if (user.twoFactorEnabled && user.twoFactorSecretEncrypted) {
-      if (!totpCode) {
-        res.json({ requires2fa: true, message: 'Código 2FA obrigatório para acesso administrativo.' });
-        return;
-      }
-      let secret: string;
-      try {
-        secret = decryptSecret(user.twoFactorSecretEncrypted);
-      } catch {
-        res.status(503).json({
-          error: 'Segredo 2FA administrativo indisponível sob a chave de encriptação actual.',
+      const recoveryCodeInput = String(req.body?.recoveryCode ?? '').trim();
+      const isTotpFormat = /^\d{6}$/.test(totpCode);
+      const candidateRecovery = recoveryCodeInput || (totpCode && !isTotpFormat ? totpCode : '');
+
+      if (!totpCode && !candidateRecovery) {
+        res.json({
+          requires2fa: true,
+          recoveryCodesAvailable: (user.twoFactorRecoveryCodeHashes ?? []).length > 0,
+          message: 'Código 2FA ou código de recuperação obrigatório para acesso administrativo.',
         });
         return;
       }
-      if (!verifyTotpCode(secret, totpCode)) {
-        recordAttempt(false, 'Código 2FA administrativo inválido');
-        res.status(401).json({ error: 'Código 2FA inválido.' });
-        return;
+
+      if (candidateRecovery) {
+        const consumed = consumeRecoveryCode(candidateRecovery, user.twoFactorRecoveryCodeHashes ?? []);
+        if (!consumed.matched) {
+          recordAttempt(false, 'Código de recuperação 2FA administrativo inválido');
+          await store.flush();
+          res.status(401).json({ error: 'Código de recuperação 2FA inválido ou já utilizado.' });
+          return;
+        }
+        user.twoFactorRecoveryCodeHashes = consumed.remainingHashes;
+        store.addAudit({
+          actorId: user.id,
+          actorEmail: user.email,
+          actorRole: user.role,
+          scope: 'security',
+          action: 'admin.2fa_recovery_code_used',
+          targetType: 'user',
+          targetId: user.id,
+          metadata: { remainingCodes: consumed.remainingHashes.length },
+          ipAddress: ip,
+        });
+      } else {
+        let secret: string;
+        try {
+          secret = decryptSecret(user.twoFactorSecretEncrypted);
+        } catch {
+          res.status(503).json({
+            error: 'Segredo 2FA administrativo indisponível sob a chave de encriptação actual.',
+          });
+          return;
+        }
+        if (!verifyTotpCode(secret, totpCode)) {
+          recordAttempt(false, 'Código 2FA administrativo inválido');
+          await store.flush();
+          res.status(401).json({ error: 'Código 2FA inválido.' });
+          return;
+        }
       }
     }
 
@@ -265,12 +388,196 @@ export function registerAdminRoutes(app: Express): void {
       action: 'admin.login',
       targetType: 'session',
       targetId: user.id,
-      metadata: {},
+      metadata: { twoFactorEnabled: user.twoFactorEnabled },
       ipAddress: ip,
     });
 
     await store.flush();
     res.json({ admin: store.toPublicUser(user) });
+  });
+
+  // Admin 2FA Enrollment & Recovery Codes (works both with enrollmentToken for locked Super Admin AND authenticated admin)
+  app.post('/api/admin/2fa/setup-init', verifyCsrf, async (req: AuthedRequest, res) => {
+    const ip = getClientIp(req);
+    const rate = adminMfaLimiter.check(`admin_mfa_init:${ip}`, 15, 60_000);
+    if (!rate.allowed) {
+      res.status(429).json({ error: `Demasiados pedidos. Aguarde ${rate.retryAfterSec}s.` });
+      return;
+    }
+    const target = await resolveAdminMfaTarget(req);
+    if (!target.ok) {
+      res.status(target.status).json({ error: target.error });
+      return;
+    }
+    const { user } = target;
+    // Prevent hijacking an already-enabled 2FA account through an enrollment token
+    if (target.enrollmentRecord && user.twoFactorEnabled) {
+      target.enrollmentRecord.usedAt = new Date().toISOString();
+      await store.flush();
+      res.status(403).json({ error: '2FA já está activo para esta conta.' });
+      return;
+    }
+
+    const secret = generateTotpSecret();
+    user.twoFactorPendingSecretEncrypted = encryptSecret(secret);
+    const otpauthUrl = buildTotpUri(secret, user.email, 'ApiGrade Admin');
+    const qrCodeDataUrl = await QRCode.toDataURL(otpauthUrl, { width: 220, margin: 1 });
+    await store.flush();
+
+    const payload: Record<string, unknown> = {
+      secret,
+      otpauthUrl,
+      qrCodeDataUrl,
+    };
+    if (process.env['NODE_ENV'] !== 'production') {
+      payload.currentCodePreview = generateTotpCode(secret);
+    }
+    res.json(payload);
+  });
+
+  app.post('/api/admin/2fa/setup-confirm', verifyCsrf, async (req: AuthedRequest, res) => {
+    const ip = getClientIp(req);
+    const rate = adminMfaLimiter.check(`admin_mfa_confirm:${ip}`, 15, 60_000);
+    if (!rate.allowed) {
+      res.status(429).json({ error: `Demasiadas tentativas. Aguarde ${rate.retryAfterSec}s.` });
+      return;
+    }
+    const target = await resolveAdminMfaTarget(req);
+    if (!target.ok) {
+      res.status(target.status).json({ error: target.error });
+      return;
+    }
+    const { user, enrollmentRecord } = target;
+    if (enrollmentRecord && user.twoFactorEnabled) {
+      enrollmentRecord.usedAt = new Date().toISOString();
+      await store.flush();
+      res.status(403).json({ error: '2FA já está activo para esta conta.' });
+      return;
+    }
+    if (!user.twoFactorPendingSecretEncrypted) {
+      res.status(400).json({ error: 'Inicie primeiro a configuração 2FA para gerar o QR Code.' });
+      return;
+    }
+    let secret: string;
+    try {
+      secret = decryptSecret(user.twoFactorPendingSecretEncrypted);
+    } catch {
+      res.status(400).json({ error: 'Reinicie a configuração 2FA antes de confirmar.' });
+      return;
+    }
+    const totpCode = String(req.body?.totpCode ?? req.body?.code ?? '').trim();
+    if (!verifyTotpCode(secret, totpCode)) {
+      if (enrollmentRecord) {
+        enrollmentRecord.failedAttempts += 1;
+        if (enrollmentRecord.failedAttempts >= 5) {
+          enrollmentRecord.usedAt = new Date().toISOString();
+        }
+      }
+      store.addAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        scope: 'security',
+        action: 'admin.2fa_setup_failed',
+        targetType: 'user',
+        targetId: user.id,
+        metadata: { attempts: enrollmentRecord?.failedAttempts ?? 1 },
+        ipAddress: ip,
+      });
+      await store.flush();
+      res.status(400).json({ error: 'Código TOTP inválido. Verifique a hora do dispositivo e tente novamente.' });
+      return;
+    }
+
+    const recovery = generateRecoveryCodes(10);
+    user.twoFactorSecretEncrypted = encryptSecret(secret);
+    user.twoFactorPendingSecretEncrypted = null;
+    user.twoFactorEnabled = true;
+    user.twoFactorRecoveryCodeHashes = recovery.hashes;
+    user.failedLoginCount = 0;
+    user.lockedUntil = null;
+
+    if (enrollmentRecord) {
+      enrollmentRecord.usedAt = new Date().toISOString();
+      // Invalidate any other pending enrollment tokens for this user
+      for (const t of store.state.mfaEnrollmentTokens ?? []) {
+        if (t.userId === user.id && !t.usedAt) t.usedAt = new Date().toISOString();
+      }
+      createSessionForUser(req, res, user, 'admin');
+    }
+
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'security',
+      action: 'admin.2fa_enabled',
+      targetType: 'user',
+      targetId: user.id,
+      metadata: { viaEnrollmentToken: Boolean(enrollmentRecord), recoveryCodesGenerated: recovery.codes.length },
+      ipAddress: ip,
+    });
+    await store.flush();
+
+    void sendTransactionalEmail({
+      to: user.email,
+      subject: 'ApiGrade — Autenticação 2FA activada na conta administrativa',
+      text: 'A autenticação de dois factores (2FA) foi activada na sua conta administrativa ApiGrade. Guarde os seus códigos de recuperação num local seguro.',
+    });
+
+    res.json({
+      admin: store.toPublicUser(user),
+      recoveryCodes: recovery.codes,
+      message: 'Autenticação 2FA activada com sucesso. Guarde os 10 códigos de recuperação em local seguro.',
+    });
+  });
+
+  app.get('/api/admin/2fa/status', requireAdminAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    res.json({
+      twoFactorEnabled: user.twoFactorEnabled,
+      recoveryCodesRemaining: (user.twoFactorRecoveryCodeHashes ?? []).length,
+      requiredForRole: user.role === 'super_admin' && process.env['NODE_ENV'] === 'production',
+    });
+  });
+
+  app.post('/api/admin/2fa/recovery-codes/regenerate', verifyCsrf, requireAdminAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    if (!user.twoFactorEnabled || !user.twoFactorSecretEncrypted) {
+      res.status(400).json({ error: 'Active primeiro a autenticação 2FA.' });
+      return;
+    }
+    const totpCode = String(req.body?.totpCode ?? req.body?.code ?? '').trim();
+    let secret: string;
+    try {
+      secret = decryptSecret(user.twoFactorSecretEncrypted);
+    } catch {
+      res.status(503).json({ error: 'Segredo 2FA indisponível sob a chave de encriptação actual.' });
+      return;
+    }
+    if (!verifyTotpCode(secret, totpCode)) {
+      res.status(400).json({ error: 'Código TOTP inválido para regenerar códigos de recuperação.' });
+      return;
+    }
+    const recovery = generateRecoveryCodes(10);
+    user.twoFactorRecoveryCodeHashes = recovery.hashes;
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'security',
+      action: 'admin.2fa_recovery_codes_regenerated',
+      targetType: 'user',
+      targetId: user.id,
+      metadata: { count: recovery.codes.length },
+      ipAddress: getClientIp(req),
+    });
+    await store.flush();
+    res.json({
+      recoveryCodes: recovery.codes,
+      recoveryCodesRemaining: recovery.codes.length,
+      message: 'Novos códigos de recuperação gerados. Os códigos anteriores deixaram de ser válidos.',
+    });
   });
 
   app.post('/api/admin/logout', verifyCsrf, async (req, res) => {
@@ -362,7 +669,7 @@ export function registerAdminRoutes(app: Express): void {
     verifyCsrf,
     requireAdminAuth,
     requirePerm('admin:manage_users'),
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       const actor = req.currentUser!;
       const target = store.state.users.find((u) => u.id === req.params.id);
       if (!target) {
@@ -404,6 +711,7 @@ export function registerAdminRoutes(app: Express): void {
         metadata: { from: prevStatus, to: nextStatus, targetEmail: target.email },
         ipAddress: getClientIp(req),
       });
+      await store.flush();
       res.json({ user: store.toPublicUser(target) });
     }
   );
@@ -413,7 +721,7 @@ export function registerAdminRoutes(app: Express): void {
     verifyCsrf,
     requireAdminAuth,
     requirePerm('admin:manage_roles'),
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       const actor = req.currentUser!;
       const target = store.state.users.find((u) => u.id === req.params.id);
       if (!target) {
@@ -446,6 +754,7 @@ export function registerAdminRoutes(app: Express): void {
         metadata: { from: prevRole, to: nextRole, targetEmail: target.email },
         ipAddress: getClientIp(req),
       });
+      await store.flush();
       res.json({ user: store.toPublicUser(target) });
     }
   );
@@ -455,7 +764,7 @@ export function registerAdminRoutes(app: Express): void {
     verifyCsrf,
     requireAdminAuth,
     requirePerm('admin:manage_users'),
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       const actor = req.currentUser!;
       const target = store.state.users.find((u) => u.id === req.params.id);
       if (!target) {
@@ -481,6 +790,7 @@ export function registerAdminRoutes(app: Express): void {
         metadata: { quotas: target.quotas },
         ipAddress: getClientIp(req),
       });
+      await store.flush();
       res.json({ user: store.toPublicUser(target) });
     }
   );
@@ -490,7 +800,7 @@ export function registerAdminRoutes(app: Express): void {
     verifyCsrf,
     requireAdminAuth,
     requirePerm('admin:manage_users'),
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       const actor = req.currentUser!;
       const target = store.state.users.find((u) => u.id === req.params.id);
       if (!target) {
@@ -516,6 +826,7 @@ export function registerAdminRoutes(app: Express): void {
         metadata: { revokedCount: revoked },
         ipAddress: getClientIp(req),
       });
+      await store.flush();
       res.json({ revokedCount: revoked });
     }
   );
@@ -543,12 +854,25 @@ export function registerAdminRoutes(app: Express): void {
     });
   });
 
+  app.get('/api/admin/retry-jobs', requireAdminAuth, requirePerm('admin:read_platform'), (_req, res) => {
+    const jobs = store.state.retryJobs ?? [];
+    res.json({
+      summary: {
+        pending: jobs.filter((j) => j.status === 'pending').length,
+        processing: jobs.filter((j) => j.status === 'processing').length,
+        done: jobs.filter((j) => j.status === 'done').length,
+        deadLetter: jobs.filter((j) => j.status === 'dead_letter').length,
+      },
+      jobs: jobs.slice(0, 100),
+    });
+  });
+
   app.post(
     '/api/admin/primary-apis/:id/toggle-suspend',
     verifyCsrf,
     requireAdminAuth,
     requirePerm('admin:suspend_integrations'),
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       const actor = req.currentUser!;
       const api = store.state.primaryApis.find((p) => p.id === req.params.id);
       if (!api) {
@@ -568,6 +892,7 @@ export function registerAdminRoutes(app: Express): void {
         metadata: { status: api.status, name: api.name },
         ipAddress: getClientIp(req),
       });
+      await store.flush();
       res.json({ primaryApi: store.toPublicPrimaryApi(api, getBaseOrigin(req)) });
     }
   );
@@ -583,6 +908,7 @@ export function registerAdminRoutes(app: Express): void {
         res.status(400).json({ error: result.error });
         return;
       }
+      await store.flush();
       res.json({ delivery: result.delivery });
     }
   );
@@ -592,7 +918,7 @@ export function registerAdminRoutes(app: Express): void {
     verifyCsrf,
     requireAdminAuth,
     requirePerm('admin:manage_support'),
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       const ticket = store.state.supportTickets.find((t) => t.id === req.params.id);
       if (!ticket) {
         res.status(404).json({ error: 'Ticket não encontrado.' });
@@ -606,6 +932,7 @@ export function registerAdminRoutes(app: Express): void {
       }
       ticket.updatedAt = new Date().toISOString();
       store.save();
+      await store.flush();
       res.json({ ticket });
     }
   );
@@ -624,7 +951,7 @@ export function registerAdminRoutes(app: Express): void {
     verifyCsrf,
     requireAdminAuth,
     requirePerm('admin:manage_billing'),
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       const actor = req.currentUser!;
       const name = String(req.body?.name ?? '').trim();
       if (name.length < 2) {
@@ -661,6 +988,7 @@ export function registerAdminRoutes(app: Express): void {
         metadata: { name: plan.name, priceMonthlyEur: plan.priceMonthlyEur },
         ipAddress: getClientIp(req),
       });
+      await store.flush();
       res.status(201).json({ plan });
     }
   );
@@ -670,7 +998,7 @@ export function registerAdminRoutes(app: Express): void {
     verifyCsrf,
     requireAdminAuth,
     requirePerm('admin:manage_billing'),
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       const actor = req.currentUser!;
       const code = String(req.body?.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
       const discountPercent = Math.max(1, Math.min(100, Number(req.body?.discountPercent) || 10));
@@ -701,6 +1029,7 @@ export function registerAdminRoutes(app: Express): void {
         metadata: { code: promo.code, discountPercent },
         ipAddress: getClientIp(req),
       });
+      await store.flush();
       res.status(201).json({ promo });
     }
   );
@@ -723,7 +1052,7 @@ export function registerAdminRoutes(app: Express): void {
     verifyCsrf,
     requireAdminAuth,
     requirePerm('admin:manage_settings'),
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       const actor = req.currentUser!;
       const s = store.state.settings;
       if (typeof req.body?.platformName === 'string' && req.body.platformName.trim()) {
@@ -769,6 +1098,7 @@ export function registerAdminRoutes(app: Express): void {
         metadata: { maintenanceMode: s.maintenanceMode, enforceHttpsOutbound: s.enforceHttpsOutbound },
         ipAddress: getClientIp(req),
       });
+      await store.flush();
       res.json({ settings: s });
     }
   );
@@ -816,7 +1146,7 @@ export function registerAdminRoutes(app: Express): void {
   );
 
   // Staff directory and per-person permissions. Only Super Admin receives admin:manage_staff by default.
-  const allowedStaffRoles: RoleName[] = ['admin', 'support', 'developer'];
+  const allowedStaffRoles: RoleName[] = ['admin', 'manager', 'operator', 'support', 'developer'];
   const allowedPermissions: Permission[] = [
     'admin:read_overview','admin:read_users','admin:manage_users','admin:manage_roles',
     'admin:read_platform','admin:suspend_integrations','admin:manage_billing','admin:manage_settings',
@@ -832,13 +1162,13 @@ export function registerAdminRoutes(app: Express): void {
     res.json({ staff, permissions: allowedPermissions, roles: allowedStaffRoles });
   });
 
-  app.post('/api/admin/staff', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_staff'), (req: AuthedRequest, res) => {
+  app.post('/api/admin/staff', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_staff'), async (req: AuthedRequest, res) => {
     const fullName = String(req.body?.fullName ?? '').trim();
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
     const role = req.body?.role as RoleName;
     const permissions: Permission[] = Array.isArray(req.body?.permissions) ? (req.body.permissions.filter((p: unknown) => typeof p === 'string' && allowedPermissions.includes(p as Permission)) as Permission[]) : [];
-    if (fullName.length < 2 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || !allowedStaffRoles.includes(role)) {
+    if (fullName.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !allowedStaffRoles.includes(role)) {
       res.status(400).json({ error: 'Nome, e-mail ou função de funcionário inválidos.' }); return;
     }
     const pwd = validatePasswordStrength(password);
@@ -858,10 +1188,11 @@ export function registerAdminRoutes(app: Express): void {
     };
     store.state.users.push(staff);
     store.addAudit({ actorId: req.currentUser!.id, actorEmail: req.currentUser!.email, actorRole: req.currentUser!.role, scope: 'admin', action: 'admin.staff_created', targetType: 'staff', targetId: staff.id, metadata: { email, role, permissions }, ipAddress: getClientIp(req) });
+    await store.flush();
     res.status(201).json({ staff: store.toPublicUser(staff) });
   });
 
-  app.patch('/api/admin/staff/:id/permissions', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_staff'), (req: AuthedRequest, res) => {
+  app.patch('/api/admin/staff/:id/permissions', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_staff'), async (req: AuthedRequest, res) => {
     const staff = store.state.users.find(u => u.id === req.params.id && u.isStaff);
     if (!staff) { res.status(404).json({ error: 'Funcionário não encontrado.' }); return; }
     if (!Array.isArray(req.body?.permissions) || req.body.permissions.some((p: unknown) => typeof p !== 'string' || !allowedPermissions.includes(p as Permission))) {
@@ -869,10 +1200,11 @@ export function registerAdminRoutes(app: Express): void {
     }
     staff.adminPermissions = [...new Set(req.body.permissions as Permission[])];
     store.addAudit({ actorId: req.currentUser!.id, actorEmail: req.currentUser!.email, actorRole: req.currentUser!.role, scope: 'admin', action: 'admin.staff_permissions_updated', targetType: 'staff', targetId: staff.id, metadata: { permissions: staff.adminPermissions }, ipAddress: getClientIp(req) });
+    await store.flush();
     res.json({ staff: store.toPublicUser(staff) });
   });
 
-  app.patch('/api/admin/staff/:id/status', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_staff'), (req: AuthedRequest, res) => {
+  app.patch('/api/admin/staff/:id/status', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_staff'), async (req: AuthedRequest, res) => {
     const staff = store.state.users.find(u => u.id === req.params.id && u.isStaff);
     if (!staff) { res.status(404).json({ error: 'Funcionário não encontrado.' }); return; }
     const status = req.body?.status as AccountStatus;
@@ -880,12 +1212,13 @@ export function registerAdminRoutes(app: Express): void {
     staff.status = status;
     if (status !== 'active') for (const session of store.state.sessions) if (session.userId === staff.id && !session.revokedAt) session.revokedAt = new Date().toISOString();
     store.addAudit({ actorId: req.currentUser!.id, actorEmail: req.currentUser!.email, actorRole: req.currentUser!.role, scope: 'admin', action: 'admin.staff_status_updated', targetType: 'staff', targetId: staff.id, metadata: { status }, ipAddress: getClientIp(req) });
+    await store.flush();
     res.json({ staff: store.toPublicUser(staff) });
   });
 
   // Notifications, announcements, popups, advertising and CTA messages.
   app.get('/api/admin/communications', requireAdminAuth, requirePerm('admin:manage_notifications'), (_req, res) => res.json({ notifications: store.state.notifications }));
-  app.post('/api/admin/communications', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_notifications'), (req: AuthedRequest, res) => {
+  app.post('/api/admin/communications', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_notifications'), async (req: AuthedRequest, res) => {
     const title = String(req.body?.title ?? '').trim().slice(0, 140);
     const message = String(req.body?.message ?? '').trim().slice(0, 5000);
     const kind = req.body?.kind;
@@ -895,9 +1228,10 @@ export function registerAdminRoutes(app: Express): void {
     const item = { id: `msg_${crypto.randomBytes(8).toString('hex')}`, title, message, kind, audience: ['all','users','staff'].includes(req.body?.audience) ? req.body.audience : 'all', actionUrl, active: req.body?.active !== false, startsAt: typeof req.body?.startsAt === 'string' ? req.body.startsAt : null, endsAt: typeof req.body?.endsAt === 'string' ? req.body.endsAt : null, createdAt: new Date().toISOString() };
     store.state.notifications.unshift(item);
     store.addAudit({ actorId: req.currentUser!.id, actorEmail: req.currentUser!.email, actorRole: req.currentUser!.role, scope: 'admin', action: 'admin.communication_created', targetType: 'communication', targetId: item.id, metadata: { kind, audience: item.audience }, ipAddress: getClientIp(req) });
+    await store.flush();
     res.status(201).json({ notification: item });
   });
-  app.patch('/api/admin/communications/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_notifications'), (req: AuthedRequest, res) => {
+  app.patch('/api/admin/communications/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_notifications'), async (req: AuthedRequest, res) => {
     const item = store.state.notifications.find(n => n.id === req.params.id);
     if (!item) { res.status(404).json({ error: 'Comunicação não encontrada.' }); return; }
     if (typeof req.body?.title === 'string') item.title = req.body.title.trim().slice(0,140);
@@ -906,40 +1240,47 @@ export function registerAdminRoutes(app: Express): void {
     if (typeof req.body?.actionUrl === 'string') { const candidate = req.body.actionUrl.trim(); if (candidate) { try { const parsed = new URL(candidate); if (!['http:','https:'].includes(parsed.protocol)) throw new Error('invalid'); item.actionUrl = parsed.toString(); } catch { res.status(400).json({ error: 'URL da CTA inválido.' }); return; } } else item.actionUrl = null; }
     if (['notification','popup','announcement','advertisement','cta'].includes(req.body?.kind)) item.kind = req.body.kind;
     if (['all','users','staff'].includes(req.body?.audience)) item.audience = req.body.audience;
-    store.save(); res.json({ notification: item });
+    store.save();
+    await store.flush();
+    res.json({ notification: item });
   });
-  app.delete('/api/admin/communications/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_notifications'), (req: AuthedRequest, res) => {
+  app.delete('/api/admin/communications/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_notifications'), async (req: AuthedRequest, res) => {
     const index = store.state.notifications.findIndex(n => n.id === req.params.id);
     if (index < 0) { res.status(404).json({ error: 'Comunicação não encontrada.' }); return; }
-    const [item] = store.state.notifications.splice(index,1); store.save();
+    const [item] = store.state.notifications.splice(index,1);
+    store.save();
+    await store.flush();
     res.json({ deleted: true, id: item.id });
   });
 
   // CMS: public content is read-only to visitors; writes are permission-gated.
   app.get('/api/admin/content-pages', requireAdminAuth, requirePerm('admin:manage_content'), (_req, res) => res.json({ pages: store.state.contentPages }));
-  app.post('/api/admin/content-pages', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_content'), (req: AuthedRequest, res) => {
+  app.post('/api/admin/content-pages', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_content'), async (req: AuthedRequest, res) => {
     const path = String(req.body?.path ?? '').trim();
     const title = String(req.body?.title ?? '').trim();
     if (!path.startsWith('/') || path.includes('..') || !title) { res.status(400).json({ error: 'Caminho e título inválidos.' }); return; }
     const page = { id: `pg_${crypto.randomBytes(8).toString('hex')}`, path, title: title.slice(0,160), body: String(req.body?.body ?? '').slice(0,30000), metaDescription: String(req.body?.metaDescription ?? '').slice(0,300), published: Boolean(req.body?.published), updatedAt: new Date().toISOString() };
     const existing = store.state.contentPages.find(p => p.path === path);
-    if (existing) { existing.title = page.title; existing.body = page.body; existing.metaDescription = page.metaDescription; existing.published = page.published; existing.updatedAt = page.updatedAt; res.json({ page: existing }); }
-    else { store.state.contentPages.push(page); res.status(201).json({ page }); }
-    store.save();
+    if (existing) { existing.title = page.title; existing.body = page.body; existing.metaDescription = page.metaDescription; existing.published = page.published; existing.updatedAt = page.updatedAt; await store.flush(); res.json({ page: existing }); }
+    else { store.state.contentPages.push(page); await store.flush(); res.status(201).json({ page }); }
   });
-  app.patch('/api/admin/content-pages/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_content'), (req: AuthedRequest, res) => {
+  app.patch('/api/admin/content-pages/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_content'), async (req: AuthedRequest, res) => {
     const page = store.state.contentPages.find(p => p.id === req.params.id);
     if (!page) { res.status(404).json({ error: 'Página não encontrada.' }); return; }
     if (typeof req.body?.title === 'string') page.title = req.body.title.trim().slice(0,160);
     if (typeof req.body?.body === 'string') page.body = req.body.body.slice(0,30000);
     if (typeof req.body?.metaDescription === 'string') page.metaDescription = req.body.metaDescription.slice(0,300);
     if (typeof req.body?.published === 'boolean') page.published = req.body.published;
-    page.updatedAt = new Date().toISOString(); store.save(); res.json({ page });
+    page.updatedAt = new Date().toISOString();
+    await store.flush();
+    res.json({ page });
   });
-  app.delete('/api/admin/content-pages/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_content'), (req, res) => {
+  app.delete('/api/admin/content-pages/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_content'), async (req, res) => {
     const index = store.state.contentPages.findIndex(p => p.id === req.params.id);
     if (index < 0) { res.status(404).json({ error: 'Página não encontrada.' }); return; }
-    store.state.contentPages.splice(index,1); store.save(); res.json({ deleted: true });
+    store.state.contentPages.splice(index,1);
+    await store.flush();
+    res.json({ deleted: true });
   });
 
   app.get('/api/admin/traffic', requireAdminAuth, requirePerm('admin:read_traffic'), (_req, res) => {
@@ -949,38 +1290,46 @@ export function registerAdminRoutes(app: Express): void {
     res.json({ totalViews: views.length, uniqueVisitors: new Set(views.map(v => v.visitorHash)).size, byPath: Array.from(byPath.entries()).map(([path,count]) => ({path,count})).sort((a,b)=>b.count-a.count).slice(0,30), recent: views.slice(0,100) });
   });
 
-  app.patch('/api/admin/secondary-apis/:id/status', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), (req: AuthedRequest, res) => {
+  app.patch('/api/admin/secondary-apis/:id/status', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), async (req: AuthedRequest, res) => {
     const api = store.state.secondaryApis.find(x => x.id === req.params.id);
     if (!api) { res.status(404).json({ error: 'API secundária não encontrada.' }); return; }
     if (!['active','inactive'].includes(req.body?.status)) { res.status(400).json({ error: 'Estado inválido.' }); return; }
-    api.status = req.body.status; api.updatedAt = new Date().toISOString(); store.save(); res.json({ api: store.toPublicSecondaryApi(api,getBaseOrigin(req)) });
+    api.status = req.body.status; api.updatedAt = new Date().toISOString();
+    await store.flush();
+    res.json({ api: store.toPublicSecondaryApi(api,getBaseOrigin(req)) });
   });
-  app.delete('/api/admin/secondary-apis/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), (req, res) => {
+  app.delete('/api/admin/secondary-apis/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), async (req, res) => {
     const i = store.state.secondaryApis.findIndex(x => x.id === req.params.id);
     if (i < 0) { res.status(404).json({ error: 'API secundária não encontrada.' }); return; }
     store.state.secondaryApis.splice(i,1);
     store.state.webhooks = store.state.webhooks.filter(w => w.secondaryApiId !== req.params.id);
-    store.save(); res.json({ deleted: true });
+    await store.flush();
+    res.json({ deleted: true });
   });
-  app.patch('/api/admin/webhooks/:id/status', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), (req: AuthedRequest, res) => {
+  app.patch('/api/admin/webhooks/:id/status', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), async (req: AuthedRequest, res) => {
     const wh = store.state.webhooks.find(x => x.id === req.params.id);
     if (!wh) { res.status(404).json({ error: 'Webhook não encontrado.' }); return; }
     if (!['active','inactive'].includes(req.body?.status)) { res.status(400).json({ error: 'Estado inválido.' }); return; }
-    wh.status = req.body.status; wh.updatedAt = new Date().toISOString(); store.save(); res.json({ webhook: store.toPublicWebhook(wh,getBaseOrigin(req)) });
+    wh.status = req.body.status; wh.updatedAt = new Date().toISOString();
+    await store.flush();
+    res.json({ webhook: store.toPublicWebhook(wh,getBaseOrigin(req)) });
   });
-  app.delete('/api/admin/webhooks/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), (req, res) => {
+  app.delete('/api/admin/webhooks/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), async (req, res) => {
     const i = store.state.webhooks.findIndex(x => x.id === req.params.id);
     if (i < 0) { res.status(404).json({ error: 'Webhook não encontrado.' }); return; }
-    store.state.webhooks.splice(i,1); store.save(); res.json({ deleted: true });
+    store.state.webhooks.splice(i,1);
+    await store.flush();
+    res.json({ deleted: true });
   });
-  app.delete('/api/admin/primary-apis/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), (req, res) => {
+  app.delete('/api/admin/primary-apis/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), async (req, res) => {
     const api = store.state.primaryApis.find(x => x.id === req.params.id);
     if (!api) { res.status(404).json({ error: 'API principal não encontrada.' }); return; }
     const secondaryIds = new Set(store.state.secondaryApis.filter(x => x.primaryApiId === api.id).map(x => x.id));
     store.state.primaryApis = store.state.primaryApis.filter(x => x.id !== api.id);
     store.state.secondaryApis = store.state.secondaryApis.filter(x => x.primaryApiId !== api.id);
     store.state.webhooks = store.state.webhooks.filter(w => w.primaryApiId !== api.id && (!w.secondaryApiId || !secondaryIds.has(w.secondaryApiId)));
-    store.save(); res.json({ deleted: true });
+    await store.flush();
+    res.json({ deleted: true });
   });
 
 }

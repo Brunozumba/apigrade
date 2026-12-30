@@ -1,4 +1,4 @@
-export type RoleName = 'super_admin' | 'admin' | 'support' | 'developer' | 'user' | 'read_only';
+export type RoleName = 'super_admin' | 'admin' | 'manager' | 'operator' | 'support' | 'developer' | 'user' | 'read_only';
 
 export type AccountStatus = 'active' | 'pending' | 'suspended' | 'blocked' | 'deleted';
 
@@ -56,6 +56,7 @@ export interface UserPublic {
   status: AccountStatus;
   emailVerified: boolean;
   twoFactorEnabled: boolean;
+  recoveryCodesRemaining?: number;
   planId: string;
   quotas: UserQuotas;
   preferences: {
@@ -67,6 +68,25 @@ export interface UserPublic {
   createdAt: string;
   lastLoginAt: string | null;
   lastActivityAt: string | null;
+}
+
+export interface UserNotificationPublic {
+  id: string;
+  userId: string;
+  title: string;
+  message: string;
+  kind: 'security' | 'account' | 'system' | 'billing';
+  read: boolean;
+  createdAt: string;
+}
+
+export interface LoginHistoryPublic {
+  id: string;
+  ipAddress: string;
+  scope: 'user' | 'admin';
+  success: boolean;
+  reason: string;
+  createdAt: string;
 }
 
 export interface SessionPublic {

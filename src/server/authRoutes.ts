@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
+import QRCode from 'qrcode';
 import type { Express, NextFunction, Request, Response } from 'express';
 import {
   buildTotpUri,
+  consumeRecoveryCode,
   decryptSecret,
   encryptSecret,
   generateOpaqueToken,
+  generateRecoveryCodes,
   generateTotpCode,
   generateTotpSecret,
   hashPassword,
@@ -13,8 +16,10 @@ import {
   verifyTotpCode,
 } from './crypto.ts';
 import { isAdminRole, SlidingWindowRateLimiter, validatePasswordStrength } from './engine.ts';
+import { isEmailDeliveryConfigured, sendTransactionalEmail } from './emailService.ts';
 import { provisionStarterWorkspaceForUser } from './managedRuntime.ts';
 import { DEFAULT_PLANS, store, type SessionInternal, type UserInternal } from './store.ts';
+import { detectLocaleFromHeaders } from './locale.ts';
 
 export const USER_COOKIE_NAME = 'apigrade_session';
 export const ADMIN_COOKIE_NAME = 'apigrade_admin_session';
@@ -226,8 +231,18 @@ export function registerAuthRoutes(app: Express): void {
       platformName: store.state.settings.platformName,
       maintenanceMode: store.state.settings.maintenanceMode,
       supportEmail: store.state.settings.supportEmail,
+      emailConfigured: isEmailDeliveryConfigured() || store.state.settings.smtpConfigured,
+      paymentsConfigured: false,
       plans: store.state.plans.filter((p) => p.active),
     });
+  });
+
+  // Public geo-based locale detection (zero external calls, respects CDN/proxy headers + Accept-Language)
+  app.get('/api/public/locale', (req, res) => {
+    const detected = detectLocaleFromHeaders(req.headers);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.setHeader('Vary', 'Accept-Language, CF-IPCountry, X-AppEngine-Country, X-Vercel-IP-Country');
+    res.json(detected);
   });
 
   // Register new standard user (NEVER accepts role/admin fields from client)
@@ -338,20 +353,70 @@ export function registerAuthRoutes(app: Express): void {
 
     await store.flush();
 
+    const emailConfigured = isEmailDeliveryConfigured() || store.state.settings.smtpConfigured;
+    let emailDelivered = false;
+    if (!autoActivate && emailConfigured) {
+      const verifyUrl = `${origin}/verify-email?token=${encodeURIComponent(rawVerifyToken)}`;
+      const sent = await sendTransactionalEmail({
+        to: user.email,
+        subject: 'ApiGrade — Confirme o seu endereço de e-mail',
+        text: `Olá ${user.fullName},\n\nConfirme o seu endereço de e-mail na ApiGrade através deste link:\n${verifyUrl}\n\nEste link expira em 24 horas.`,
+      });
+      emailDelivered = sent.delivered;
+    }
+
     const registerPayload: Record<string, unknown> = {
       message: autoActivate
         ? 'Conta criada! A sua API Principal, API Secundária, Webhook HMAC e URL Base já foram gerados e testados.'
         : 'Conta criada! A sua API e Webhook iniciais foram preparados. Confirme o seu e-mail para activar o acesso.',
       user: store.toPublicUser(user),
       autoAuthenticated: autoActivate,
-      smtpDelivered: store.state.settings.smtpConfigured,
+      smtpDelivered: emailDelivered,
       onboardingBundle,
     };
-    if (!autoActivate) {
+    if (!autoActivate && !emailDelivered) {
       registerPayload.verificationToken = rawVerifyToken;
       registerPayload.verificationPreviewUrl = `${origin}/verify-email?token=${encodeURIComponent(rawVerifyToken)}`;
     }
     res.status(201).json(registerPayload);
+  });
+
+  // Resend verification email (anti-enumeration & rate-limited)
+  app.post('/api/auth/resend-verification', verifyCsrf, async (req, res) => {
+    const ip = getClientIp(req);
+    const rate = authRateLimiter.check(`resend_verify:${ip}`, 8, 60_000);
+    if (!rate.allowed) {
+      res.status(429).json({ error: `Demasiados pedidos. Aguarde ${rate.retryAfterSec}s.` });
+      return;
+    }
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const user = store.state.users.find((u) => u.email === email && u.status !== 'deleted');
+    const genericMsg = 'Se a conta existir e aguardar confirmação, enviámos um novo link de verificação.';
+    if (!user || user.emailVerified || isAdminRole(user.role) || user.isStaff) {
+      res.json({ message: genericMsg });
+      return;
+    }
+    const rawVerifyToken = generateOpaqueToken(24);
+    store.state.verificationTokens.push({
+      tokenHash: hashToken(rawVerifyToken),
+      userId: user.id,
+      expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24).toISOString(),
+      usedAt: null,
+      createdAt: new Date().toISOString(),
+    });
+    await store.flush();
+    const origin = getBaseOrigin(req);
+    const verifyUrl = `${origin}/verify-email?token=${encodeURIComponent(rawVerifyToken)}`;
+    const sent = await sendTransactionalEmail({
+      to: user.email,
+      subject: 'ApiGrade — Novo link de confirmação de e-mail',
+      text: `Olá ${user.fullName},\n\nConfirme o seu endereço de e-mail através deste link:\n${verifyUrl}`,
+    });
+    const payload: Record<string, unknown> = { message: genericMsg, emailDelivered: sent.delivered };
+    if (!isProductionRuntime() && !sent.delivered) {
+      payload.verificationPreviewUrl = verifyUrl;
+    }
+    res.json(payload);
   });
 
   // Verify email token
@@ -488,23 +553,61 @@ export function registerAuthRoutes(app: Express): void {
     }
 
     if (user.twoFactorEnabled && user.twoFactorSecretEncrypted) {
-      if (!totpCode) {
-        res.status(200).json({ requires2fa: true, message: 'Introduza o código 2FA de 6 dígitos.' });
-        return;
-      }
-      let secret: string;
-      try {
-        secret = decryptSecret(user.twoFactorSecretEncrypted);
-      } catch {
-        res.status(503).json({
-          error: 'Configuração 2FA indisponível sob a chave de encriptação actual. Contacte o suporte.',
+      const recoveryCodeInput = String(req.body?.recoveryCode ?? '').trim();
+      const isTotpFormat = /^\d{6}$/.test(totpCode);
+      const candidateRecovery = recoveryCodeInput || (totpCode && !isTotpFormat ? totpCode : '');
+
+      if (!totpCode && !candidateRecovery) {
+        res.status(200).json({
+          requires2fa: true,
+          recoveryCodesAvailable: (user.twoFactorRecoveryCodeHashes ?? []).length > 0,
+          message: 'Introduza o código 2FA de 6 dígitos ou um código de recuperação.',
         });
         return;
       }
-      if (!verifyTotpCode(secret, totpCode)) {
-        recordAttempt(false, 'Código 2FA inválido');
-        res.status(401).json({ error: 'Código de autenticação 2FA inválido ou expirado.' });
-        return;
+
+      if (candidateRecovery) {
+        const consumed = consumeRecoveryCode(candidateRecovery, user.twoFactorRecoveryCodeHashes ?? []);
+        if (!consumed.matched) {
+          recordAttempt(false, 'Código de recuperação 2FA inválido');
+          await store.flush();
+          res.status(401).json({ error: 'Código de recuperação 2FA inválido ou já utilizado.' });
+          return;
+        }
+        user.twoFactorRecoveryCodeHashes = consumed.remainingHashes;
+        store.addUserNotification({
+          userId: user.id,
+          title: 'Código de recuperação 2FA utilizado',
+          message: `Foi usado um código de recuperação para iniciar sessão (${consumed.remainingHashes.length} restante(s)).`,
+          kind: 'security',
+        });
+        store.addAudit({
+          actorId: user.id,
+          actorEmail: user.email,
+          actorRole: user.role,
+          scope: 'security',
+          action: 'auth.2fa_recovery_code_used',
+          targetType: 'user',
+          targetId: user.id,
+          metadata: { remainingCodes: consumed.remainingHashes.length },
+          ipAddress: ip,
+        });
+      } else {
+        let secret: string;
+        try {
+          secret = decryptSecret(user.twoFactorSecretEncrypted);
+        } catch {
+          res.status(503).json({
+            error: 'Configuração 2FA indisponível sob a chave de encriptação actual. Contacte o suporte.',
+          });
+          return;
+        }
+        if (!verifyTotpCode(secret, totpCode)) {
+          recordAttempt(false, 'Código 2FA inválido');
+          await store.flush();
+          res.status(401).json({ error: 'Código de autenticação 2FA inválido ou expirado.' });
+          return;
+        }
       }
     }
 
@@ -590,13 +693,19 @@ export function registerAuthRoutes(app: Express): void {
     });
     await store.flush();
     const origin = getBaseOrigin(req);
+    const resetUrl = `${origin}/reset-password?token=${encodeURIComponent(rawToken)}`;
+    const sent = await sendTransactionalEmail({
+      to: user.email,
+      subject: 'ApiGrade — Recuperação de palavra-passe',
+      text: `Olá ${user.fullName},\n\nRecebemos um pedido para redefinir a sua palavra-passe. Utilize o link abaixo (válido por 30 minutos):\n${resetUrl}\n\nSe não fez este pedido, ignore esta mensagem.`,
+    });
     const recoverPayload: Record<string, unknown> = {
       message: 'Se o endereço existir, enviámos instruções de recuperação de palavra-passe.',
-      smtpDelivered: store.state.settings.smtpConfigured,
+      smtpDelivered: sent.delivered,
     };
-    if (!isProductionRuntime() && !store.state.settings.smtpConfigured) {
+    if (!isProductionRuntime() && !sent.delivered) {
       recoverPayload.resetToken = rawToken;
-      recoverPayload.resetPreviewUrl = `${origin}/reset-password?token=${encodeURIComponent(rawToken)}`;
+      recoverPayload.resetPreviewUrl = resetUrl;
     }
     res.json(recoverPayload);
   });
@@ -769,16 +878,199 @@ export function registerAuthRoutes(app: Express): void {
     res.json({ ok: true });
   });
 
-  // 2FA TOTP enrollment & management
+  // Change email with password confirmation + hashed single-use token
+  app.post('/api/auth/change-email/request', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const currentPassword = String(req.body?.currentPassword ?? '');
+    const newEmail = String(req.body?.newEmail ?? '').trim().toLowerCase();
+    if (!verifyPassword(currentPassword, user.passwordHash)) {
+      res.status(400).json({ error: 'A palavra-passe actual está incorrecta.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail) || newEmail === user.email) {
+      res.status(400).json({ error: 'Introduza um novo endereço de e-mail válido e diferente do actual.' });
+      return;
+    }
+    if (store.state.users.some((u) => u.email === newEmail && u.status !== 'deleted')) {
+      res.status(409).json({ error: 'Já existe uma conta registada com esse endereço de e-mail.' });
+      return;
+    }
+    store.state.emailChangeTokens ??= [];
+    const rawToken = generateOpaqueToken(24);
+    store.state.emailChangeTokens = store.state.emailChangeTokens.filter((t) => t.userId !== user.id);
+    store.state.emailChangeTokens.push({
+      tokenHash: hashToken(rawToken),
+      userId: user.id,
+      newEmail,
+      expiresAt: new Date(Date.now() + 1000 * 60 * 30).toISOString(),
+      usedAt: null,
+      createdAt: new Date().toISOString(),
+    });
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'security',
+      action: 'auth.email_change_requested',
+      targetType: 'user',
+      targetId: user.id,
+      metadata: { newEmail },
+      ipAddress: getClientIp(req),
+    });
+    await store.flush();
+    const sent = await sendTransactionalEmail({
+      to: newEmail,
+      subject: 'ApiGrade — Confirme a alteração de endereço de e-mail',
+      text: `Olá ${user.fullName},\n\nUtilize o código abaixo para confirmar a alteração do seu e-mail na ApiGrade (válido por 30 minutos):\n${rawToken}`,
+    });
+    const payload: Record<string, unknown> = {
+      message: sent.delivered
+        ? 'Enviámos um código de confirmação para o novo endereço de e-mail.'
+        : 'Pedido registado. Confirme com o token de verificação para concluir a alteração.',
+      emailDelivered: sent.delivered,
+    };
+    if (!sent.delivered && !isProductionRuntime()) {
+      payload.token = rawToken;
+    }
+    res.json(payload);
+  });
+
+  app.post('/api/auth/change-email/confirm', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const rawToken = String(req.body?.token ?? '').trim();
+    if (!rawToken) {
+      res.status(400).json({ error: 'Token de confirmação obrigatório.' });
+      return;
+    }
+    store.state.emailChangeTokens ??= [];
+    const tokenHash = hashToken(rawToken);
+    const rec = store.state.emailChangeTokens.find(
+      (t) => t.userId === user.id && t.tokenHash === tokenHash && !t.usedAt && Date.parse(t.expiresAt) > Date.now()
+    );
+    if (!rec) {
+      res.status(400).json({ error: 'Token de alteração de e-mail inválido ou expirado.' });
+      return;
+    }
+    if (store.state.users.some((u) => u.email === rec.newEmail && u.id !== user.id && u.status !== 'deleted')) {
+      res.status(409).json({ error: 'Este endereço de e-mail já está em uso.' });
+      return;
+    }
+    const previousEmail = user.email;
+    rec.usedAt = new Date().toISOString();
+    user.email = rec.newEmail;
+    user.emailVerified = true;
+    store.addUserNotification({
+      userId: user.id,
+      title: 'Endereço de e-mail alterado',
+      message: `O seu e-mail foi actualizado de ${previousEmail} para ${rec.newEmail}.`,
+      kind: 'security',
+    });
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'security',
+      action: 'auth.email_changed',
+      targetType: 'user',
+      targetId: user.id,
+      metadata: { from: previousEmail, to: rec.newEmail },
+      ipAddress: getClientIp(req),
+    });
+    await store.flush();
+    res.json({ user: store.toPublicUser(user), message: 'Endereço de e-mail alterado com sucesso.' });
+  });
+
+  // Self-service account closure (soft delete + revoke all sessions)
+  app.post('/api/auth/delete-account', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const currentPassword = String(req.body?.currentPassword ?? '');
+    if (!verifyPassword(currentPassword, user.passwordHash)) {
+      res.status(400).json({ error: 'Confirme a sua palavra-passe actual para encerrar a conta.' });
+      return;
+    }
+    user.status = 'deleted';
+    const now = new Date().toISOString();
+    for (const s of store.state.sessions) {
+      if (s.userId === user.id && !s.revokedAt) s.revokedAt = now;
+    }
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'security',
+      action: 'auth.account_deleted',
+      targetType: 'user',
+      targetId: user.id,
+      metadata: {},
+      ipAddress: getClientIp(req),
+    });
+    await store.flush();
+    clearSessionCookie(req, res, USER_COOKIE_NAME);
+    res.json({ ok: true, message: 'Conta encerrada com sucesso.' });
+  });
+
+  // Login history & session refresh & in-app notifications
+  app.get('/api/auth/login-history', requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const history = store.state.loginAttempts
+      .filter((a) => a.email === user.email && a.scope === 'user')
+      .slice(0, 30)
+      .map((a) => ({
+        id: a.id,
+        ipAddress: a.ipAddress,
+        scope: a.scope,
+        success: a.success,
+        reason: a.reason,
+        createdAt: a.createdAt,
+      }));
+    res.json({ history });
+  });
+
+  app.post('/api/auth/sessions/refresh', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const session = req.currentSession!;
+    const now = new Date();
+    session.lastSeenAt = now.toISOString();
+    session.expiresAt = new Date(now.getTime() + 1000 * 60 * 60 * 24 * 7).toISOString();
+    await store.flush();
+    res.json({ ok: true, expiresAt: session.expiresAt });
+  });
+
+  app.get('/api/auth/notifications', requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const items = (store.state.userNotifications ?? []).filter((n) => n.userId === user.id).slice(0, 50);
+    res.json({
+      notifications: items,
+      unreadCount: items.filter((n) => !n.read).length,
+    });
+  });
+
+  app.post('/api/auth/notifications/read', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const targetId = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+    let updated = 0;
+    for (const n of store.state.userNotifications ?? []) {
+      if (n.userId === user.id && !n.read && (!targetId || n.id === targetId)) {
+        n.read = true;
+        updated += 1;
+      }
+    }
+    if (updated > 0) await store.flush();
+    res.json({ ok: true, updated });
+  });
+
+  // 2FA TOTP enrollment & recovery codes management
   app.post('/api/auth/2fa/setup', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const secret = generateTotpSecret();
-    user.twoFactorSecretEncrypted = encryptSecret(secret);
+    user.twoFactorPendingSecretEncrypted = encryptSecret(secret);
+    const otpauthUrl = buildTotpUri(secret, user.email);
+    const qrCodeDataUrl = await QRCode.toDataURL(otpauthUrl, { width: 220, margin: 1 });
     store.save();
     await store.flush();
     const setupPayload: Record<string, unknown> = {
       secret,
-      otpauthUrl: buildTotpUri(secret, user.email),
+      otpauthUrl,
+      qrCodeDataUrl,
     };
     if (!isProductionRuntime()) {
       setupPayload.currentCodePreview = generateTotpCode(secret);
@@ -789,13 +1081,14 @@ export function registerAuthRoutes(app: Express): void {
   app.post('/api/auth/2fa/enable', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const code = String(req.body?.code ?? '').trim();
-    if (!user.twoFactorSecretEncrypted) {
+    const encryptedPending = user.twoFactorPendingSecretEncrypted || (!user.twoFactorEnabled ? user.twoFactorSecretEncrypted : null);
+    if (!encryptedPending) {
       res.status(400).json({ error: 'Inicie primeiro a configuração 2FA.' });
       return;
     }
     let secret: string;
     try {
-      secret = decryptSecret(user.twoFactorSecretEncrypted);
+      secret = decryptSecret(encryptedPending);
     } catch {
       res.status(400).json({ error: 'Reinicie a configuração 2FA antes de activar.' });
       return;
@@ -804,7 +1097,17 @@ export function registerAuthRoutes(app: Express): void {
       res.status(400).json({ error: 'Código TOTP inválido. Verifique a hora do dispositivo.' });
       return;
     }
+    const recovery = generateRecoveryCodes(10);
+    user.twoFactorSecretEncrypted = encryptSecret(secret);
+    user.twoFactorPendingSecretEncrypted = null;
     user.twoFactorEnabled = true;
+    user.twoFactorRecoveryCodeHashes = recovery.hashes;
+    store.addUserNotification({
+      userId: user.id,
+      title: 'Autenticação 2FA activada',
+      message: 'A sua conta está agora protegida com código TOTP e 10 códigos de recuperação.',
+      kind: 'security',
+    });
     store.addAudit({
       actorId: user.id,
       actorEmail: user.email,
@@ -813,11 +1116,59 @@ export function registerAuthRoutes(app: Express): void {
       action: 'auth.2fa_enabled',
       targetType: 'user',
       targetId: user.id,
-      metadata: {},
+      metadata: { recoveryCodesGenerated: recovery.codes.length },
       ipAddress: getClientIp(req),
     });
     await store.flush();
-    res.json({ user: store.toPublicUser(user), message: 'Autenticação de dois factores activada.' });
+    void sendTransactionalEmail({
+      to: user.email,
+      subject: 'ApiGrade — Autenticação 2FA activada',
+      text: 'A autenticação de dois factores (2FA) foi activada na sua conta ApiGrade.',
+    });
+    res.json({
+      user: store.toPublicUser(user),
+      recoveryCodes: recovery.codes,
+      message: 'Autenticação de dois factores activada. Guarde os códigos de recuperação em local seguro.',
+    });
+  });
+
+  app.post('/api/auth/2fa/recovery-codes/regenerate', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    if (!user.twoFactorEnabled || !user.twoFactorSecretEncrypted) {
+      res.status(400).json({ error: 'Active primeiro a autenticação 2FA.' });
+      return;
+    }
+    const code = String(req.body?.code ?? '').trim();
+    let secret: string;
+    try {
+      secret = decryptSecret(user.twoFactorSecretEncrypted);
+    } catch {
+      res.status(503).json({ error: 'Configuração 2FA indisponível sob a chave de encriptação actual.' });
+      return;
+    }
+    if (!verifyTotpCode(secret, code)) {
+      res.status(400).json({ error: 'Código 2FA inválido para regenerar os códigos de recuperação.' });
+      return;
+    }
+    const recovery = generateRecoveryCodes(10);
+    user.twoFactorRecoveryCodeHashes = recovery.hashes;
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'security',
+      action: 'auth.2fa_recovery_codes_regenerated',
+      targetType: 'user',
+      targetId: user.id,
+      metadata: { count: recovery.codes.length },
+      ipAddress: getClientIp(req),
+    });
+    await store.flush();
+    res.json({
+      recoveryCodes: recovery.codes,
+      recoveryCodesRemaining: recovery.codes.length,
+      message: 'Novos códigos de recuperação gerados.',
+    });
   });
 
   app.post('/api/auth/2fa/disable', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
@@ -838,6 +1189,14 @@ export function registerAuthRoutes(app: Express): void {
     }
     user.twoFactorEnabled = false;
     user.twoFactorSecretEncrypted = null;
+    user.twoFactorPendingSecretEncrypted = null;
+    user.twoFactorRecoveryCodeHashes = [];
+    store.addUserNotification({
+      userId: user.id,
+      title: 'Autenticação 2FA desactivada',
+      message: 'A protecção por dois factores foi removida da sua conta.',
+      kind: 'security',
+    });
     store.addAudit({
       actorId: user.id,
       actorEmail: user.email,

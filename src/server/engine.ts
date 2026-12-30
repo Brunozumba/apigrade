@@ -47,6 +47,31 @@ const ROLE_PERMISSIONS: Record<RoleName, Set<Permission>> = {
     'admin:manage_content','admin:manage_notifications','admin:read_traffic','admin:manage_platform_data',
     'admin:manage_commercial','admin:manage_support','user:manage_own_apis','user:read_own_data',
   ]),
+  manager: new Set<Permission>([
+    'admin:read_overview',
+    'admin:read_users',
+    'admin:manage_users',
+    'admin:read_platform',
+    'admin:suspend_integrations',
+    'admin:manage_billing',
+    'admin:read_audit',
+    'admin:manage_content',
+    'admin:manage_notifications',
+    'admin:read_traffic',
+    'admin:manage_commercial',
+    'admin:manage_support',
+    'user:manage_own_apis',
+    'user:read_own_data',
+  ]),
+  operator: new Set<Permission>([
+    'admin:read_overview',
+    'admin:read_users',
+    'admin:read_platform',
+    'admin:suspend_integrations',
+    'admin:manage_support',
+    'user:manage_own_apis',
+    'user:read_own_data',
+  ]),
   support: new Set<Permission>([
     'admin:read_overview',
     'admin:read_users',
@@ -72,7 +97,14 @@ export function hasPermission(role: RoleName, permission: Permission, customPerm
 }
 
 export function isAdminRole(role: RoleName): boolean {
-  return role === 'super_admin' || role === 'admin' || role === 'support' || role === 'developer';
+  return (
+    role === 'super_admin' ||
+    role === 'admin' ||
+    role === 'manager' ||
+    role === 'operator' ||
+    role === 'support' ||
+    role === 'developer'
+  );
 }
 
 export function calculateBackoffMs(attempt: number, baseMs = 1000, maxMs = 60_000): number {

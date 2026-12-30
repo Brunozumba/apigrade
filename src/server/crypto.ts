@@ -333,6 +333,61 @@ export function buildTotpUri(secret: string, email: string, issuer = 'ApiGrade')
   return `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
 }
 
+const RECOVERY_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function normalizeRecoveryCode(code: string): string {
+  return code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+export function generateRecoveryCodes(count = 10): { codes: string[]; hashes: string[] } {
+  const codes: string[] = [];
+  const hashes: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const bytes = crypto.randomBytes(8);
+    let raw = '';
+    for (let j = 0; j < 8; j += 1) {
+      raw += RECOVERY_CODE_ALPHABET[bytes[j] % RECOVERY_CODE_ALPHABET.length];
+    }
+    const formatted = `${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+    codes.push(formatted);
+    hashes.push(hashRecoveryCode(formatted));
+  }
+  return { codes, hashes };
+}
+
+export function hashRecoveryCode(code: string): string {
+  return hashToken(`recovery:${normalizeRecoveryCode(code)}`);
+}
+
+export function consumeRecoveryCode(
+  code: string,
+  storedHashes: string[] | undefined
+): { matched: boolean; remainingHashes: string[] } {
+  if (!Array.isArray(storedHashes) || storedHashes.length === 0) {
+    return { matched: false, remainingHashes: storedHashes ?? [] };
+  }
+  const normalized = normalizeRecoveryCode(code);
+  if (normalized.length < 8) {
+    return { matched: false, remainingHashes: storedHashes };
+  }
+  const candidate = Buffer.from(hashToken(`recovery:${normalized}`), 'hex');
+  let matchedIdx = -1;
+  for (let i = 0; i < storedHashes.length; i += 1) {
+    const expected = Buffer.from(storedHashes[i], 'hex');
+    if (candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected)) {
+      matchedIdx = i;
+      break;
+    }
+  }
+  if (matchedIdx === -1) {
+    return { matched: false, remainingHashes: storedHashes };
+  }
+  return {
+    matched: true,
+    remainingHashes: storedHashes.filter((_, idx) => idx !== matchedIdx),
+  };
+}
+
 // SSRF Protection
 function parseHexMappedIpv4(lowerIpv6: string): string | null {
   const match = lowerIpv6.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);

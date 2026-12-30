@@ -9,6 +9,7 @@ import type {
   UserQuotas,
 } from '../shared/types';
 import { apiRequest, ApiError, copyToClipboard, formatDateTime } from '../lib/apiClient';
+import { useI18n } from '../lib/i18n';
 
 // 1. AUTO-GENERATED DOCUMENTATION PER SECONDARY API
 export const DocumentationView: React.FC<{
@@ -180,6 +181,7 @@ print(response.status_code, response.json())`,
 
 // 2. BILLING & PLANS VIEW
 export const BillingView: React.FC<{ onUserUpdated: (user: UserPublic) => void }> = ({ onUserUpdated }) => {
+  const { t } = useI18n();
   const [plans, setPlans] = useState<PlanRecord[]>([]);
   const [currentPlan, setCurrentPlan] = useState<PlanRecord | null>(null);
   const [quotas, setQuotas] = useState<UserQuotas | null>(null);
@@ -233,10 +235,22 @@ export const BillingView: React.FC<{ onUserUpdated: (user: UserPublic) => void }
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="font-display text-2xl font-bold text-slate-900">Plano & Facturação</h1>
+        <h1 className="font-display text-2xl font-bold text-slate-900">
+          {t('Planos & Limites', 'Plans & Quotas')}
+        </h1>
         <p className="text-sm text-slate-600 mt-0.5">
-          Consulte os limites da sua subscrição actual, consumo real e histórico de facturas.
+          {t(
+            'Consulte os limites do seu plano actual e consumo real. Pagamentos online ainda não estão activos nesta fase.',
+            'Review your current plan quotas and real usage. Online payments are not enabled in this phase.'
+          )}
         </p>
+      </div>
+
+      <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900">
+        {t(
+          'Acesso antecipado: nenhuma cobrança ou cartão de crédito é pedido neste momento. Pode testar livremente os limites disponíveis.',
+          'Early access: no billing or credit card is requested right now. You can test available quotas freely.'
+        )}
       </div>
 
       {error && <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">{error}</div>}
@@ -334,6 +348,7 @@ export const BillingView: React.FC<{ onUserUpdated: (user: UserPublic) => void }
                 <th className="py-2.5 px-4">Factura</th>
                 <th className="py-2.5 px-4">Plano</th>
                 <th className="py-2.5 px-4">Promoção</th>
+                <th className="py-2.5 px-4">Estado</th>
                 <th className="py-2.5 px-4 text-right">Valor</th>
                 <th className="py-2.5 px-4">Data</th>
               </tr>
@@ -344,6 +359,23 @@ export const BillingView: React.FC<{ onUserUpdated: (user: UserPublic) => void }
                   <td className="py-2.5 px-4 font-mono">{inv.id}</td>
                   <td className="py-2.5 px-4 font-medium">{inv.planName}</td>
                   <td className="py-2.5 px-4 font-mono text-slate-500">{inv.promoCode || '—'}</td>
+                  <td className="py-2.5 px-4">
+                    <span
+                      className={
+                        inv.status === 'paid'
+                          ? 'text-emerald-700 font-medium'
+                          : inv.status === 'trial'
+                          ? 'text-blue-700 font-medium'
+                          : 'text-amber-700 font-medium'
+                      }
+                    >
+                      {inv.status === 'paid'
+                        ? 'Sem cobrança / Activo'
+                        : inv.status === 'trial'
+                        ? 'Período de teste'
+                        : 'Pendente (sem pagamento online)'}
+                    </span>
+                  </td>
                   <td className="py-2.5 px-4 font-mono text-right tabular-nums">€{inv.amountEur.toFixed(2)}</td>
                   <td className="py-2.5 px-4 text-slate-500">{formatDateTime(inv.createdAt)}</td>
                 </tr>
@@ -369,19 +401,36 @@ export const ProfileSecurityView: React.FC<{
   const [newPassword, setNewPassword] = useState('');
 
   const [sessions, setSessions] = useState<SessionPublic[]>([]);
-  const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauthUrl: string; currentCodePreview: string } | null>(null);
+  const [loginHistory, setLoginHistory] = useState<Array<{ id: string; ipAddress: string; success: boolean; reason: string; createdAt: string }>>([]);
+  const [notifications, setNotifications] = useState<Array<{ id: string; title: string; message: string; read: boolean; createdAt: string }>>([]);
+  const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauthUrl: string; qrCodeDataUrl?: string; currentCodePreview?: string } | null>(null);
   const [totpCode, setTotpCode] = useState('');
+  const [issuedCodes, setIssuedCodes] = useState<string[] | null>(null);
+
+  const [newEmail, setNewEmail] = useState('');
+  const [emailChangePassword, setEmailChangePassword] = useState('');
+  const [emailChangeToken, setEmailChangeToken] = useState('');
+  const [emailChangeRequested, setEmailChangeRequested] = useState(false);
+
+  const [deletePassword, setDeletePassword] = useState('');
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadSessions = async () => {
-    const res = await apiRequest<{ sessions: SessionPublic[] }>('/api/auth/sessions');
-    setSessions(res.sessions);
+  const loadAccountSecurity = async () => {
+    const [sesRes, histRes, notRes] = await Promise.all([
+      apiRequest<{ sessions: SessionPublic[] }>('/api/auth/sessions'),
+      apiRequest<{ history: Array<{ id: string; ipAddress: string; success: boolean; reason: string; createdAt: string }> }>('/api/auth/login-history').catch(() => ({ history: [] })),
+      apiRequest<{ notifications: Array<{ id: string; title: string; message: string; read: boolean; createdAt: string }> }>('/api/auth/notifications').catch(() => ({ notifications: [] })),
+    ]);
+    setSessions(sesRes.sessions);
+    setLoginHistory(histRes.history);
+    setNotifications(notRes.notifications);
   };
 
   useEffect(() => {
-    void loadSessions();
+    void loadAccountSecurity();
   }, []);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -419,7 +468,7 @@ export const ProfileSecurityView: React.FC<{
 
   const handleSetup2fa = async () => {
     setError(null);
-    const res = await apiRequest<{ secret: string; otpauthUrl: string; currentCodePreview: string }>(
+    const res = await apiRequest<{ secret: string; otpauthUrl: string; qrCodeDataUrl?: string; currentCodePreview?: string }>(
       '/api/auth/2fa/setup',
       { method: 'POST' }
     );
@@ -430,16 +479,34 @@ export const ProfileSecurityView: React.FC<{
     e.preventDefault();
     setError(null);
     try {
-      const res = await apiRequest<{ user: UserPublic; message: string }>('/api/auth/2fa/enable', {
+      const res = await apiRequest<{ user: UserPublic; recoveryCodes?: string[]; message: string }>('/api/auth/2fa/enable', {
         method: 'POST',
         body: { code: totpCode },
       });
       onUserUpdated(res.user);
       setTotpSetup(null);
       setTotpCode('');
+      if (res.recoveryCodes) setIssuedCodes(res.recoveryCodes);
       setMessage(res.message);
+      await loadAccountSecurity();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Código 2FA inválido.');
+    }
+  };
+
+  const handleRegenerateCodes = async () => {
+    setError(null);
+    try {
+      const res = await apiRequest<{ recoveryCodes: string[]; recoveryCodesRemaining: number; message: string }>(
+        '/api/auth/2fa/recovery-codes/regenerate',
+        { method: 'POST', body: { code: totpCode } }
+      );
+      setIssuedCodes(res.recoveryCodes);
+      setTotpCode('');
+      onUserUpdated({ ...user, recoveryCodesRemaining: res.recoveryCodesRemaining });
+      setMessage(res.message);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Código TOTP inválido para regenerar códigos.');
     }
   };
 
@@ -453,6 +520,7 @@ export const ProfileSecurityView: React.FC<{
       });
       onUserUpdated(res.user);
       setTotpCode('');
+      setIssuedCodes(null);
       setMessage(res.message);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Erro ao desactivar 2FA.');
@@ -464,7 +532,7 @@ export const ProfileSecurityView: React.FC<{
       <div>
         <h1 className="font-display text-2xl font-bold text-slate-900">Perfil & Segurança</h1>
         <p className="text-sm text-slate-600 mt-0.5">
-          Gira os seus dados pessoais, palavra-passe, autenticação de dois factores (2FA) e sessões activas.
+          Gira os seus dados pessoais, e-mail, palavra-passe, autenticação de dois factores (2FA), histórico e sessões activas.
         </p>
       </div>
 
@@ -547,7 +615,12 @@ export const ProfileSecurityView: React.FC<{
             <div>
               <h2 className="text-sm font-semibold text-slate-900">Autenticação de Dois Factores (2FA TOTP)</h2>
               <p className="text-xs text-slate-500">
-                Estado actual: <span className={user.twoFactorEnabled ? 'text-emerald-700 font-medium' : 'text-slate-700'}>{user.twoFactorEnabled ? 'Activo' : 'Inactivo'}</span>
+                Estado actual:{' '}
+                <span className={user.twoFactorEnabled ? 'text-emerald-700 font-medium' : 'text-slate-700'}>
+                  {user.twoFactorEnabled
+                    ? `Activo · ${user.recoveryCodesRemaining ?? 0} código(s) de recuperação`
+                    : 'Inactivo'}
+                </span>
               </p>
             </div>
           </div>
@@ -565,14 +638,21 @@ export const ProfileSecurityView: React.FC<{
         {totpSetup && (
           <form onSubmit={handleEnable2fa} className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3 text-xs">
             <p className="text-slate-700">
-              Adicione esta chave secreta na sua aplicação autenticadora (Google Authenticator / Authy) e introduza o código de 6 dígitos:
+              Digitalize o QR Code ou adicione a chave secreta na sua app autenticadora (Google Authenticator / Microsoft Authenticator / Authy):
             </p>
+            {totpSetup.qrCodeDataUrl && (
+              <div className="inline-block p-2 bg-white border border-slate-200 rounded-lg">
+                <img src={totpSetup.qrCodeDataUrl} alt="QR Code 2FA" className="w-40 h-40" />
+              </div>
+            )}
             <div className="font-mono p-2.5 bg-white border border-slate-300 rounded text-slate-900 break-all">
               Chave Base32: {totpSetup.secret}
             </div>
-            <div className="text-slate-500 font-mono">
-              Código TOTP actual de referência: <strong className="text-slate-900">{totpSetup.currentCodePreview}</strong>
-            </div>
+            {totpSetup.currentCodePreview && (
+              <div className="text-slate-500 font-mono">
+                Código TOTP actual de referência: <strong className="text-slate-900">{totpSetup.currentCodePreview}</strong>
+              </div>
+            )}
             <div className="flex gap-2 max-w-xs">
               <input
                 type="text"
@@ -591,6 +671,26 @@ export const ProfileSecurityView: React.FC<{
           </form>
         )}
 
+        {issuedCodes && (
+          <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-emerald-900">Guarde estes 10 códigos de recuperação (uso único):</span>
+              <button
+                type="button"
+                onClick={() => void navigator.clipboard.writeText(issuedCodes.join('\n'))}
+                className="px-2.5 py-1 bg-white border border-emerald-300 text-emerald-900 rounded"
+              >
+                Copiar todos
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 font-mono text-emerald-950">
+              {issuedCodes.map((c) => (
+                <div key={c} className="bg-white border border-emerald-200 rounded px-2 py-1 text-center">{c}</div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {user.twoFactorEnabled && (
           <form onSubmit={handleDisable2fa} className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
             <input
@@ -599,13 +699,71 @@ export const ProfileSecurityView: React.FC<{
               maxLength={6}
               value={totpCode}
               onChange={(e) => setTotpCode(e.target.value)}
-              placeholder="Código 2FA para desactivar"
-              aria-label="Código 2FA para desactivar"
+              placeholder="Código 2FA (6 dígitos)"
+              aria-label="Código 2FA"
               className="px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
             />
+            <button type="button" onClick={handleRegenerateCodes} className="px-3 py-1.5 text-xs font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-lg">
+              Regenerar códigos
+            </button>
             <button type="submit" className="px-3 py-1.5 text-xs font-medium text-red-700 border border-red-200 hover:bg-red-50 rounded-lg">
               Desactivar 2FA
             </button>
+          </form>
+        )}
+      </div>
+
+      {/* Change Email */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 text-xs">
+        <h2 className="text-sm font-semibold text-slate-900">Alterar Endereço de E-mail</h2>
+        {!emailChangeRequested ? (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setError(null);
+              try {
+                const res = await apiRequest<{ message: string; token?: string }>('/api/auth/change-email/request', {
+                  method: 'POST',
+                  body: { currentPassword: emailChangePassword, newEmail },
+                });
+                setEmailChangeRequested(true);
+                if (res.token) setEmailChangeToken(res.token);
+                setMessage(res.message);
+              } catch (err) {
+                setError(err instanceof ApiError ? err.message : 'Erro ao solicitar alteração de e-mail.');
+              }
+            }}
+            className="grid sm:grid-cols-3 gap-2"
+          >
+            <input required type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="Novo e-mail" className="px-3 py-2 border border-slate-300 rounded-lg" />
+            <input required type="password" value={emailChangePassword} onChange={(e) => setEmailChangePassword(e.target.value)} placeholder="Palavra-passe actual" className="px-3 py-2 border border-slate-300 rounded-lg" />
+            <button type="submit" className="px-4 py-2 bg-slate-900 text-white rounded-lg font-medium">Solicitar alteração</button>
+          </form>
+        ) : (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setError(null);
+              try {
+                const res = await apiRequest<{ user: UserPublic; message: string }>('/api/auth/change-email/confirm', {
+                  method: 'POST',
+                  body: { token: emailChangeToken },
+                });
+                onUserUpdated(res.user);
+                setEmailChangeRequested(false);
+                setEmailChangeToken('');
+                setEmailChangePassword('');
+                setNewEmail('');
+                setMessage(res.message);
+              } catch (err) {
+                setError(err instanceof ApiError ? err.message : 'Token inválido ou expirado.');
+              }
+            }}
+            className="flex flex-wrap gap-2"
+          >
+            <input required value={emailChangeToken} onChange={(e) => setEmailChangeToken(e.target.value)} placeholder="Token de confirmação" className="flex-1 min-w-52 px-3 py-2 border border-slate-300 rounded-lg font-mono" />
+            <button type="submit" className="px-4 py-2 bg-emerald-700 text-white rounded-lg font-medium">Confirmar e-mail</button>
+            <button type="button" onClick={() => setEmailChangeRequested(false)} className="px-3 py-2 border rounded-lg">Cancelar</button>
           </form>
         )}
       </div>
@@ -644,7 +802,7 @@ export const ProfileSecurityView: React.FC<{
                   type="button"
                   onClick={async () => {
                     await apiRequest(`/api/auth/sessions/${s.id}`, { method: 'DELETE' });
-                    await loadSessions();
+                    await loadAccountSecurity();
                   }}
                   aria-label={`Terminar sessão ${s.id}`}
                   className="text-red-600 hover:text-red-800"
@@ -655,6 +813,86 @@ export const ProfileSecurityView: React.FC<{
             </div>
           ))}
         </div>
+      </div>
+
+      {/* Login History & Security Notifications */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs">
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3 border-b border-slate-200 font-semibold text-sm text-slate-900">Histórico de Acessos</div>
+          <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+            {loginHistory.length === 0 ? (
+              <div className="p-4 text-slate-500">Sem registos de login recentes.</div>
+            ) : loginHistory.map((h) => (
+              <div key={h.id} className="px-5 py-2.5 flex justify-between gap-2">
+                <div>
+                  <span className={h.success ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'}>{h.reason}</span>
+                  <div className="text-slate-500 font-mono">{h.ipAddress}</div>
+                </div>
+                <div className="text-slate-500 shrink-0">{formatDateTime(h.createdAt)}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
+            <span className="font-semibold text-sm text-slate-900">Notificações da Conta</span>
+            {notifications.some((n) => !n.read) && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await apiRequest('/api/auth/notifications/read', { method: 'POST' });
+                  await loadAccountSecurity();
+                }}
+                className="text-xs text-[#1D4ED8] underline"
+              >
+                Marcar como lidas
+              </button>
+            )}
+          </div>
+          <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+            {notifications.length === 0 ? (
+              <div className="p-4 text-slate-500">Sem notificações recentes.</div>
+            ) : notifications.map((n) => (
+              <div key={n.id} className={`px-5 py-2.5 ${n.read ? 'opacity-70' : 'bg-blue-50/40'}`}>
+                <div className="font-medium text-slate-900">{n.title}</div>
+                <div className="text-slate-600">{n.message}</div>
+                <div className="text-slate-400 mt-0.5">{formatDateTime(n.createdAt)}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Danger Zone: Account Closure */}
+      <div className="bg-white border border-red-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4 text-xs">
+        <div>
+          <h2 className="text-sm font-semibold text-red-900">Encerrar Conta</h2>
+          <p className="text-slate-600 mt-0.5">Revoga todas as sessões e desactiva o acesso à sua conta de forma imediata.</p>
+        </div>
+        {!showDeleteConfirm ? (
+          <button type="button" onClick={() => setShowDeleteConfirm(true)} className="px-3.5 py-2 border border-red-300 text-red-700 hover:bg-red-50 rounded-lg font-medium">
+            Encerrar minha conta
+          </button>
+        ) : (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setError(null);
+              try {
+                await apiRequest('/api/auth/delete-account', { method: 'POST', body: { currentPassword: deletePassword } });
+                onLoggedOut();
+              } catch (err) {
+                setError(err instanceof ApiError ? err.message : 'Não foi possível encerrar a conta.');
+              }
+            }}
+            className="flex flex-wrap gap-2 items-center"
+          >
+            <input required type="password" value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)} placeholder="Confirme a palavra-passe" className="px-3 py-1.5 border border-red-300 rounded-lg" />
+            <button type="submit" className="px-3.5 py-1.5 bg-red-700 text-white rounded-lg font-medium">Confirmar encerramento</button>
+            <button type="button" onClick={() => setShowDeleteConfirm(false)} className="px-3 py-1.5 border rounded-lg">Cancelar</button>
+          </form>
+        )}
       </div>
     </div>
   );

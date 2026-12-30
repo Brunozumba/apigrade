@@ -48,6 +48,8 @@ export interface UserInternal {
   emailVerified: boolean;
   twoFactorEnabled: boolean;
   twoFactorSecretEncrypted: string | null;
+  twoFactorPendingSecretEncrypted?: string | null;
+  twoFactorRecoveryCodeHashes?: string[];
   planId: string;
   quotas: UserQuotas;
   preferences: {
@@ -90,6 +92,35 @@ export interface PasswordResetTokenInternal {
   userId: string;
   expiresAt: string;
   usedAt: string | null;
+  createdAt: string;
+}
+
+export interface MfaEnrollmentTokenInternal {
+  tokenHash: string;
+  userId: string;
+  scope: 'admin' | 'user';
+  failedAttempts: number;
+  expiresAt: string;
+  usedAt: string | null;
+  createdAt: string;
+}
+
+export interface EmailChangeTokenInternal {
+  tokenHash: string;
+  userId: string;
+  newEmail: string;
+  expiresAt: string;
+  usedAt: string | null;
+  createdAt: string;
+}
+
+export interface UserNotificationInternal {
+  id: string;
+  userId: string;
+  title: string;
+  message: string;
+  kind: 'security' | 'account' | 'system' | 'billing';
+  read: boolean;
   createdAt: string;
 }
 
@@ -246,6 +277,9 @@ export interface DatabaseState {
   sessions: SessionInternal[];
   verificationTokens: VerificationTokenInternal[];
   passwordResetTokens: PasswordResetTokenInternal[];
+  mfaEnrollmentTokens?: MfaEnrollmentTokenInternal[];
+  emailChangeTokens?: EmailChangeTokenInternal[];
+  userNotifications?: UserNotificationInternal[];
   loginAttempts: LoginAttemptRecord[];
   plans: PlanRecord[];
   promoCodes: PromoCodeRecord[];
@@ -425,6 +459,9 @@ function createInitialState(): DatabaseState {
     sessions: [],
     verificationTokens: [],
     passwordResetTokens: [],
+    mfaEnrollmentTokens: [],
+    emailChangeTokens: [],
+    userNotifications: [],
     loginAttempts: [],
     plans: structuredClone(DEFAULT_PLANS),
     promoCodes: [
@@ -508,11 +545,23 @@ class ApiGradeStore {
             contentPages: Array.isArray(remote.payload.contentPages) ? remote.payload.contentPages : [],
             pageViews: Array.isArray(remote.payload.pageViews) ? remote.payload.pageViews : [],
             retryJobs: Array.isArray(remote.payload.retryJobs) ? remote.payload.retryJobs : [],
+            mfaEnrollmentTokens: Array.isArray(remote.payload.mfaEnrollmentTokens)
+              ? remote.payload.mfaEnrollmentTokens
+              : [],
+            emailChangeTokens: Array.isArray(remote.payload.emailChangeTokens)
+              ? remote.payload.emailChangeTokens
+              : [],
+            userNotifications: Array.isArray(remote.payload.userNotifications)
+              ? remote.payload.userNotifications
+              : [],
             settings: { ...initial.settings, ...(remote.payload.settings ?? {}) },
           };
           this.state.notifications ??= [];
           this.state.contentPages ??= [];
           this.state.pageViews ??= [];
+          this.state.mfaEnrollmentTokens ??= [];
+          this.state.emailChangeTokens ??= [];
+          this.state.userNotifications ??= [];
           this.bootstrapAdminFromEnvIfConfigured();
         } else if (schemaStatus.ok) {
           // Fresh empty PostgreSQL database: preserve valid local state (if any) and seed snapshot v1
@@ -520,6 +569,9 @@ class ApiGradeStore {
           this.state.notifications ??= [];
           this.state.contentPages ??= [];
           this.state.pageViews ??= [];
+          this.state.mfaEnrollmentTokens ??= [];
+          this.state.emailChangeTokens ??= [];
+          this.state.userNotifications ??= [];
           this.bootstrapAdminFromEnvIfConfigured();
           if (this.pendingNeonSync) {
             clearTimeout(this.pendingNeonSync);
@@ -555,6 +607,9 @@ class ApiGradeStore {
     this.state.notifications ??= [];
     this.state.contentPages ??= [];
     this.state.pageViews ??= [];
+    this.state.mfaEnrollmentTokens ??= [];
+    this.state.emailChangeTokens ??= [];
+    this.state.userNotifications ??= [];
     this.bootstrapAdminFromEnvIfConfigured();
   }
 
@@ -660,6 +715,9 @@ class ApiGradeStore {
           contentPages: Array.isArray(parsed.contentPages) ? parsed.contentPages : [],
           pageViews: Array.isArray(parsed.pageViews) ? parsed.pageViews : [],
           retryJobs: Array.isArray(parsed.retryJobs) ? parsed.retryJobs : [],
+          mfaEnrollmentTokens: Array.isArray(parsed.mfaEnrollmentTokens) ? parsed.mfaEnrollmentTokens : [],
+          emailChangeTokens: Array.isArray(parsed.emailChangeTokens) ? parsed.emailChangeTokens : [],
+          userNotifications: Array.isArray(parsed.userNotifications) ? parsed.userNotifications : [],
           settings: { ...initial.settings, ...(parsed.settings ?? {}) },
         };
       }
@@ -802,6 +860,24 @@ class ApiGradeStore {
     return record;
   }
 
+  public addUserNotification(
+    entry: Omit<UserNotificationInternal, 'id' | 'read' | 'createdAt'>
+  ): UserNotificationInternal {
+    this.state.userNotifications ??= [];
+    const record: UserNotificationInternal = {
+      ...entry,
+      id: `unot_${crypto.randomBytes(6).toString('hex')}`,
+      read: false,
+      createdAt: new Date().toISOString(),
+    };
+    this.state.userNotifications.unshift(record);
+    if (this.state.userNotifications.length > 500) {
+      this.state.userNotifications.length = 500;
+    }
+    this.save();
+    return record;
+  }
+
   public toPublicUser(u: UserInternal): UserPublic {
     return {
       id: u.id,
@@ -814,6 +890,9 @@ class ApiGradeStore {
       status: u.status,
       emailVerified: u.emailVerified,
       twoFactorEnabled: u.twoFactorEnabled,
+      recoveryCodesRemaining: Array.isArray(u.twoFactorRecoveryCodeHashes)
+        ? u.twoFactorRecoveryCodeHashes.length
+        : 0,
       planId: u.planId,
       quotas: { ...u.quotas },
       preferences: { ...u.preferences },

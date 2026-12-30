@@ -35,6 +35,7 @@ import type {
 } from '../shared/types';
 import { apiRequest, ApiError } from '../lib/apiClient';
 import { GeneratedBaseUrlsBar } from './GeneratedBaseUrlsBar';
+import { useI18n } from '../lib/i18n';
 
 interface OverviewProps {
   metrics: DashboardMetrics | null;
@@ -69,10 +70,12 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
   onRefresh,
   onNavigate,
 }) => {
+  const { t } = useI18n();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [quickTesting, setQuickTesting] = useState(false);
   const [quickTestResult, setQuickTestResult] = useState<QuickTestResponse | null>(null);
   const [quickTestError, setQuickTestError] = useState<string | null>(null);
+  const [guideMode, setGuideMode] = useState<'simple' | 'developer'>('simple');
 
   const copyText = (id: string, value: string) => {
     void navigator.clipboard.writeText(value);
@@ -128,41 +131,88 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
     eventBreakdown: [],
   };
 
+  const hasPrimary = primaryApis.length > 0;
+  const hasSecondary = secondaryApis.length > 0;
+  const hasVerifiedWebhook =
+    webhooks.some((w) => w.lastTestStatus === 'passed') || m.successfulDeliveries > 0;
+  const readinessSteps = [
+    {
+      done: hasPrimary,
+      title: t('1. API Principal conectada', '1. Primary API connected'),
+      desc: t(
+        'Adicione a sua API externa ou use a API gerida com credenciais encriptadas.',
+        'Connect your external API or use the managed API with encrypted credentials.'
+      ),
+      actionLabel: hasPrimary ? t('Gerir APIs', 'Manage APIs') : t('Conectar API', 'Connect API'),
+      target: 'primary-apis',
+    },
+    {
+      done: hasSecondary,
+      title: t('2. API Secundária & Chave isolada', '2. Secondary API & isolated key'),
+      desc: t(
+        'Gere até 10 endpoints independentes sem expor a chave original.',
+        'Generate up to 10 independent endpoints without exposing the original key.'
+      ),
+      actionLabel: hasSecondary ? t('Ver Endpoints', 'View Endpoints') : t('Gerar API', 'Generate API'),
+      target: 'secondary-apis',
+    },
+    {
+      done: hasVerifiedWebhook,
+      title: t('3. Webhook testado e verificado', '3. Webhook tested & verified'),
+      desc: t(
+        'Valide entregas HMAC-SHA256 com resposta HTTP 2xx e retry automático.',
+        'Verify HMAC-SHA256 deliveries with HTTP 2xx response and automatic retry.'
+      ),
+      actionLabel: hasVerifiedWebhook ? t('Ver Logs', 'View Logs') : t('Configurar Webhook', 'Setup Webhook'),
+      target: hasVerifiedWebhook ? 'logs' : 'webhooks',
+    },
+  ];
+  const completedSteps = readinessSteps.filter((s) => s.done).length;
+  const sampleEndpoint = secondaryApis[0]?.endpointUrl || `${baseUrls.apiBaseUrl}/my-endpoint`;
+  const sampleWebhook = webhooks[0]?.brandedWebhookUrl || `${baseUrls.webhookReceiveBaseUrl}/my-webhook`;
+  const curlSnippet = `curl -X GET "${sampleEndpoint}" \\\n  -H "X-ApiGrade-Key: ag_live_YOUR_KEY" \\\n  -H "Accept: application/json"`;
+  const hmacSnippet = `// Node.js HMAC-SHA256 Verification\nimport crypto from "node:crypto";\nexport function verify(rawBody, sigHeader, secret) {\n  const parts = Object.fromEntries(sigHeader.split(",").map(p => p.split("=")));\n  const expected = crypto.createHmac("sha256", secret).update(\`\${parts.t}.\${rawBody}\`).digest("hex");\n  return crypto.timingSafeEqual(Buffer.from(parts.v1, "hex"), Buffer.from(expected, "hex"));\n}`;
+
   return (
     <div className="space-y-6">
       {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900">Painel Operacional</h1>
+          <h1 className="font-display text-2xl font-bold text-slate-900">
+            {t('Painel Operacional', 'Operations Dashboard')}
+          </h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Gira, teste e monitore as suas APIs principais, até 10 APIs secundárias e Webhooks em tempo real.
+            {t(
+              'Gira, teste e monitore as suas APIs principais, até 10 APIs secundárias e Webhooks em tempo real.',
+              'Manage, test, and monitor your primary APIs, up to 10 secondary APIs, and webhooks in real time.'
+            )}
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={handleQuickTest}
             disabled={quickTesting}
-            className="px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5" />
-            <span>{quickTesting ? 'A testar...' : 'Testar Tudo Agora'}</span>
+            <span>{quickTesting ? t('A testar...', 'Testing...') : t('Testar Tudo Agora', 'Run Health Check')}</span>
           </button>
           <button
             type="button"
             onClick={onRefresh}
-            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>Actualizar</span>
+            <span>{t('Actualizar', 'Refresh')}</span>
           </button>
           <button
             type="button"
             onClick={() => onNavigate('primary-apis')}
-            className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Nova API Principal</span>
+            <span>{t('Nova API Principal', 'New Primary API')}</span>
           </button>
         </div>
       </div>
@@ -350,89 +400,155 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
       {/* Generated System Base URLs */}
       <GeneratedBaseUrlsBar baseUrls={baseUrls} />
 
-      {/* Beginner-Friendly Quick Guide Strip */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <button
-          type="button"
-          onClick={() => onNavigate('primary-apis')}
-          className="text-left bg-white border border-slate-200 hover:border-[#1D4ED8] rounded-xl p-4 transition-colors"
-        >
-          <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
-            <Server className="w-4 h-4 text-[#1D4ED8]" />
-            <span>1. Conectar API de Outra App</span>
+      {/* Guided Readiness Checklist + Simple / Developer Toggle */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h2 className="text-sm font-semibold text-slate-900">
+              {t('Guia Rápido de Configuração', 'Quick Setup Guide')} ·{' '}
+              <span className="font-mono text-[#1D4ED8] tabular-nums">{completedSteps}/3</span>
+            </h2>
+            <p className="text-xs text-slate-500">
+              {completedSteps === 3
+                ? t('Tudo pronto e verificado em produção.', 'Everything is configured and verified.')
+                : t('Complete os passos abaixo para colocar a sua integração no ar.', 'Complete the steps below to go live.')}
+            </p>
           </div>
-          <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
-            Cole o URL de qualquer app externa — o sistema detecta métodos, autenticação e assinaturas automaticamente.
-          </p>
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate('secondary-apis')}
-          className="text-left bg-white border border-slate-200 hover:border-[#1D4ED8] rounded-xl p-4 transition-colors"
-        >
-          <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
-            <Layers className="w-4 h-4 text-[#1D4ED8]" />
-            <span>2. Gerar até 10 APIs & Webhooks</span>
+          <div role="tablist" aria-label={t('Modo de visualização', 'View mode')} className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={guideMode === 'simple'}
+              onClick={() => setGuideMode('simple')}
+              className={`px-3 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                guideMode === 'simple' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {t('Modo Simples', 'Simple Mode')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={guideMode === 'developer'}
+              onClick={() => setGuideMode('developer')}
+              className={`px-3 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                guideMode === 'developer' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {t('Programador', 'Developer')}
+            </button>
           </div>
-          <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
-            Crie endpoints secundários com chaves individuais e webhooks associados, todos pré-testados ao vivo.
-          </p>
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate('webhooks')}
-          className="text-left bg-white border border-slate-200 hover:border-[#1D4ED8] rounded-xl p-4 transition-colors"
-        >
-          <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
-            <Webhook className="w-4 h-4 text-[#1D4ED8]" />
-            <span>3. Webhooks & Eventos em Tempo Real</span>
+        </div>
+
+        <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+          <div
+            className="h-full bg-[#1D4ED8] transition-all duration-300"
+            style={{ width: `${Math.round((completedSteps / 3) * 100)}%` }}
+          />
+        </div>
+
+        {guideMode === 'simple' ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            {readinessSteps.map((step) => (
+              <div
+                key={step.title}
+                className="flex flex-col justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-900">
+                    <span>{step.title}</span>
+                    {step.done && <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />}
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">{step.desc}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate(step.target)}
+                  className="self-start text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+                >
+                  {step.actionLabel} →
+                </button>
+              </div>
+            ))}
           </div>
-          <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
-            Receba ou envie eventos com assinatura HMAC-SHA256, reenvio automático e validação imediata.
-          </p>
-        </button>
-      </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-slate-600 font-medium">
+                <span>cURL ({t('Endpoint Activo', 'Active Endpoint')})</span>
+                <button
+                  type="button"
+                  onClick={() => copyText('dev-curl', curlSnippet)}
+                  className="text-[#1D4ED8] hover:underline cursor-pointer"
+                >
+                  {copiedKey === 'dev-curl' ? t('Copiado', 'Copied') : t('Copiar', 'Copy')}
+                </button>
+              </div>
+              <pre className="p-3 bg-slate-950 text-sky-200 rounded-lg font-mono text-[11px] overflow-x-auto leading-relaxed">
+                {curlSnippet}
+              </pre>
+            </div>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-slate-600 font-medium">
+                <span>Node.js ({t('Validar Assinatura HMAC', 'Verify HMAC Signature')})</span>
+                <button
+                  type="button"
+                  onClick={() => copyText('dev-hmac', hmacSnippet)}
+                  className="text-[#1D4ED8] hover:underline cursor-pointer"
+                >
+                  {copiedKey === 'dev-hmac' ? t('Copiado', 'Copied') : t('Copiar', 'Copy')}
+                </button>
+              </div>
+              <pre className="p-3 bg-slate-950 text-emerald-200 rounded-lg font-mono text-[11px] overflow-x-auto leading-relaxed">
+                {hmacSnippet}
+              </pre>
+              <div className="text-[11px] text-slate-500 font-mono truncate">
+                Webhook URL: {sampleWebhook}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* Primary KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">APIs Principais</div>
+          <div className="text-xs text-slate-500">{t('APIs Principais', 'Primary APIs')}</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
             {m.totalPrimaryApis}
           </div>
-          <div className="mt-1 text-xs text-slate-500">Origens encriptadas</div>
+          <div className="mt-1 text-xs text-slate-500">{t('Origens encriptadas', 'Encrypted origins')}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">APIs Secundárias</div>
+          <div className="text-xs text-slate-500">{t('APIs Secundárias', 'Secondary APIs')}</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-[#1D4ED8] tabular-nums">
             {m.totalSecondaryApis}
           </div>
-          <div className="mt-1 text-xs text-slate-500">Endpoints distribuídos</div>
+          <div className="mt-1 text-xs text-slate-500">{t('Endpoints distribuídos', 'Distributed endpoints')}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Webhooks Activos</div>
+          <div className="text-xs text-slate-500">{t('Webhooks Activos', 'Active Webhooks')}</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
             {m.totalWebhooks}
           </div>
-          <div className="mt-1 text-xs text-slate-500">Assinatura HMAC</div>
+          <div className="mt-1 text-xs text-slate-500">{t('Assinatura HMAC', 'HMAC signed')}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Taxa de Sucesso</div>
+          <div className="text-xs text-slate-500">{t('Taxa de Sucesso', 'Success Rate')}</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-emerald-700 tabular-nums">
             {m.successRate.toFixed(1)}%
           </div>
           <div className="mt-1 text-xs text-slate-500 tabular-nums">
-            {m.successfulDeliveries} OK · {m.failedDeliveries} falhas
+            {m.successfulDeliveries} OK · {m.failedDeliveries} {t('falhas', 'failed')}
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4 col-span-2 lg:col-span-1">
-          <div className="text-xs text-slate-500">Latência Média</div>
+          <div className="text-xs text-slate-500">{t('Latência Média', 'Avg Latency')}</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
             {m.avgLatencyMs} ms
           </div>
           <div className="mt-1 text-xs text-slate-500 tabular-nums">
-            {m.totalRequests} {m.totalRequests === 1 ? 'pedido' : 'pedidos'} · {m.totalEventsProcessed}{' '}
-            {m.totalEventsProcessed === 1 ? 'evento' : 'eventos'}
+            {m.totalRequests} {t('pedidos', 'requests')} · {m.totalEventsProcessed} {t('eventos', 'events')}
           </div>
         </div>
       </div>
