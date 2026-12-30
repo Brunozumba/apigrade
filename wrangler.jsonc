@@ -1,0 +1,21 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/config-schema.json",
+  "name": "apigrade-edge",
+  "main": "workers/index.ts",
+  "compatibility_date": "2025-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "APP_ENV": "production",
+    "LOG_LEVEL": "info"
+  },
+  // Configure secrets with `wrangler secret put <NAME>`:
+  //   APIGRADE_ORIGIN      (Full Node.js backend origin, e.g. Cloud Run / VPS / Docker URL)
+  //   CRON_SECRET          (Shared secret >= 16 chars for scheduled cron-tick calls)
+  //   DATABASE_URL         (Optional Neon HTTP PostgreSQL URL for direct edge readiness checks)
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  "observability": {
+    "enabled": true
+  }
+}

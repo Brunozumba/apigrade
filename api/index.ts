@@ -18,5 +18,9 @@ async function getReadyApp() {
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   const app = await getReadyApp();
-  app(req as Parameters<typeof app>[0], res as Parameters<typeof app>[1]);
+  await new Promise<void>((resolve) => {
+    res.once('finish', resolve);
+    res.once('close', resolve);
+    app(req as Parameters<typeof app>[0], res as Parameters<typeof app>[1]);
+  });
 }

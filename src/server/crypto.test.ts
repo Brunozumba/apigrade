@@ -45,21 +45,30 @@ test('AES-256-GCM encrypts and decrypts primary API credentials without leaking 
   }
 });
 
-test('production runtime fails fast in strict mode when APIGRADE_ENCRYPTION_KEY is missing or weak, and falls back gracefully otherwise', () => {
+test('production runtime fails fast by default when APIGRADE_ENCRYPTION_KEY is missing or weak, and supports explicit dev opt-out', () => {
   const prevNodeEnv = process.env['NODE_ENV'];
   const prevKey = process.env['APIGRADE_ENCRYPTION_KEY'];
   const prevStrict = process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'];
+  const prevAllow = process.env['APIGRADE_ALLOW_EPHEMERAL_KEY'];
   try {
     process.env['NODE_ENV'] = 'production';
     delete process.env['APIGRADE_ENCRYPTION_KEY'];
     delete process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'];
+    delete process.env['APIGRADE_ALLOW_EPHEMERAL_KEY'];
     resetEncryptionKeyCacheForTests();
+    // Auto rollout mode (no secrets configured yet) must boot safely with an ephemeral key instead of crashing
     assert.doesNotThrow(() => assertEncryptionKeyReady());
 
+    // Explicit strict mode must fail fast when missing or weak
     process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] = 'true';
     resetEncryptionKeyCacheForTests();
     assert.throws(() => assertEncryptionKeyReady(), /APIGRADE_ENCRYPTION_KEY/);
 
+    process.env['APIGRADE_ALLOW_EPHEMERAL_KEY'] = 'true';
+    resetEncryptionKeyCacheForTests();
+    assert.doesNotThrow(() => assertEncryptionKeyReady());
+
+    delete process.env['APIGRADE_ALLOW_EPHEMERAL_KEY'];
     process.env['APIGRADE_ENCRYPTION_KEY'] = 'too_short_key';
     resetEncryptionKeyCacheForTests();
     assert.throws(() => assertEncryptionKeyReady(), /32 caracteres/);
@@ -74,6 +83,8 @@ test('production runtime fails fast in strict mode when APIGRADE_ENCRYPTION_KEY 
     else process.env['APIGRADE_ENCRYPTION_KEY'] = prevKey;
     if (prevStrict === undefined) delete process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'];
     else process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] = prevStrict;
+    if (prevAllow === undefined) delete process.env['APIGRADE_ALLOW_EPHEMERAL_KEY'];
+    else process.env['APIGRADE_ALLOW_EPHEMERAL_KEY'] = prevAllow;
     resetEncryptionKeyCacheForTests();
   }
 });

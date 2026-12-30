@@ -336,6 +336,8 @@ export function registerAuthRoutes(app: Express): void {
       createSessionForUser(req, res, user, 'user');
     }
 
+    await store.flush();
+
     const registerPayload: Record<string, unknown> = {
       message: autoActivate
         ? 'Conta criada! A sua API Principal, API Secundária, Webhook HMAC e URL Base já foram gerados e testados.'
@@ -353,7 +355,13 @@ export function registerAuthRoutes(app: Express): void {
   });
 
   // Verify email token
-  app.post('/api/auth/verify-email', verifyCsrf, (req, res) => {
+  app.post('/api/auth/verify-email', verifyCsrf, async (req, res) => {
+    const ip = getClientIp(req);
+    const rate = authRateLimiter.check(`verify_email:${ip}`, 20, 60_000);
+    if (!rate.allowed) {
+      res.status(429).json({ error: `Demasiados pedidos. Aguarde ${rate.retryAfterSec}s.` });
+      return;
+    }
     const rawToken = String(req.body?.token ?? '').trim();
     if (!rawToken) {
       res.status(400).json({ error: 'Token de verificação em falta.' });
@@ -384,13 +392,14 @@ export function registerAuthRoutes(app: Express): void {
       targetType: 'user',
       targetId: user.id,
       metadata: {},
-      ipAddress: getClientIp(req),
+      ipAddress: ip,
     });
+    await store.flush();
     res.json({ message: 'Endereço de e-mail confirmado com sucesso. Já pode iniciar sessão.' });
   });
 
   // Login user (email + password + optional 2FA TOTP)
-  app.post('/api/auth/login', verifyCsrf, (req, res) => {
+  app.post('/api/auth/login', verifyCsrf, async (req, res) => {
     const ip = getClientIp(req);
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
@@ -516,10 +525,11 @@ export function registerAuthRoutes(app: Express): void {
       ipAddress: ip,
     });
 
+    await store.flush();
     res.json({ user: store.toPublicUser(user) });
   });
 
-  app.post('/api/auth/logout', verifyCsrf, (req, res) => {
+  app.post('/api/auth/logout', verifyCsrf, async (req, res) => {
     const rawToken = req.cookies?.[USER_COOKIE_NAME];
     if (typeof rawToken === 'string' && rawToken) {
       const tokenHash = hashToken(rawToken);
@@ -529,6 +539,7 @@ export function registerAuthRoutes(app: Express): void {
         store.save();
       }
     }
+    await store.flush();
     clearSessionCookie(req, res, USER_COOKIE_NAME);
     res.json({ ok: true });
   });
@@ -543,7 +554,13 @@ export function registerAuthRoutes(app: Express): void {
   });
 
   // Password recovery request
-  app.post('/api/auth/recover', verifyCsrf, (req, res) => {
+  app.post('/api/auth/recover', verifyCsrf, async (req, res) => {
+    const ip = getClientIp(req);
+    const rate = authRateLimiter.check(`recover:${ip}`, 10, 60_000);
+    if (!rate.allowed) {
+      res.status(429).json({ error: `Demasiados pedidos. Aguarde ${rate.retryAfterSec}s.` });
+      return;
+    }
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const user = store.state.users.find((u) => u.email === email && u.status !== 'deleted');
     if (!user) {
@@ -569,8 +586,9 @@ export function registerAuthRoutes(app: Express): void {
       targetType: 'user',
       targetId: user.id,
       metadata: {},
-      ipAddress: getClientIp(req),
+      ipAddress: ip,
     });
+    await store.flush();
     const origin = getBaseOrigin(req);
     const recoverPayload: Record<string, unknown> = {
       message: 'Se o endereço existir, enviámos instruções de recuperação de palavra-passe.',
@@ -583,7 +601,13 @@ export function registerAuthRoutes(app: Express): void {
     res.json(recoverPayload);
   });
 
-  app.post('/api/auth/reset-password', verifyCsrf, (req, res) => {
+  app.post('/api/auth/reset-password', verifyCsrf, async (req, res) => {
+    const ip = getClientIp(req);
+    const rate = authRateLimiter.check(`reset_pwd:${ip}`, 15, 60_000);
+    if (!rate.allowed) {
+      res.status(429).json({ error: `Demasiados pedidos. Aguarde ${rate.retryAfterSec}s.` });
+      return;
+    }
     const rawToken = String(req.body?.token ?? '').trim();
     const newPassword = String(req.body?.newPassword ?? '');
     const pwdCheck = validatePasswordStrength(newPassword);
@@ -621,8 +645,9 @@ export function registerAuthRoutes(app: Express): void {
       targetType: 'user',
       targetId: user.id,
       metadata: {},
-      ipAddress: getClientIp(req),
+      ipAddress: ip,
     });
+    await store.flush();
     res.json({ message: 'Palavra-passe redefinida com sucesso. Todas as sessões anteriores foram terminadas.' });
   });
 
@@ -651,7 +676,7 @@ export function registerAuthRoutes(app: Express): void {
     res.json({ user: store.toPublicUser(user) });
   });
 
-  app.post('/api/auth/change-password', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.post('/api/auth/change-password', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const currentPassword = String(req.body?.currentPassword ?? '');
     const newPassword = String(req.body?.newPassword ?? '');
@@ -676,6 +701,7 @@ export function registerAuthRoutes(app: Express): void {
       metadata: {},
       ipAddress: getClientIp(req),
     });
+    await store.flush();
     res.json({ message: 'Palavra-passe actualizada com sucesso.' });
   });
 
@@ -699,7 +725,7 @@ export function registerAuthRoutes(app: Express): void {
     res.json({ sessions });
   });
 
-  app.delete('/api/auth/sessions/:sessionId', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.delete('/api/auth/sessions/:sessionId', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const session = store.state.sessions.find(
       (s) => s.id === req.params.sessionId && s.userId === user.id && s.scope === 'user'
@@ -710,10 +736,11 @@ export function registerAuthRoutes(app: Express): void {
     }
     session.revokedAt = new Date().toISOString();
     store.save();
+    await store.flush();
     res.json({ ok: true });
   });
 
-  app.post('/api/auth/sessions/revoke-all', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.post('/api/auth/sessions/revoke-all', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const keepCurrent = Boolean(req.body?.keepCurrent);
     const currentId = req.currentSession!.id;
@@ -738,15 +765,17 @@ export function registerAuthRoutes(app: Express): void {
       metadata: { keepCurrent },
       ipAddress: getClientIp(req),
     });
+    await store.flush();
     res.json({ ok: true });
   });
 
   // 2FA TOTP enrollment & management
-  app.post('/api/auth/2fa/setup', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.post('/api/auth/2fa/setup', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const secret = generateTotpSecret();
     user.twoFactorSecretEncrypted = encryptSecret(secret);
     store.save();
+    await store.flush();
     const setupPayload: Record<string, unknown> = {
       secret,
       otpauthUrl: buildTotpUri(secret, user.email),
@@ -757,7 +786,7 @@ export function registerAuthRoutes(app: Express): void {
     res.json(setupPayload);
   });
 
-  app.post('/api/auth/2fa/enable', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.post('/api/auth/2fa/enable', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const code = String(req.body?.code ?? '').trim();
     if (!user.twoFactorSecretEncrypted) {
@@ -787,10 +816,11 @@ export function registerAuthRoutes(app: Express): void {
       metadata: {},
       ipAddress: getClientIp(req),
     });
+    await store.flush();
     res.json({ user: store.toPublicUser(user), message: 'Autenticação de dois factores activada.' });
   });
 
-  app.post('/api/auth/2fa/disable', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.post('/api/auth/2fa/disable', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const code = String(req.body?.code ?? '').trim();
     if (user.twoFactorEnabled && user.twoFactorSecretEncrypted) {
@@ -819,6 +849,7 @@ export function registerAuthRoutes(app: Express): void {
       metadata: {},
       ipAddress: getClientIp(req),
     });
+    await store.flush();
     res.json({ user: store.toPublicUser(user), message: 'Autenticação de dois factores desactivada.' });
   });
 }

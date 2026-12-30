@@ -1,0 +1,15 @@
+node_modules
+dist
+dist-server
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+.apigrade-data
+*.log
+npm-debug.log*
+.DS_Store
+.aistudio
+docs/internal
+coverage

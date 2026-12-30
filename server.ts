@@ -28,6 +28,9 @@ import {
 import { SlidingWindowRateLimiter } from './src/server/engine.ts';
 import { handleManagedApiHttpRequest } from './src/server/managedRuntime.ts';
 import { store } from './src/server/store.ts';
+import { assertConfigValid, loadConfig } from './src/server/config.ts';
+import { logger } from './src/server/logger.ts';
+import { outboundCircuitBreaker } from './src/server/reliability.ts';
 
 const PORT = Number(process.env['PORT']) || 3000;
 const gatewayRateLimiter = new SlidingWindowRateLimiter();
@@ -62,6 +65,42 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
 
   const allowedOrigins = getAllowedOrigins();
   const isProd = process.env['NODE_ENV'] === 'production';
+
+  // Request ID & structured observability middleware (never logs sensitive payloads/headers)
+  app.use((req, res, next) => {
+    const incomingId = typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'].trim() : '';
+    const requestId = /^[a-zA-Z0-9_-]{8,64}$/.test(incomingId)
+      ? incomingId
+      : `req_${crypto.randomBytes(8).toString('hex')}`;
+    (req as express.Request & { requestId?: string }).requestId = requestId;
+    res.setHeader('X-Request-Id', requestId);
+
+    const startedAt = Date.now();
+    res.on('finish', () => {
+      if (req.path === '/api/health/live' || req.path === '/api/health') return;
+      const isOperationalPath =
+        req.path.startsWith('/api/') ||
+        req.path.startsWith('/v1/') ||
+        req.path.startsWith('/managed/') ||
+        req.path === '/webhooks' ||
+        req.path.startsWith('/webhooks/') ||
+        req.path === '/robots.txt' ||
+        req.path === '/sitemap.xml' ||
+        req.path === '/llms.txt';
+      if (!isOperationalPath && res.statusCode < 400) return;
+
+      const durationMs = Date.now() - startedAt;
+      const severity = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
+      logger[severity]('HTTP request completed', {
+        requestId,
+        method: req.method,
+        endpoint: req.path,
+        statusCode: res.statusCode,
+        durationMs,
+      });
+    });
+    next();
+  });
 
   // Strict CORS for configured origins
   app.use((req, res, next) => {
@@ -112,9 +151,9 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     next();
   });
 
-  // Global anti-abuse rate limiter for /api/* (excludes /api/health)
+  // Global anti-abuse rate limiter for /api/* (excludes health probes)
   app.use('/api', (req, res, next) => {
-    if (req.path === '/health') {
+    if (req.path === '/health' || req.path === '/health/live' || req.path === '/health/ready') {
       next();
       return;
     }
@@ -298,23 +337,60 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     });
   });
 
-  // Healthcheck (used by Vercel / Cloud Run / Render health checks & uptime probes)
-  app.get('/api/health', async (_req, res) => {
-    const persistence = store.getPersistenceStatus();
-    const encryption = getEncryptionKeyStatus();
-    const dbHealth = await checkDatabaseHealth();
+  // Healthchecks: /api/health (summary), /api/health/live (liveness), /api/health/ready (readiness)
+  app.get('/api/health/live', (_req, res) => {
     res.json({
-      status: dbHealth.reachable ? 'ok' : 'degraded',
+      status: 'ok',
       service: 'ApiGrade',
-      persistence: persistence.mode,
-      database: dbHealth,
-      betterAuthConfigured: isBetterAuthConfigured(),
-      encryption: encryption.mode,
+      uptimeSec: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
     });
   });
 
-  // Authenticated Cron Tick Endpoint (triggered by cron-job.org / Cloudflare Workers Cron — zero cost)
+  app.get('/api/health/ready', async (_req, res) => {
+    const cfg = loadConfig();
+    const persistence = store.getPersistenceStatus();
+    const encryption = getEncryptionKeyStatus();
+    const dbHealth = await checkDatabaseHealth();
+    const encryptionReady = !cfg.requireEncryptionKey || cfg.allowEphemeralKey || encryption.configured;
+    const ready = dbHealth.reachable && encryptionReady;
+
+    res.status(ready ? 200 : 503).json({
+      status: ready ? 'ready' : 'not_ready',
+      service: 'ApiGrade',
+      runtimeTarget: cfg.runtimeTarget,
+      persistence: persistence.mode,
+      database: dbHealth,
+      encryptionConfigured: encryption.configured,
+      encryptionReady,
+      betterAuthConfigured: isBetterAuthConfigured(),
+      openCircuits: outboundCircuitBreaker.listOpenCircuits().length,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/health', async (_req, res) => {
+    const cfg = loadConfig();
+    const persistence = store.getPersistenceStatus();
+    const encryption = getEncryptionKeyStatus();
+    const dbHealth = await checkDatabaseHealth();
+    res.status(dbHealth.reachable ? 200 : 503).json({
+      status: dbHealth.reachable ? 'ok' : 'degraded',
+      service: 'ApiGrade',
+      runtimeTarget: cfg.runtimeTarget,
+      persistence: persistence.mode,
+      configuredPersistence: persistence.configuredMode,
+      database: dbHealth,
+      betterAuthConfigured: isBetterAuthConfigured(),
+      encryption: encryption.mode,
+      storageProvider: cfg.storageProvider,
+      openCircuits: outboundCircuitBreaker.listOpenCircuits().length,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Authenticated Cron Tick Endpoint (Cloud Scheduler / Vercel Cron / Cloudflare Cron / cron-job.org)
+  let cronInFlight = false;
   app.post('/api/internal/cron-tick', async (req, res) => {
     const expectedSecret = process.env['CRON_SECRET']?.trim() ?? '';
     if (!expectedSecret || expectedSecret.length < 16) {
@@ -329,9 +405,18 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       res.status(401).json({ error: 'Cabeçalho X-Cron-Secret ausente ou inválido.' });
       return;
     }
-    const summary = await processCronTick();
-    await store.flush();
-    res.json({ ok: true, summary });
+    if (cronInFlight) {
+      res.status(409).json({ ok: false, error: 'Execução agendada já em curso neste worker.' });
+      return;
+    }
+    cronInFlight = true;
+    try {
+      const summary = await processCronTick();
+      await store.flush();
+      res.json({ ok: true, summary });
+    } finally {
+      cronInFlight = false;
+    }
   });
 
   // LIVE MANAGED PRIMARY API RUNTIME: /managed/:slug and /managed/:slug/*
@@ -723,9 +808,18 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
 }
 
 async function startServer() {
+  const cfg = assertConfigValid();
   assertEncryptionKeyReady();
   await store.init();
   const app = createApp({ serveStaticFrontend: true });
+  logger.info('ApiGrade server initialized', {
+    meta: {
+      appEnv: cfg.appEnv,
+      runtimeTarget: cfg.runtimeTarget,
+      persistence: cfg.effectivePersistence,
+      storageProvider: cfg.storageProvider,
+    },
+  });
 
   // Background Polling Worker (checks eligible primary APIs every 30s)
   setInterval(() => {

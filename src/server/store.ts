@@ -24,7 +24,14 @@ import type {
 } from '../shared/types.ts';
 import { canDecryptSecret, encryptSecret, hashPassword, maskSecretHint } from './crypto.ts';
 import { buildBrandedWebhookUrls, slugifyWebhookSlug } from './engine.ts';
-import { isDatabaseConfigured, loadNeonStateSnapshot, saveNeonStateSnapshot } from '../db/index.ts';
+import {
+  getDatabaseProviderLabel,
+  isDatabaseConfigured,
+  loadNeonStateSnapshot,
+  saveNeonStateSnapshotWithVersion,
+  syncCoreEntitiesToPostgres,
+} from '../db/index.ts';
+import { loadConfig } from './config.ts';
 
 export interface UserInternal {
   id: string;
@@ -47,6 +54,7 @@ export interface UserInternal {
     timezone: string;
   };
   firebaseUid: string | null;
+  betterAuthUserId?: string | null;
   failedLoginCount: number;
   lockedUntil: string | null;
   createdAt: string;
@@ -447,33 +455,46 @@ function createInitialState(): DatabaseState {
 class ApiGradeStore {
   public state: DatabaseState;
   private initialized = false;
+  private snapshotVersion: number | null = null;
+  private pendingNeonSync: NodeJS.Timeout | null = null;
 
   constructor() {
-    this.state = this.loadLocalFile();
+    const cfg = loadConfig();
+    this.state = cfg.effectivePersistence === 'local_json' ? this.loadLocalFile() : createInitialState();
     this.bootstrapAdminFromEnvIfConfigured();
   }
 
   public async init(): Promise<void> {
     if (this.initialized) return;
     this.initialized = true;
-    if (isDatabaseConfigured()) {
+    const cfg = loadConfig();
+    if (cfg.effectivePersistence === 'postgres' && isDatabaseConfigured()) {
       try {
         const remote = await loadNeonStateSnapshot<Partial<DatabaseState>>();
-        if (remote && typeof remote === 'object') {
+        if (remote && typeof remote === 'object' && remote.payload) {
+          this.snapshotVersion = remote.version;
           const initial = createInitialState();
           this.state = {
             ...initial,
-            ...remote,
-            notifications: Array.isArray(remote.notifications) ? remote.notifications : [],
-            contentPages: Array.isArray(remote.contentPages) ? remote.contentPages : [],
-            pageViews: Array.isArray(remote.pageViews) ? remote.pageViews : [],
-            retryJobs: Array.isArray(remote.retryJobs) ? remote.retryJobs : [],
-            settings: { ...initial.settings, ...(remote.settings ?? {}) },
+            ...remote.payload,
+            notifications: Array.isArray(remote.payload.notifications) ? remote.payload.notifications : [],
+            contentPages: Array.isArray(remote.payload.contentPages) ? remote.payload.contentPages : [],
+            pageViews: Array.isArray(remote.payload.pageViews) ? remote.payload.pageViews : [],
+            retryJobs: Array.isArray(remote.payload.retryJobs) ? remote.payload.retryJobs : [],
+            settings: { ...initial.settings, ...(remote.payload.settings ?? {}) },
           };
         }
       } catch (err) {
-        console.warn('[ApiGrade Neon] Falha ao carregar snapshot inicial do Postgres — usando estado local:', err instanceof Error ? err.message : err);
+        if (cfg.isProduction && cfg.persistenceMode === 'postgres') {
+          throw new Error(
+            `Falha crítica ao ligar ao PostgreSQL em produção: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+        console.warn('[ApiGrade Postgres] Falha ao carregar snapshot inicial — usando estado local:', err instanceof Error ? err.message : err);
+        this.state = this.loadLocalFile();
       }
+    } else {
+      this.state = this.loadLocalFile();
     }
     this.state.notifications ??= [];
     this.state.contentPages ??= [];
@@ -481,21 +502,62 @@ class ApiGradeStore {
     this.bootstrapAdminFromEnvIfConfigured();
   }
 
+  public getSnapshotVersion(): number | null {
+    return this.snapshotVersion;
+  }
+
   public getPersistenceStatus(): {
-    mode: 'neon_postgres' | 'local_json';
+    mode: 'neon_postgres' | 'postgres' | 'local_json';
+    configuredMode: string;
+    snapshotVersion: number | null;
   } {
-    return { mode: isDatabaseConfigured() ? 'neon_postgres' : 'local_json' };
+    const cfg = loadConfig();
+    return {
+      mode: cfg.effectivePersistence === 'postgres' ? getDatabaseProviderLabel() : 'local_json',
+      configuredMode: cfg.persistenceMode,
+      snapshotVersion: this.snapshotVersion,
+    };
+  }
+
+  private async persistToPostgresWithCas(): Promise<void> {
+    const result = await saveNeonStateSnapshotWithVersion(this.state, this.snapshotVersion);
+    if (!result.ok) {
+      // Do NOT blindly retry with stale in-memory state — that would overwrite another instance's commit.
+      throw new Error(
+        `Conflito de concorrência ao gravar estado no PostgreSQL (versão esperada ${this.snapshotVersion ?? 'nova'}, versão remota ${result.currentVersion}). Recarregue os dados e tente novamente.`
+      );
+    }
+    this.snapshotVersion = result.version;
+    await syncCoreEntitiesToPostgres({
+      plans: this.state.plans,
+      users: this.state.users,
+      sessions: this.state.sessions,
+      primaryApis: this.state.primaryApis,
+      secondaryApis: this.state.secondaryApis,
+      webhooks: this.state.webhooks,
+      settings: this.state.settings as unknown as Record<string, unknown>,
+    });
   }
 
   public async flush(): Promise<void> {
-    if (isDatabaseConfigured()) {
+    const cfg = loadConfig();
+    if (this.pendingNeonSync) {
+      clearTimeout(this.pendingNeonSync);
+      this.pendingNeonSync = null;
+    }
+    if (cfg.effectivePersistence === 'postgres' && isDatabaseConfigured()) {
       try {
-        await saveNeonStateSnapshot(this.state);
+        await this.persistToPostgresWithCas();
       } catch (err) {
-        console.warn('[ApiGrade Neon] Falha ao sincronizar snapshot no Postgres:', err instanceof Error ? err.message : err);
+        if (cfg.isProduction) {
+          throw err;
+        }
+        console.warn('[ApiGrade Postgres] Falha ao sincronizar snapshot:', err instanceof Error ? err.message : err);
       }
     }
-    this.saveLocalOnly();
+    if (cfg.effectivePersistence === 'local_json' || !cfg.isProduction) {
+      this.saveLocalOnly();
+    }
   }
 
   public exportStateSnapshot(): { json: string; sha256: string } {
@@ -576,8 +638,6 @@ class ApiGradeStore {
     this.save();
   }
 
-  private pendingNeonSync: NodeJS.Timeout | null = null;
-
   private saveLocalOnly(): void {
     const serialized = JSON.stringify(this.state, null, 2);
     try {
@@ -602,14 +662,17 @@ class ApiGradeStore {
   }
 
   public save(): void {
-    this.saveLocalOnly();
-    if (isDatabaseConfigured() && !this.pendingNeonSync) {
+    const cfg = loadConfig();
+    if (cfg.effectivePersistence === 'local_json' || !cfg.isProduction) {
+      this.saveLocalOnly();
+    }
+    if (cfg.effectivePersistence === 'postgres' && isDatabaseConfigured() && !this.pendingNeonSync) {
       this.pendingNeonSync = setTimeout(() => {
         this.pendingNeonSync = null;
-        void saveNeonStateSnapshot(this.state).catch((err) => {
-          console.warn('[ApiGrade Neon] Sync diferido falhou:', err instanceof Error ? err.message : err);
+        void this.persistToPostgresWithCas().catch((err) => {
+          console.error('[ApiGrade Postgres] Sync diferido falhou — use await store.flush() em operações críticas:', err instanceof Error ? err.message : err);
         });
-      }, 250);
+      }, 150);
       this.pendingNeonSync.unref?.();
     }
   }

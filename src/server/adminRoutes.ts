@@ -19,6 +19,7 @@ import {
   generateTotpCode,
   generateTotpSecret,
   hashPassword,
+  hashToken,
   verifyPassword,
   verifyTotpCode,
 } from './crypto.ts';
@@ -86,7 +87,7 @@ export function registerAdminRoutes(app: Express): void {
   });
 
   // One-time atomic Super Admin bootstrap (locked permanently once claimed)
-  app.post('/api/admin/bootstrap', verifyCsrf, (req, res) => {
+  app.post('/api/admin/bootstrap', verifyCsrf, async (req, res) => {
     if ((process.env['APIGRADE_ADMIN_BOOTSTRAP_SECRET'] ?? '').length < 32) { res.status(503).json({ error: 'Configure APIGRADE_ADMIN_BOOTSTRAP_SECRET (mínimo 32 caracteres) no servidor antes do primeiro bootstrap.' }); return; }
     if (!verifyBootstrapSecret(req.body?.bootstrapSecret)) { res.status(403).json({ error: 'Segredo de bootstrap administrativo inválido.' }); return; }
     if (store.hasSuperAdmin()) {
@@ -164,11 +165,12 @@ export function registerAdminRoutes(app: Express): void {
       ipAddress: getClientIp(req),
     });
 
+    await store.flush();
     res.status(201).json({ admin: store.toPublicUser(adminUser) });
   });
 
   // Independent Admin Login (strictly separate session cookie, mandatory 2FA for super_admin)
-  app.post('/api/admin/login', verifyCsrf, (req, res) => {
+  app.post('/api/admin/login', verifyCsrf, async (req, res) => {
     const ip = getClientIp(req);
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
@@ -267,10 +269,21 @@ export function registerAdminRoutes(app: Express): void {
       ipAddress: ip,
     });
 
+    await store.flush();
     res.json({ admin: store.toPublicUser(user) });
   });
 
-  app.post('/api/admin/logout', verifyCsrf, (req, res) => {
+  app.post('/api/admin/logout', verifyCsrf, async (req, res) => {
+    const rawToken = req.cookies?.[ADMIN_COOKIE_NAME];
+    if (typeof rawToken === 'string' && rawToken) {
+      const tokenHash = hashToken(rawToken);
+      const session = store.state.sessions.find((s) => s.scope === 'admin' && s.tokenHash === tokenHash);
+      if (session) {
+        session.revokedAt = new Date().toISOString();
+        store.save();
+      }
+    }
+    await store.flush();
     clearSessionCookie(req, res, ADMIN_COOKIE_NAME);
     res.json({ ok: true });
   });

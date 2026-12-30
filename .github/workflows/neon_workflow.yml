@@ -1,0 +1,82 @@
+name: Neon Database Branching Workflow
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neon-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  setup-and-verify-branch:
+    name: Create Neon PR branch & verify schema
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create Neon branch
+        id: create-branch
+        uses: neondatabase/create-branch-action@v6
+        with:
+          project_id: ${{ vars.NEON_PROJECT_ID }}
+          api_key: ${{ secrets.NEON_API_KEY }}
+          parent_branch: production
+          branch_name: preview/pr-${{ github.event.pull_request.number }}
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Push Drizzle schema to PR branch
+        env:
+          DATABASE_URL: ${{ steps.create-branch.outputs.db_url_pooled }}
+          DATABASE_URL_UNPOOLED: ${{ steps.create-branch.outputs.db_url }}
+          DIRECT_URL: ${{ steps.create-branch.outputs.db_url }}
+        run: npx drizzle-kit push --force
+
+      - name: Verify Neon connection and required schema tables
+        env:
+          DATABASE_URL: ${{ steps.create-branch.outputs.db_url_pooled }}
+          DATABASE_URL_UNPOOLED: ${{ steps.create-branch.outputs.db_url }}
+          DIRECT_URL: ${{ steps.create-branch.outputs.db_url }}
+        run: npm run db:verify
+
+      - name: Run test suite against isolated branch
+        env:
+          APP_ENV: test
+          NODE_ENV: test
+          PERSISTENCE_MODE: postgres
+          DATABASE_URL: ${{ steps.create-branch.outputs.db_url_pooled }}
+          DATABASE_URL_UNPOOLED: ${{ steps.create-branch.outputs.db_url }}
+          APIGRADE_ENCRYPTION_KEY: ci_ephemeral_test_key_0123456789abcdef_not_for_prod
+          LOG_LEVEL: warn
+        run: npm test
+
+      - name: Build frontend and server
+        run: npm run build:render
+
+      - name: Record branch metadata (non-secret)
+        run: |
+          echo "Neon branch ready: ${{ steps.create-branch.outputs.branch_name }} (id: ${{ steps.create-branch.outputs.branch_id }})"
+
+  cleanup-branch:
+    name: Delete Neon PR branch
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete Neon branch
+        uses: neondatabase/delete-branch-action@v3
+        with:
+          project_id: ${{ vars.NEON_PROJECT_ID }}
+          api_key: ${{ secrets.NEON_API_KEY }}
+          branch: preview/pr-${{ github.event.pull_request.number }}

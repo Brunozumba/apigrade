@@ -1,0 +1,41 @@
+# Google Cloud Build -> Artifact Registry -> Google Cloud Run
+# Usage:
+#   gcloud builds submit --config cloudbuild.yaml --substitutions=_REGION=europe-west2,_SERVICE=apigrade
+substitutions:
+  _REGION: europe-west2
+  _SERVICE: apigrade
+  _REPOSITORY: apigrade
+
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:latest'
+      - '.'
+
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'push'
+      - '--all-tags'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}'
+
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: gcloud
+    args:
+      - 'run'
+      - 'deploy'
+      - '${_SERVICE}'
+      - '--image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}'
+      - '--region=${_REGION}'
+      - '--platform=managed'
+      - '--allow-unauthenticated'
+      - '--port=3000'
+      - '--set-env-vars=NODE_ENV=production,APP_ENV=production,PERSISTENCE_MODE=postgres,APIGRADE_REQUIRE_ENCRYPTION_KEY=true,LOG_LEVEL=info'
+      - '--set-secrets=DATABASE_URL=apigrade-database-url:latest,APIGRADE_ENCRYPTION_KEY=apigrade-encryption-key:latest,BETTER_AUTH_SECRET=apigrade-better-auth-secret:latest,CRON_SECRET=apigrade-cron-secret:latest'
+
+images:
+  - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}'
+  - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:latest'

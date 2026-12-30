@@ -16,25 +16,39 @@ export function getEncryptionKeyStatus(): {
   configured: boolean;
   mode: 'configured' | 'ephemeral_dev';
   minLengthMet: boolean;
+  previousKeysCount: number;
 } {
   const envKey = process.env['APIGRADE_ENCRYPTION_KEY']?.trim() ?? '';
   const isProd = process.env['NODE_ENV'] === 'production';
   const minLen = isProd ? 32 : 16;
   const configured = envKey.length >= minLen;
+  const previousKeysCount = getPreviousEncryptionKeys().length;
   return {
     configured,
     mode: configured ? 'configured' : 'ephemeral_dev',
     minLengthMet: configured,
+    previousKeysCount,
   };
 }
 
+function getPreviousEncryptionKeys(): Buffer[] {
+  const raw = process.env['APIGRADE_ENCRYPTION_KEYS_PREVIOUS'] ?? '';
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 16)
+    .map((s) => crypto.createHash('sha256').update(s).digest());
+}
+
 export function assertEncryptionKeyReady(options?: { strict?: boolean }): void {
-  const isProd = process.env['NODE_ENV'] === 'production';
-  const strict = options?.strict ?? process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] === 'true';
+  const allowEphemeral = process.env['APIGRADE_ALLOW_EPHEMERAL_KEY'] === 'true';
+  const strict =
+    options?.strict ??
+    (process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] === 'true' && !allowEphemeral);
   const envKey = process.env['APIGRADE_ENCRYPTION_KEY']?.trim() ?? '';
-  if (isProd && strict && envKey.length < 32) {
+  if (strict && envKey.length < 32) {
     throw new Error(
-      'APIGRADE_ENCRYPTION_KEY é obrigatória em produção e deve ter pelo menos 32 caracteres. Configure-a no Secret Manager / Secrets antes de iniciar.'
+      'APIGRADE_ENCRYPTION_KEY é obrigatória quando APIGRADE_REQUIRE_ENCRYPTION_KEY=true e deve ter pelo menos 32 caracteres. Configure-a no Secret Manager / Secrets antes de iniciar.'
     );
   }
   getEncryptionKey();
@@ -42,7 +56,8 @@ export function assertEncryptionKeyReady(options?: { strict?: boolean }): void {
 
 function getEncryptionKey(): Buffer {
   const isProd = process.env['NODE_ENV'] === 'production';
-  const strict = process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] === 'true';
+  const allowEphemeral = process.env['APIGRADE_ALLOW_EPHEMERAL_KEY'] === 'true';
+  const strict = process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] === 'true' && !allowEphemeral;
   const envKey = process.env['APIGRADE_ENCRYPTION_KEY']?.trim() ?? '';
   const minLen = isProd ? 32 : 16;
 
@@ -55,14 +70,14 @@ function getEncryptionKey(): Buffer {
     return cachedKey;
   }
 
-  if (isProd && strict) {
+  if (strict) {
     throw new Error(
       'APIGRADE_ENCRYPTION_KEY ausente ou demasiado curta (< 32 caracteres) em ambiente de produção.'
     );
   }
 
   if (!cachedKey) {
-    // Ephemeral fallback when APIGRADE_ENCRYPTION_KEY is not yet configured in the runtime environment
+    // Ephemeral fallback ONLY for local development / test harnesses
     cachedKey = crypto.randomBytes(32);
     cachedKeyMode = 'ephemeral_dev';
     if (!warnedEphemeral) {
@@ -85,19 +100,50 @@ export function encryptSecret(plaintext: string): string {
   return `v1:${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
 }
 
+function decryptWithKey(key: Buffer, iv: Buffer, tag: Buffer, data: Buffer): string {
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+}
+
 export function decryptSecret(ciphertext: string): string {
   if (!ciphertext) return '';
   const parts = ciphertext.split(':');
   if (parts.length !== 4 || parts[0] !== 'v1') {
     throw new Error('Invalid encrypted secret format');
   }
-  const key = getEncryptionKey();
   const iv = Buffer.from(parts[1], 'base64');
   const tag = Buffer.from(parts[2], 'base64');
   const data = Buffer.from(parts[3], 'base64');
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+
+  const candidateKeys = [getEncryptionKey(), ...getPreviousEncryptionKeys()];
+  let lastError: unknown = null;
+  for (const key of candidateKeys) {
+    try {
+      return decryptWithKey(key, iv, tag, data);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Failed to decrypt secret with configured keys.');
+}
+
+export function reencryptSecret(ciphertext: string): { ciphertext: string; rotated: boolean } {
+  if (!ciphertext) return { ciphertext: '', rotated: false };
+  const parts = ciphertext.split(':');
+  if (parts.length !== 4 || parts[0] !== 'v1') {
+    throw new Error('Invalid encrypted secret format');
+  }
+  const iv = Buffer.from(parts[1], 'base64');
+  const tag = Buffer.from(parts[2], 'base64');
+  const data = Buffer.from(parts[3], 'base64');
+  try {
+    decryptWithKey(getEncryptionKey(), iv, tag, data);
+    return { ciphertext, rotated: false };
+  } catch {
+    const plaintext = decryptSecret(ciphertext);
+    return { ciphertext: encryptSecret(plaintext), rotated: true };
+  }
 }
 
 export function canDecryptSecret(ciphertext: string): boolean {

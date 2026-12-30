@@ -3,14 +3,16 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 // ============================================================================
-// BETTER AUTH CORE TABLES (PostgreSQL / Neon)
+// BETTER AUTH CORE TABLES (PostgreSQL / Neon or any standard PostgreSQL 14+)
 // Compatible with Better Auth Drizzle Adapter (`provider: 'pg'`)
 // ============================================================================
 
@@ -90,16 +92,117 @@ export const verification = pgTable(
 );
 
 // ============================================================================
-// APIGRADE DOMAIN TABLES (Neon PostgreSQL)
-// Indexed for multi-tenant isolation, auditability, and Vercel serverless scale
+// APIGRADE NORMALIZED RELATIONAL TABLES (Provider-independent PostgreSQL)
 // ============================================================================
 
 export const stateSnapshots = pgTable('apigrade_state_snapshots', {
   id: text('id').primaryKey(), // e.g. 'primary'
   payload: jsonb('payload').notNull(),
   sha256: text('sha256').notNull(),
+  version: integer('version').notNull().default(1),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const plans = pgTable('plans', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  audience: text('audience').notNull().default(''),
+  priceMonthlyEur: numeric('price_monthly_eur', { precision: 10, scale: 2 }).notNull().default('0'),
+  maxPrimaryApis: integer('max_primary_apis').notNull().default(3),
+  maxSecondaryPerPrimary: integer('max_secondary_per_primary').notNull().default(10),
+  maxWebhooks: integer('max_webhooks').notNull().default(10),
+  maxEventsPerMonth: integer('max_events_per_month').notNull().default(25000),
+  maxRequestsPerMonth: integer('max_requests_per_month').notNull().default(50000),
+  trialDays: integer('trial_days').notNull().default(0),
+  active: boolean('active').notNull().default(true),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const apigradeUsers = pgTable(
+  'apigrade_users',
+  {
+    id: text('id').primaryKey(),
+    betterAuthUserId: text('better_auth_user_id').references(() => user.id, { onDelete: 'set null' }),
+    fullName: text('full_name').notNull(),
+    email: text('email').notNull(),
+    passwordHash: text('password_hash').notNull(),
+    avatarUrl: text('avatar_url'),
+    role: text('role').notNull().default('user'),
+    isStaff: boolean('is_staff').notNull().default(false),
+    adminPermissions: jsonb('admin_permissions').notNull().default([]),
+    status: text('status').notNull().default('active'),
+    emailVerified: boolean('email_verified').notNull().default(false),
+    twoFactorEnabled: boolean('two_factor_enabled').notNull().default(false),
+    twoFactorSecretEncrypted: text('two_factor_secret_encrypted'),
+    planId: text('plan_id').notNull().default('starter'),
+    quotas: jsonb('quotas').notNull().default({}),
+    preferences: jsonb('preferences').notNull().default({}),
+    failedLoginCount: integer('failed_login_count').notNull().default(0),
+    lockedUntil: timestamp('locked_until', { withTimezone: true }),
+    lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+    lastActivityAt: timestamp('last_activity_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('apigrade_users_email_unique_idx').on(table.email),
+    index('apigrade_users_role_idx').on(table.role),
+    index('apigrade_users_status_idx').on(table.status),
+  ]
+);
+
+export const apigradeSessions = pgTable(
+  'apigrade_sessions',
+  {
+    id: text('id').primaryKey(),
+    tokenHash: text('token_hash').notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    scope: text('scope').notNull().default('user'),
+    userAgent: text('user_agent').notNull().default(''),
+    ipAddress: text('ip_address').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('apigrade_sessions_token_hash_idx').on(table.tokenHash),
+    index('apigrade_sessions_user_idx').on(table.userId),
+    index('apigrade_sessions_expires_idx').on(table.expiresAt),
+  ]
+);
+
+export const promoCodes = pgTable(
+  'promo_codes',
+  {
+    id: text('id').primaryKey(),
+    code: text('code').notNull(),
+    discountPercent: integer('discount_percent').notNull(),
+    maxUses: integer('max_uses').notNull().default(100),
+    usesCount: integer('uses_count').notNull().default(0),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    active: boolean('active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex('promo_codes_code_idx').on(table.code)]
+);
+
+export const billingInvoices = pgTable(
+  'billing_invoices',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull(),
+    planId: text('plan_id').notNull(),
+    planName: text('plan_name').notNull(),
+    amountEur: numeric('amount_eur', { precision: 10, scale: 2 }).notNull().default('0'),
+    promoCode: text('promo_code'),
+    status: text('status').notNull().default('pending'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('billing_invoices_user_idx').on(table.userId)]
+);
 
 export const primaryApis = pgTable(
   'primary_apis',
@@ -107,13 +210,18 @@ export const primaryApis = pgTable(
     id: text('id').primaryKey(),
     ownerId: text('owner_id').notNull(),
     name: text('name').notNull(),
+    description: text('description').notNull().default(''),
     baseUrl: text('base_url').notNull(),
     authType: text('auth_type').notNull().default('api_key'),
+    authHeaderName: text('auth_header_name').notNull().default('X-API-Key'),
     secretEncrypted: text('secret_encrypted').notNull().default(''),
+    webhookSigningSecretEncrypted: text('webhook_signing_secret_encrypted').notNull().default(''),
+    inboundWebhookToken: text('inbound_webhook_token').notNull().default(''),
     isManaged: boolean('is_managed').notNull().default(false),
     managedSlug: text('managed_slug'),
     status: text('status').notNull().default('active'),
     totalRequests: integer('total_requests').notNull().default(0),
+    totalLatencyMs: integer('total_latency_ms').notNull().default(0),
     metadata: jsonb('metadata').notNull().default({}),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -135,9 +243,15 @@ export const secondaryApis = pgTable(
     name: text('name').notNull(),
     slug: text('slug').notNull(),
     apiKeyHash: text('api_key_hash').notNull(),
+    keyPrefix: text('key_prefix').notNull().default(''),
     status: text('status').notNull().default('active'),
     rateLimitPerMin: integer('rate_limit_per_min').notNull().default(120),
+    subscribedEvents: jsonb('subscribed_events').notNull().default([]),
+    allowedMethods: jsonb('allowed_methods').notNull().default(['GET', 'POST']),
     totalRequests: integer('total_requests').notNull().default(0),
+    successCount: integer('success_count').notNull().default(0),
+    failureCount: integer('failure_count').notNull().default(0),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -145,6 +259,24 @@ export const secondaryApis = pgTable(
     uniqueIndex('secondary_apis_slug_idx').on(table.slug),
     index('secondary_apis_owner_idx').on(table.ownerId),
     index('secondary_apis_primary_idx').on(table.primaryApiId),
+  ]
+);
+
+export const apiKeyRecords = pgTable(
+  'api_key_records',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    secondaryApiId: text('secondary_api_id').references(() => secondaryApis.id, { onDelete: 'cascade' }),
+    keyPrefix: text('key_prefix').notNull(),
+    keyHash: text('key_hash').notNull(),
+    status: text('status').notNull().default('active'),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('api_key_records_hash_idx').on(table.keyHash),
+    index('api_key_records_owner_idx').on(table.ownerId),
   ]
 );
 
@@ -157,11 +289,18 @@ export const webhooks = pgTable(
     slug: text('slug').notNull(),
     direction: text('direction').notNull().default('inbound'),
     targetUrl: text('target_url').notNull().default(''),
+    ingestToken: text('ingest_token').notNull().default(''),
+    primaryApiId: text('primary_api_id'),
+    secondaryApiId: text('secondary_api_id'),
+    subscribedEvents: jsonb('subscribed_events').notNull().default(['*']),
     authType: text('auth_type').notNull().default('hmac'),
     signingSecretEncrypted: text('signing_secret_encrypted').notNull().default(''),
+    maxRetries: integer('max_retries').notNull().default(3),
+    retryBackoffMs: integer('retry_backoff_ms').notNull().default(1500),
     status: text('status').notNull().default('active'),
     deliveredCount: integer('delivered_count').notNull().default(0),
     failedCount: integer('failed_count').notNull().default(0),
+    lastTriggeredAt: timestamp('last_triggered_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -169,6 +308,21 @@ export const webhooks = pgTable(
     uniqueIndex('webhooks_slug_idx').on(table.slug),
     index('webhooks_owner_idx').on(table.ownerId),
   ]
+);
+
+export const eventDefinitions = pgTable(
+  'event_definitions',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id'),
+    eventName: text('event_name').notNull(),
+    category: text('category').notNull().default('Geral'),
+    description: text('description').notNull().default(''),
+    isSystem: boolean('is_system').notNull().default(false),
+    samplePayload: jsonb('sample_payload').notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('event_definitions_owner_idx').on(table.ownerId)]
 );
 
 export const deliveryLogs = pgTable(
@@ -179,17 +333,150 @@ export const deliveryLogs = pgTable(
     webhookId: text('webhook_id'),
     eventName: text('event_name').notNull(),
     idempotencyKey: text('idempotency_key').notNull(),
+    sourceType: text('source_type').notNull().default('webhook_ingest'),
+    targetUrl: text('target_url').notNull().default(''),
     status: text('status').notNull(),
     httpStatus: integer('http_status').notNull().default(0),
     latencyMs: integer('latency_ms').notNull().default(0),
+    attempts: integer('attempts').notNull().default(1),
+    maxAttempts: integer('max_attempts').notNull().default(3),
+    errorMessage: text('error_message'),
+    errorCategory: text('error_category'),
+    requestPayload: jsonb('request_payload').notNull().default({}),
+    responseBody: text('response_body').notNull().default(''),
+    nextRetryAt: timestamp('next_retry_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index('delivery_logs_owner_idx').on(table.ownerId),
+    index('delivery_logs_status_idx').on(table.status),
     index('delivery_logs_created_idx').on(table.createdAt),
     uniqueIndex('delivery_logs_owner_idemp_idx').on(table.ownerId, table.idempotencyKey, table.webhookId),
   ]
 );
+
+export const requestLogs = pgTable(
+  'request_logs',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    primaryApiId: text('primary_api_id').notNull(),
+    secondaryApiId: text('secondary_api_id').notNull(),
+    method: text('method').notNull(),
+    path: text('path').notNull(),
+    httpStatus: integer('http_status').notNull().default(0),
+    latencyMs: integer('latency_ms').notNull().default(0),
+    errorMessage: text('error_message'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('request_logs_owner_idx').on(table.ownerId),
+    index('request_logs_created_idx').on(table.createdAt),
+  ]
+);
+
+export const retryJobs = pgTable(
+  'retry_jobs',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    deliveryId: text('delivery_id').notNull(),
+    webhookId: text('webhook_id').notNull(),
+    attempt: integer('attempt').notNull().default(1),
+    maxAttempts: integer('max_attempts').notNull().default(3),
+    nextRetryAt: timestamp('next_retry_at', { withTimezone: true }).notNull(),
+    status: text('status').notNull().default('pending'),
+    lockedBy: text('locked_by'),
+    lockedAt: timestamp('locked_at', { withTimezone: true }),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('retry_jobs_due_idx').on(table.status, table.nextRetryAt),
+    index('retry_jobs_delivery_idx').on(table.deliveryId),
+  ]
+);
+
+export const idempotencyKeys = pgTable(
+  'idempotency_keys',
+  {
+    ownerId: text('owner_id').notNull(),
+    key: text('key').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.ownerId, table.key] }),
+    index('idempotency_keys_expires_idx').on(table.expiresAt),
+  ]
+);
+
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: text('id').primaryKey(),
+    title: text('title').notNull(),
+    message: text('message').notNull(),
+    kind: text('kind').notNull().default('notification'),
+    audience: text('audience').notNull().default('all'),
+    actionUrl: text('action_url'),
+    active: boolean('active').notNull().default(true),
+    startsAt: timestamp('starts_at', { withTimezone: true }),
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('notifications_active_idx').on(table.active)]
+);
+
+export const contentPages = pgTable(
+  'content_pages',
+  {
+    id: text('id').primaryKey(),
+    path: text('path').notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull().default(''),
+    metaDescription: text('meta_description').notNull().default(''),
+    published: boolean('published').notNull().default(false),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex('content_pages_path_idx').on(table.path)]
+);
+
+export const pageViews = pgTable(
+  'page_views',
+  {
+    id: text('id').primaryKey(),
+    path: text('path').notNull(),
+    visitorHash: text('visitor_hash').notNull(),
+    referrer: text('referrer').notNull().default(''),
+    userAgent: text('user_agent').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('page_views_created_idx').on(table.createdAt)]
+);
+
+export const supportTickets = pgTable(
+  'support_tickets',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    subject: text('subject').notNull(),
+    status: text('status').notNull().default('open'),
+    priority: text('priority').notNull().default('normal'),
+    metadata: jsonb('metadata').notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('support_tickets_owner_idx').on(table.ownerId)]
+);
+
+export const platformSettings = pgTable('platform_settings', {
+  id: text('id').primaryKey(), // 'default'
+  settings: jsonb('settings').notNull().default({}),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const consentRecords = pgTable(
   'consent_records',

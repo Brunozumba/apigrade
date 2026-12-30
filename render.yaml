@@ -11,6 +11,20 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: APP_ENV
+        value: production
+      - key: PERSISTENCE_MODE
+        value: postgres
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: BETTER_AUTH_SECRET
+        sync: false
+      - key: BETTER_AUTH_URL
+        sync: false
+      - key: STORAGE_PROVIDER
+        value: local
       - key: ALLOWED_ORIGINS
         sync: false
       - key: APP_URL

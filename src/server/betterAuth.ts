@@ -5,7 +5,7 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { fromNodeHeaders, toNodeHandler } from 'better-auth/node';
 import { betterAuthSchema } from '../db/schema.ts';
 import { getDb, isDatabaseConfigured } from '../db/index.ts';
-import { createSessionForUser, getBaseOrigin, getClientIp } from './authRoutes.ts';
+import { createSessionForUser, getBaseOrigin, getClientIp, verifyCsrf } from './authRoutes.ts';
 import { provisionStarterWorkspaceForUser } from './managedRuntime.ts';
 import { hashPassword } from './crypto.ts';
 import { DEFAULT_PLANS, store } from './store.ts';
@@ -96,7 +96,12 @@ function createBetterAuthInstance() {
 
 export function getBetterAuth() {
   if (!isBetterAuthConfigured()) return null;
-  const cacheKey = `${process.env['DATABASE_URL']}:${process.env['BETTER_AUTH_SECRET']?.length}:${process.env['BETTER_AUTH_URL']}`;
+  const secretHash = crypto
+    .createHash('sha256')
+    .update(process.env['BETTER_AUTH_SECRET'] ?? '')
+    .digest('hex')
+    .slice(0, 16);
+  const cacheKey = `${process.env['DATABASE_URL']}:${secretHash}:${process.env['BETTER_AUTH_URL'] ?? ''}`;
   if (!cachedAuth || cachedAuthKey !== cacheKey) {
     cachedAuth = createBetterAuthInstance();
     cachedAuthKey = cacheKey;
@@ -132,7 +137,7 @@ export function registerBetterAuthRoutes(app: Express): void {
   });
 
   // Secure server-side bridge: validates active Better Auth session and syncs the ApiGrade workspace user + starter kit
-  app.post('/api/auth/better-sync', async (req: Request, res: Response) => {
+  app.post('/api/auth/better-sync', verifyCsrf, async (req: Request, res: Response) => {
     const auth = getBetterAuth();
     if (!auth) {
       res.status(503).json({
@@ -160,7 +165,8 @@ export function registerBetterAuthRoutes(app: Express): void {
 
     if (!localUser) {
       isNewUser = true;
-      const freePlan = store.state.plans.find((p) => p.id === 'free') ?? DEFAULT_PLANS[0];
+      const starterPlan = store.state.plans.find((p) => p.id === 'starter') ?? DEFAULT_PLANS[0];
+      const freePlan = starterPlan;
       localUser = {
         id: `usr_${crypto.randomBytes(8).toString('hex')}`,
         fullName: displayName,
@@ -187,6 +193,7 @@ export function registerBetterAuthRoutes(app: Express): void {
           timezone: 'Africa/Luanda',
         },
         firebaseUid: null,
+        betterAuthUserId: sessionResult.user.id,
         failedLoginCount: 0,
         lockedUntil: null,
         createdAt: now,
@@ -201,6 +208,7 @@ export function registerBetterAuthRoutes(app: Express): void {
       });
       return;
     } else {
+      localUser.betterAuthUserId = sessionResult.user.id;
       localUser.lastLoginAt = now;
       localUser.lastActivityAt = now;
       if (sessionResult.user.emailVerified && !localUser.emailVerified) {

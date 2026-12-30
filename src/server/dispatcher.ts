@@ -11,6 +11,13 @@ import {
 import { calculateBackoffMs, matchesEventSubscription } from './engine.ts';
 import { executeManagedPrimaryApiRequest, findManagedPrimaryApi } from './managedRuntime.ts';
 import { store, type PrimaryApiInternal, type SecondaryApiInternal, type WebhookInternal } from './store.ts';
+import {
+  classifyOutboundError,
+  outboundCircuitBreaker,
+  type ProviderErrorCategory,
+} from './reliability.ts';
+import { logger } from './logger.ts';
+import { claimDueRetryJobsInPostgres, isDatabaseConfigured } from '../db/index.ts';
 
 export interface HttpProbeParams {
   url: string;
@@ -31,6 +38,7 @@ export interface HttpProbeResult {
   headers: Record<string, string>;
   bodyPreview: string;
   error?: string;
+  errorCategory?: ProviderErrorCategory;
 }
 
 function buildAuthHeaders(
@@ -99,6 +107,20 @@ export async function executeHttpProbe(params: HttpProbeParams): Promise<HttpPro
     init.body = params.payload;
   }
 
+  const circuitKey = `host:${urlCheck.url.host.toLowerCase()}`;
+  const circuitCheck = outboundCircuitBreaker.canExecute(circuitKey);
+  if (!circuitCheck.allowed) {
+    return {
+      ok: false,
+      httpStatus: 503,
+      latencyMs: 0,
+      headers: {},
+      bodyPreview: '',
+      error: `Provedor temporariamente em circuito aberto (${circuitKey}). Tente novamente em ${Math.ceil(circuitCheck.retryAfterMs / 1000)}s.`,
+      errorCategory: 'provider_unavailable',
+    };
+  }
+
   const startedAt = Date.now();
   try {
     const response = await safeExternalFetch(targetUrl.toString(), init, {
@@ -111,15 +133,36 @@ export async function executeHttpProbe(params: HttpProbeParams): Promise<HttpPro
       responseHeaders[key] = value;
     });
     const redactedText = String(redactSensitiveData(text)).slice(0, 2000);
+    if (response.ok) {
+      outboundCircuitBreaker.recordSuccess(circuitKey);
+      return {
+        ok: true,
+        httpStatus: response.status,
+        latencyMs,
+        headers: redactHeaders(responseHeaders),
+        bodyPreview: redactedText,
+      };
+    }
+    const category = classifyOutboundError({ httpStatus: response.status });
+    outboundCircuitBreaker.recordFailure(circuitKey, category);
     return {
-      ok: response.ok,
+      ok: false,
       httpStatus: response.status,
       latencyMs,
       headers: redactHeaders(responseHeaders),
       bodyPreview: redactedText,
+      error: `HTTP ${response.status}`,
+      errorCategory: category,
     };
   } catch (err) {
     const latencyMs = Date.now() - startedAt;
+    const category = classifyOutboundError({ error: err });
+    outboundCircuitBreaker.recordFailure(circuitKey, category);
+    logger.warn('Outbound HTTP probe failed', {
+      endpoint: urlCheck.url.host,
+      durationMs: latencyMs,
+      errorCategory: category,
+    });
     return {
       ok: false,
       httpStatus: 0,
@@ -127,6 +170,7 @@ export async function executeHttpProbe(params: HttpProbeParams): Promise<HttpPro
       headers: {},
       bodyPreview: '',
       error: err instanceof Error ? err.message : 'Falha de ligação ao servidor de destino.',
+      errorCategory: category,
     };
   }
 }
@@ -852,9 +896,23 @@ export async function processCronTick(nowMs = Date.now()): Promise<CronTickSumma
   let pollingTriggered = 0;
   let cleanedExpiredRecords = 0;
 
-  // 1. Process up to 15 due persistent retry jobs per tick (bounded to fit cron-job.org 30s timeout)
+  // 1. Process up to 15 due persistent retry jobs per tick (multi-instance claim when Postgres is active)
+  const workerId = `worker_${process.pid}_${crypto.randomBytes(4).toString('hex')}`;
+  let claimedIds: Set<string> | null = null;
+  if (isDatabaseConfigured()) {
+    try {
+      const ids = await claimDueRetryJobsInPostgres(workerId, 15);
+      claimedIds = new Set(ids);
+    } catch {
+      // Fallback to in-memory status guard only when Postgres retry table isn't migrated yet
+      claimedIds = null;
+    }
+  }
   const dueJobs = store.state.retryJobs
-    .filter((j) => j.status === 'pending' && Date.parse(j.nextRetryAt) <= nowMs)
+    .filter((j) => {
+      if (j.status !== 'pending' || Date.parse(j.nextRetryAt) > nowMs) return false;
+      return claimedIds ? claimedIds.has(j.id) : true;
+    })
     .slice(0, 15);
 
   for (const job of dueJobs) {
