@@ -13,6 +13,7 @@ import {
   verifyTotpCode,
 } from './crypto.ts';
 import { isAdminRole, SlidingWindowRateLimiter, validatePasswordStrength } from './engine.ts';
+import { provisionStarterWorkspaceForUser } from './managedRuntime.ts';
 import { DEFAULT_PLANS, store, type SessionInternal, type UserInternal } from './store.ts';
 
 export const USER_COOKIE_NAME = 'apigrade_session';
@@ -230,7 +231,7 @@ export function registerAuthRoutes(app: Express): void {
   });
 
   // Register new standard user (NEVER accepts role/admin fields from client)
-  app.post('/api/auth/register', verifyCsrf, (req, res) => {
+  app.post('/api/auth/register', verifyCsrf, async (req, res) => {
     const ip = getClientIp(req);
     const rate = authRateLimiter.check(`register:${ip}`, 15, 60_000);
     if (!rate.allowed) {
@@ -263,6 +264,7 @@ export function registerAuthRoutes(app: Express): void {
 
     const starter = store.state.plans.find((p) => p.id === 'starter') ?? DEFAULT_PLANS[0];
     const now = new Date().toISOString();
+    const autoActivate = !store.state.settings.smtpConfigured;
     const user: UserInternal = {
       id: `usr_${crypto.randomBytes(8).toString('hex')}`,
       fullName,
@@ -270,8 +272,8 @@ export function registerAuthRoutes(app: Express): void {
       passwordHash: hashPassword(password),
       avatarUrl: null,
       role: 'user',
-      status: 'pending',
-      emailVerified: false,
+      status: autoActivate ? 'active' : 'pending',
+      emailVerified: autoActivate,
       twoFactorEnabled: false,
       twoFactorSecretEncrypted: null,
       planId: starter.id,
@@ -297,13 +299,20 @@ export function registerAuthRoutes(app: Express): void {
     store.state.users.push(user);
 
     const rawVerifyToken = generateOpaqueToken(24);
-    store.state.verificationTokens.push({
-      tokenHash: hashToken(rawVerifyToken),
-      userId: user.id,
-      expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24).toISOString(),
-      usedAt: null,
-      createdAt: now,
-    });
+    if (!autoActivate) {
+      store.state.verificationTokens.push({
+        tokenHash: hashToken(rawVerifyToken),
+        userId: user.id,
+        expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24).toISOString(),
+        usedAt: null,
+        createdAt: now,
+      });
+    }
+
+    const origin = getBaseOrigin(req);
+
+    // Automatically generate starter Base URL, Primary API, Secondary API, and HMAC Webhook — and run live conformity tests
+    const onboardingBundle = await provisionStarterWorkspaceForUser(user, origin, ip);
 
     store.addAudit({
       actorId: user.id,
@@ -313,17 +322,30 @@ export function registerAuthRoutes(app: Express): void {
       action: 'auth.register',
       targetType: 'user',
       targetId: user.id,
-      metadata: { emailVerified: false },
+      metadata: {
+        emailVerified: user.emailVerified,
+        autoProvisioned: true,
+        primaryApiId: onboardingBundle.primaryApi.id,
+        secondaryApiId: onboardingBundle.secondaryApi.id,
+        webhookId: onboardingBundle.webhook.id,
+      },
       ipAddress: ip,
     });
 
-    const origin = getBaseOrigin(req);
+    if (autoActivate) {
+      createSessionForUser(req, res, user, 'user');
+    }
+
     const registerPayload: Record<string, unknown> = {
-      message: 'Conta criada com sucesso. Confirme o seu endereço de e-mail para activar a conta.',
+      message: autoActivate
+        ? 'Conta criada! A sua API Principal, API Secundária, Webhook HMAC e URL Base já foram gerados e testados.'
+        : 'Conta criada! A sua API e Webhook iniciais foram preparados. Confirme o seu e-mail para activar o acesso.',
       user: store.toPublicUser(user),
+      autoAuthenticated: autoActivate,
       smtpDelivered: store.state.settings.smtpConfigured,
+      onboardingBundle,
     };
-    if (!store.state.settings.smtpConfigured) {
+    if (!autoActivate) {
       registerPayload.verificationToken = rawVerifyToken;
       registerPayload.verificationPreviewUrl = `${origin}/verify-email?token=${encodeURIComponent(rawVerifyToken)}`;
     }

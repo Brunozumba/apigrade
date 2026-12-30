@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
-import type { UserPublic } from './shared/types';
+import type { OnboardingProvisionBundle, UserPublic } from './shared/types';
 import { apiRequest } from './lib/apiClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthViews } from './components/AuthViews';
 import { UserWorkspace } from './components/UserWorkspace';
 import { AdminConsole, AdminLoginView } from './components/AdminConsole';
 import { UserCommunications } from './components/UserCommunications';
-import { LockKeyhole } from 'lucide-react';
+import { LockKeyhole, Cookie } from 'lucide-react';
 import { CmsPageView } from './components/CmsPageView';
+import { CookieConsentBanner } from './components/CookieConsentBanner';
+import { PWAInstallButton } from './components/PWAInstallButton';
 
 function getPathInfo() {
   const path = window.location.pathname;
@@ -19,6 +21,7 @@ export default function App() {
   const [route, setRoute] = useState(() => getPathInfo().path);
   const [queryToken, setQueryToken] = useState(() => getPathInfo().token);
   const [user, setUser] = useState<UserPublic | null>(null);
+  const [onboardingBundle, setOnboardingBundle] = useState<OnboardingProvisionBundle | null>(null);
   const [admin, setAdmin] = useState<UserPublic | null>(null);
   const [bootstrapping, setBootstrapping] = useState(true);
 
@@ -64,6 +67,55 @@ export default function App() {
   }, [route]);
 
   useEffect(() => {
+    const isPrivate =
+      route.startsWith('/admin') ||
+      route.startsWith('/dashboard') ||
+      route.startsWith('/verify-email') ||
+      route.startsWith('/reset-password');
+
+    let robotsMeta = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+    if (!robotsMeta) {
+      robotsMeta = document.createElement('meta');
+      robotsMeta.name = 'robots';
+      document.head.appendChild(robotsMeta);
+    }
+    robotsMeta.content = isPrivate ? 'noindex, nofollow' : 'index, follow';
+
+    let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonical) {
+      canonical = document.createElement('link');
+      canonical.rel = 'canonical';
+      document.head.appendChild(canonical);
+    }
+    canonical.href = `${window.location.origin}${route === '/' ? '/' : route}`;
+
+    const absoluteUrl = canonical.href;
+    for (const lang of ['pt', 'pt-PT', 'pt-AO', 'x-default']) {
+      let alt = document.querySelector<HTMLLinkElement>(`link[rel="alternate"][hreflang="${lang}"]`);
+      if (!alt) {
+        alt = document.createElement('link');
+        alt.rel = 'alternate';
+        alt.hreflang = lang;
+        document.head.appendChild(alt);
+      }
+      alt.href = absoluteUrl;
+    }
+
+    const routeTitles: Record<string, string> = {
+      '/': 'ApiGrade — Gestão Segura de APIs, Webhooks e Eventos',
+      '/login': 'Entrar ou Criar Conta — ApiGrade',
+      '/dashboard': 'Painel do Utilizador — ApiGrade',
+      '/admin': 'Consola Administrativa — ApiGrade',
+      '/admin/login': 'Acesso Administrativo — ApiGrade',
+      '/privacidade': 'Política de Privacidade — ApiGrade',
+      '/termos': 'Termos de Utilização — ApiGrade',
+      '/cookies': 'Política de Cookies — ApiGrade',
+      '/sobre': 'Sobre o ApiGrade — Plataforma de APIs e Webhooks',
+    };
+    document.title = routeTitles[route] ?? 'ApiGrade — Gestão Segura de APIs, Webhooks e Eventos';
+  }, [route]);
+
+  useEffect(() => {
     void apiRequest('/api/public/track-view', { method: 'POST', body: { path: route, referrer: document.referrer } }).catch(() => undefined);
   }, [route]);
 
@@ -74,6 +126,7 @@ export default function App() {
       // ignore
     }
     setUser(null);
+    setOnboardingBundle(null);
     navigate('/login');
   };
 
@@ -89,48 +142,85 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      {bootstrapping ? (
-        <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
-          <div className="text-sm text-slate-500">A carregar ApiGrade...</div>
-        </div>
-      ) : route.startsWith('/admin') ? (
-        admin ? (
-          <AdminConsole
-            admin={admin}
-            onLogout={handleAdminLogout}
-            onBackToApp={() => navigate('/dashboard')}
-          />
-        ) : (
-          <AdminLoginView
-            onAdminAuthenticated={(adm) => {
-              setAdmin(adm);
-              navigate('/admin');
-            }}
-            onBackToApp={() => navigate('/login')}
-          />
-        )
-      ) : (
-        <CmsPageView path={route} fallback={
-          user ? (
-            <>
-              <UserWorkspace user={user} onUserUpdated={setUser} onLogout={handleUserLogout} />
-              <UserCommunications />
-              <footer className="fixed bottom-0 right-0 z-30 p-2" aria-label="Rodapé">
-                <button type="button" onClick={() => navigate('/admin/login')} aria-label="Acesso administrativo" title="Acesso administrativo" className="rounded-full border border-slate-200 bg-white/90 p-2 text-slate-400 shadow-sm hover:text-slate-700">
-                  <LockKeyhole className="h-4 w-4" />
-                </button>
-              </footer>
-            </>
+      <div id="main-content" tabIndex={-1} className="outline-none">
+        {bootstrapping ? (
+          <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
+            <div className="text-sm text-slate-500">A carregar ApiGrade...</div>
+          </div>
+        ) : route.startsWith('/admin') ? (
+          admin ? (
+            <AdminConsole
+              admin={admin}
+              onLogout={handleAdminLogout}
+              onBackToApp={() => navigate('/dashboard')}
+            />
           ) : (
-            <AuthViews
-              initialMode={route === '/verify-email' ? 'verify' : route === '/reset-password' ? 'reset' : 'login'}
-              initialToken={queryToken}
-              onAuthenticated={(u) => { setUser(u); navigate('/dashboard'); }}
-              onNavigateAdmin={() => navigate('/admin/login')}
+            <AdminLoginView
+              onAdminAuthenticated={(adm) => {
+                setAdmin(adm);
+                navigate('/admin');
+              }}
+              onBackToApp={() => navigate('/login')}
             />
           )
-        } />
-      )}
+        ) : (
+          <CmsPageView path={route} fallback={
+            user ? (
+              <>
+                <UserWorkspace
+                  user={user}
+                  onboardingBundle={onboardingBundle}
+                  onDismissOnboarding={() => setOnboardingBundle(null)}
+                  onUserUpdated={setUser}
+                  onLogout={handleUserLogout}
+                />
+                <UserCommunications />
+                <footer className="fixed bottom-0 right-0 z-30 flex items-center gap-1.5 p-2" aria-label="Rodapé">
+                  <PWAInstallButton />
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new Event('apigrade:open-cookie-prefs'))}
+                    aria-label="Preferências de cookies"
+                    title="Preferências de cookies"
+                    className="rounded-full border border-slate-200 bg-white/90 p-2 text-slate-400 shadow-sm hover:text-slate-700"
+                  >
+                    <Cookie className="h-4 w-4" />
+                  </button>
+                  <button type="button" onClick={() => navigate('/admin/login')} aria-label="Acesso administrativo" title="Acesso administrativo" className="rounded-full border border-slate-200 bg-white/90 p-2 text-slate-400 shadow-sm hover:text-slate-700">
+                    <LockKeyhole className="h-4 w-4" />
+                  </button>
+                </footer>
+              </>
+            ) : (
+              <>
+                <AuthViews
+                  initialMode={route === '/verify-email' ? 'verify' : route === '/reset-password' ? 'reset' : 'login'}
+                  initialToken={queryToken}
+                  onAuthenticated={(u, bundle) => {
+                    setUser(u);
+                    if (bundle) setOnboardingBundle(bundle);
+                    navigate('/dashboard');
+                  }}
+                  onNavigateAdmin={() => navigate('/admin/login')}
+                />
+                <footer className="fixed bottom-0 right-0 z-30 flex items-center gap-1.5 p-2" aria-label="Rodapé">
+                  <PWAInstallButton />
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new Event('apigrade:open-cookie-prefs'))}
+                    aria-label="Preferências de cookies"
+                    title="Preferências de cookies"
+                    className="rounded-full border border-slate-200 bg-white/90 p-2 text-slate-400 shadow-sm hover:text-slate-700"
+                  >
+                    <Cookie className="h-4 w-4" />
+                  </button>
+                </footer>
+              </>
+            )
+          } />
+        )}
+      </div>
+      <CookieConsentBanner />
     </ErrorBoundary>
   );
 }

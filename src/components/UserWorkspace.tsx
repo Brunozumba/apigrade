@@ -22,6 +22,7 @@ import type {
   DashboardMetrics,
   DeliveryLogPublic,
   EventDefinitionPublic,
+  OnboardingProvisionBundle,
   PrimaryApiPublic,
   RequestLogPublic,
   SecondaryApiPublic,
@@ -43,6 +44,8 @@ import {
 
 interface UserWorkspaceProps {
   user: UserPublic;
+  onboardingBundle?: OnboardingProvisionBundle | null;
+  onDismissOnboarding?: () => void;
   onUserUpdated: (user: UserPublic) => void;
   onLogout: () => void;
 }
@@ -80,6 +83,8 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ 
 
 export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
   user,
+  onboardingBundle = null,
+  onDismissOnboarding,
   onUserUpdated,
   onLogout,
 }) => {
@@ -275,8 +280,12 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
           {(activeTab === 'dashboard' || activeTab === 'stats') && (
             <DashboardOverview
               metrics={metrics}
+              primaryApis={primaryApis}
               secondaryApis={secondaryApis}
+              webhooks={webhooks}
               baseUrls={baseUrls}
+              onboardingBundle={onboardingBundle}
+              onDismissOnboarding={onDismissOnboarding}
               loading={loading}
               onRefresh={refreshData}
               onNavigate={(t) => setActiveTab(t as NavTab)}

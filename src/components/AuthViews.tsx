@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, CheckCircle2, KeyRound, Lock, LockKeyhole, Mail, ShieldCheck, Webhook } from 'lucide-react';
-import type { UserPublic } from '../shared/types';
+import type { OnboardingProvisionBundle, UserPublic } from '../shared/types';
 import { apiRequest, ApiError } from '../lib/apiClient';
+import { authClient } from '../lib/authClient';
+import { trackConversionEvent } from '../lib/analytics';
 
 interface AuthViewsProps {
   initialMode?: 'login' | 'register' | 'recover' | 'verify' | 'reset';
   initialToken?: string;
-  onAuthenticated: (user: UserPublic) => void;
+  onAuthenticated: (user: UserPublic, onboardingBundle?: OnboardingProvisionBundle | null) => void;
   onNavigateAdmin: () => void;
 }
 
@@ -22,6 +24,7 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
   const [password, setPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [requires2fa, setRequires2fa] = useState(false);
+  const [betterAuthActive, setBetterAuthActive] = useState(false);
 
   const [tokenInput, setTokenInput] = useState(initialToken);
   const [newPassword, setNewPassword] = useState('');
@@ -37,12 +40,33 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
     if (initialToken) setTokenInput(initialToken);
   }, [initialMode, initialToken]);
 
+  useEffect(() => {
+    void apiRequest<{ betterAuthConfigured?: boolean }>('/api/auth/providers')
+      .then((res) => setBetterAuthActive(Boolean(res.betterAuthConfigured)))
+      .catch(() => setBetterAuthActive(false));
+  }, []);
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setNotice(null);
     setLoading(true);
     try {
+      if (betterAuthActive && !requires2fa) {
+        const baRes = await authClient.signIn.email({ email, password });
+        if (baRes.error) {
+          setError(baRes.error.message || 'Credenciais inválidas.');
+          return;
+        }
+        const synced = await apiRequest<{ user: UserPublic; onboardingBundle?: OnboardingProvisionBundle | null }>(
+          '/api/auth/better-sync',
+          { method: 'POST' }
+        );
+        trackConversionEvent('login', { method: 'better_auth' });
+        onAuthenticated(synced.user, synced.onboardingBundle ?? null);
+        return;
+      }
+
       const res = await apiRequest<{ user?: UserPublic; requires2fa?: boolean; message?: string }>(
         '/api/auth/login',
         {
@@ -54,6 +78,7 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
         setRequires2fa(true);
         setNotice(res.message || 'Introduza o código de 6 dígitos da sua aplicação 2FA.');
       } else if (res.user) {
+        trackConversionEvent('login', { method: 'native' });
         onAuthenticated(res.user);
       }
     } catch (err) {
@@ -78,14 +103,41 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
         return;
       }
 
+      if (betterAuthActive) {
+        const baRes = await authClient.signUp.email({
+          name: fullName.trim(),
+          email: email.trim(),
+          password,
+        });
+        if (baRes.error) {
+          setError(baRes.error.message || 'Não foi possível criar a conta.');
+          return;
+        }
+        const synced = await apiRequest<{ user: UserPublic; onboardingBundle?: OnboardingProvisionBundle | null }>(
+          '/api/auth/better-sync',
+          { method: 'POST' }
+        );
+        trackConversionEvent('sign_up', { method: 'better_auth' });
+        onAuthenticated(synced.user, synced.onboardingBundle ?? null);
+        return;
+      }
+
       const res = await apiRequest<{
         message: string;
         user?: UserPublic;
+        autoAuthenticated?: boolean;
         verificationToken?: string;
+        onboardingBundle?: OnboardingProvisionBundle;
       }>('/api/auth/register', {
         method: 'POST',
         body: { fullName, email, password },
       });
+
+      if (res.autoAuthenticated && res.user) {
+        trackConversionEvent('sign_up', { method: 'native' });
+        onAuthenticated(res.user, res.onboardingBundle ?? null);
+        return;
+      }
 
       setNotice(res.message);
       if (res.verificationToken) {
@@ -496,8 +548,11 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
                   disabled={loading}
                   className="w-full py-2.5 px-4 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg transition-colors"
                 >
-                  {loading ? 'A criar conta...' : 'Criar Conta Gratuita'}
+                  {loading ? 'A criar conta e testar API + Webhook...' : 'Criar Conta e Gerar Minha API + Webhook'}
                 </button>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Ao concluir o cadastro, geramos e testamos automaticamente o seu URL Base, 1 API funcional e 1 Webhook seguro com assinatura HMAC.
+                </p>
               </form>
             )}
 

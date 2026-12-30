@@ -13,6 +13,7 @@ export const GeneratedBaseUrlsBar: React.FC<GeneratedBaseUrlsBarProps> = ({
   title = 'URLs Base Gerados pelo Sistema',
 }) => {
   const [copiedKey, setCopiedKey] = useState<'api' | 'webhook' | null>(null);
+  const isPrivatePreview = /^https?:\/\/ais-dev-/i.test(baseUrls.webhookReceiveBaseUrl || baseUrls.origin || '');
 
   const handleCopy = async (key: 'api' | 'webhook', value: string) => {
     await copyToClipboard(value);
@@ -29,10 +30,28 @@ export const GeneratedBaseUrlsBar: React.FC<GeneratedBaseUrlsBarProps> = ({
         <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
           {title}
         </h2>
-        <span className="text-[11px] font-mono text-emerald-700">
-          Endpoints HTTPS activos em produção
+        <span
+          className={`text-[11px] font-mono ${
+            isPrivatePreview ? 'text-amber-700' : 'text-emerald-700'
+          }`}
+        >
+          {isPrivatePreview
+            ? 'Pré-visualização privada (ais-dev)'
+            : 'Endpoints HTTPS activos'}
         </span>
       </div>
+
+      {isPrivatePreview && (
+        <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 leading-relaxed">
+          <strong>Atenção para webhooks externos (ex.: MoMenu / paguei.ao):</strong> o endereço{' '}
+          <code className="font-mono">ais-dev-...</code> é privado da pré-visualização e devolve{' '}
+          <strong>HTTP 302</strong> a servidores externos. Para receber eventos reais, publique a
+          aplicação (ou configure <code className="font-mono">PUBLIC_WEBHOOK_ORIGIN</code> /{' '}
+          <code className="font-mono">APP_URL</code> com um domínio público HTTPS) e cole sempre o{' '}
+          <strong>URL completo</strong> (<code className="font-mono">/webhooks/seu-slug</code>), nunca apenas{' '}
+          <code className="font-mono">/webhooks</code>.
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {/* Generated API Base URL */}
@@ -73,7 +92,7 @@ export const GeneratedBaseUrlsBar: React.FC<GeneratedBaseUrlsBarProps> = ({
           <div className="min-w-0 flex-1 space-y-0.5">
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
               <Webhook className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
-              <span>URL Base do Webhook Gerado</span>
+              <span>Prefixo Base de Webhooks (adicione /slug)</span>
             </div>
             <code
               className="block font-mono text-xs font-medium text-slate-900 truncate"
@@ -81,6 +100,9 @@ export const GeneratedBaseUrlsBar: React.FC<GeneratedBaseUrlsBarProps> = ({
             >
               {baseUrls.webhookReceiveBaseUrl}
             </code>
+            <p className="text-[11px] text-slate-500">
+              Copie o URL completo <code className="font-mono">/webhooks/seu-slug</code> em Webhooks.
+            </p>
           </div>
           <button
             type="button"

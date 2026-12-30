@@ -10,7 +10,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { PrimaryApiPublic, SecondaryApiPublic, WorkspaceBaseUrls } from '../shared/types';
+import type {
+  ConformityTestReport,
+  PrimaryApiPublic,
+  SecondaryApiPublic,
+  WebhookPublic,
+  WorkspaceBaseUrls,
+} from '../shared/types';
 import { apiRequest, ApiError, copyToClipboard, formatDateTime } from '../lib/apiClient';
 import { GeneratedBaseUrlsBar } from './GeneratedBaseUrlsBar';
 
@@ -43,12 +49,22 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
   const [namePrefix, setNamePrefix] = useState('');
   const [selectedEvents, setSelectedEvents] = useState<string[]>(['payment.created', 'payment.success']);
   const [rateLimitPerMin, setRateLimitPerMin] = useState(120);
+  const [alsoCreateWebhooks, setAlsoCreateWebhooks] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
+  const [lastPreflight, setLastPreflight] = useState<ConformityTestReport | null>(null);
 
   // One-time revealed keys vault after generation or rotation
   const [revealedKeys, setRevealedKeys] = useState<
-    Array<{ name: string; endpointUrl: string; webhookUrl: string; plainApiKey: string }>
+    Array<{
+      name: string;
+      endpointUrl: string;
+      webhookUrl: string;
+      plainApiKey: string;
+      plainWebhookSecret?: string;
+      apiConformity?: ConformityTestReport;
+      webhookConformity?: ConformityTestReport;
+    }>
   >([]);
 
   // Live gateway test drawer
@@ -100,7 +116,15 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
     setGenError(null);
     try {
       const res = await apiRequest<{
-        created: Array<{ secondaryApi: SecondaryApiPublic; plainApiKey: string }>;
+        preflight?: ConformityTestReport;
+        created: Array<{
+          secondaryApi: SecondaryApiPublic;
+          plainApiKey: string;
+          apiConformity?: ConformityTestReport;
+          pairedWebhook?: WebhookPublic;
+          plainWebhookSecret?: string;
+          webhookConformity?: ConformityTestReport;
+        }>;
       }>(`/api/primary-apis/${selectedPrimaryId}/generate-secondary`, {
         method: 'POST',
         body: {
@@ -108,14 +132,19 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
           namePrefix: namePrefix.trim() || undefined,
           subscribedEvents: selectedEvents,
           rateLimitPerMin,
+          alsoCreateWebhooks,
         },
       });
+      setLastPreflight(res.preflight ?? null);
       setRevealedKeys(
         res.created.map((c) => ({
           name: c.secondaryApi.name,
           endpointUrl: c.secondaryApi.apiBaseUrl || c.secondaryApi.endpointUrl,
-          webhookUrl: c.secondaryApi.generatedWebhookUrl || c.secondaryApi.webhookUrl,
+          webhookUrl: c.pairedWebhook?.brandedWebhookUrl || c.secondaryApi.generatedWebhookUrl || c.secondaryApi.webhookUrl,
           plainApiKey: c.plainApiKey,
+          plainWebhookSecret: c.plainWebhookSecret,
+          apiConformity: c.apiConformity,
+          webhookConformity: c.webhookConformity,
         }))
       );
       setGeneratorOpen(false);
@@ -219,15 +248,23 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2 className="text-sm font-semibold text-white">
-                APIs, Webhooks e Chaves Gerados (Apresentação Única)
+                APIs, Webhooks e Chaves Gerados &amp; Testados (Apresentação Única)
               </h2>
               <p className="text-xs text-slate-300 mt-0.5">
-                Guarde estas chaves agora. Por segurança, o ApiGrade armazena apenas o hash SHA-256 e não voltará a mostrar o texto completo.
+                Guarde estas chaves agora. Cada API e Webhook gerados passaram por verificação automática de segurança e funcionamento.
               </p>
+              {lastPreflight && (
+                <div className={`mt-1.5 text-[11px] font-mono ${lastPreflight.ok ? 'text-emerald-300' : 'text-amber-300'}`}>
+                  Pré-teste da API Principal: {lastPreflight.ok ? 'APROVADO' : 'AVISO'} · HTTP {lastPreflight.httpStatus || 'ERR'} · {lastPreflight.latencyMs} ms
+                </div>
+              )}
             </div>
             <button
               type="button"
-              onClick={() => setRevealedKeys([])}
+              onClick={() => {
+                setRevealedKeys([]);
+                setLastPreflight(null);
+              }}
               aria-label="Fechar cofre de chaves"
               className="text-slate-400 hover:text-white"
             >
@@ -241,7 +278,19 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                 className="p-3 bg-slate-800/80 border border-slate-700 rounded-lg space-y-2 text-xs"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-medium text-white">{item.name}</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-white">{item.name}</span>
+                    {item.apiConformity && (
+                      <span className={`font-mono text-[11px] ${item.apiConformity.ok ? 'text-emerald-300' : 'text-amber-300'}`}>
+                        API {item.apiConformity.ok ? 'OK' : 'AVISO'} (HTTP {item.apiConformity.httpStatus} · {item.apiConformity.latencyMs} ms)
+                      </span>
+                    )}
+                    {item.webhookConformity && (
+                      <span className={`font-mono text-[11px] ${item.webhookConformity.ok ? 'text-emerald-300' : 'text-amber-300'}`}>
+                        · WH {item.webhookConformity.ok ? 'OK' : 'AVISO'} (HTTP {item.webhookConformity.httpStatus} · {item.webhookConformity.latencyMs} ms)
+                      </span>
+                    )}
+                  </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -267,6 +316,16 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                       {copiedValue === item.plainApiKey ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                       <span>{copiedValue === item.plainApiKey ? 'Copiado' : 'Copiar Key'}</span>
                     </button>
+                    {item.plainWebhookSecret && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(item.plainWebhookSecret!)}
+                        className="px-2.5 py-1 bg-indigo-700 hover:bg-indigo-600 rounded text-white flex items-center gap-1"
+                      >
+                        {copiedValue === item.plainWebhookSecret ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedValue === item.plainWebhookSecret ? 'Copiado' : 'Segredo WH'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-2 font-mono text-[11px]">
@@ -398,6 +457,11 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                       <span className={sec.status === 'active' ? 'text-emerald-700' : 'text-slate-500'}>
                         {sec.status === 'active' ? 'Activa' : 'Inactiva'}
                       </span>
+                      {sec.lastTestStatus && (
+                        <div className={`text-[11px] font-mono tabular-nums mt-0.5 ${sec.lastTestStatus === 'passed' ? 'text-emerald-700' : 'text-amber-700'}`}>
+                          {sec.lastTestStatus === 'passed' ? `OK · HTTP ${sec.lastTestHttpStatus ?? 200}` : `Aviso · HTTP ${sec.lastTestHttpStatus ?? 0}`}
+                        </div>
+                      )}
                       <div className="text-[11px] font-normal text-slate-400 mt-0.5">
                         {sec.lastUsedAt ? formatDateTime(sec.lastUsedAt) : 'Sem chamadas'}
                       </div>
@@ -618,6 +682,21 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                 </div>
               </div>
 
+              <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={alsoCreateWebhooks}
+                  onChange={(e) => setAlsoCreateWebhooks(e.target.checked)}
+                  className="mt-0.5 accent-[#1D4ED8]"
+                />
+                <span>
+                  <strong className="font-semibold text-slate-900">Gerar também 1 Webhook HMAC activo por API</strong>
+                  <span className="block text-[11px] text-slate-500 mt-0.5">
+                    Cada API secundária fica pareada a um Webhook testado automaticamente antes e depois da geração.
+                  </span>
+                </span>
+              </label>
+
               <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
                 <button
                   type="button"
@@ -631,7 +710,11 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                   disabled={generating}
                   className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg"
                 >
-                  {generating ? 'A gerar...' : `Gerar ${count} API(s) Secundária(s)`}
+                  {generating
+                    ? 'A pré-testar e gerar...'
+                    : alsoCreateWebhooks
+                      ? `Gerar ${count} API(s) + ${count} Webhook(s)`
+                      : `Gerar ${count} API(s) Secundária(s)`}
                 </button>
               </div>
             </form>

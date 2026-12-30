@@ -18,6 +18,7 @@ import {
 import type {
   AuditLogPublic,
   DeliveryLogPublic,
+  EndpointInspectionResult,
   EventDefinitionPublic,
   HttpMethod,
   PrimaryApiPublic,
@@ -70,7 +71,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [customHeadersText, setCustomHeadersText] = useState('{}');
   const [authSecret, setAuthSecret] = useState('');
   const [authHeaderName, setAuthHeaderName] = useState('X-API-Key');
-  const [discovery, setDiscovery] = useState<{ reachable: boolean; probeMethod: string; httpStatus: number; latencyMs: number; methods: string[]; methodsDetected: boolean; auth: string; authChallenge: string | null; contentType: string | null; redirectUrl: string | null; warning: string | null; note: string } | null>(null);
+  const [discovery, setDiscovery] = useState<EndpointInspectionResult | null>(null);
   const [discovering, setDiscovering] = useState(false);
   const [subscribedEvents, setSubscribedEvents] = useState<string[]>(['payment.created', 'payment.success']);
   const [maxRetries, setMaxRetries] = useState(3);
@@ -169,24 +170,25 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     setDiscovery(null);
     setError(null);
     try {
-      const result = await apiRequest<NonNullable<typeof discovery>>('/api/webhooks/discover', {
+      const result = await apiRequest<EndpointInspectionResult>('/api/webhooks/discover', {
         method: 'POST',
         body: { url: targetUrl.trim() },
       });
       setDiscovery(result);
-      if (!result.methodsDetected) {
-        // The endpoint did not publish an Allow header; keep the current user selection.
-      } else if (result.methods.includes(httpMethod)) {
-        // Keep the user's current choice when the server supports it.
-      } else if (result.methods.includes('POST')) {
-        setHttpMethod('POST');
-      } else if (result.methods.length) {
-        setHttpMethod(result.methods[0] as typeof httpMethod);
+      if (result.normalizedUrl) setTargetUrl(result.normalizedUrl);
+      if (result.methodsDetected) {
+        if (result.methods.includes('POST')) setHttpMethod('POST');
+        else if (result.methods.length) setHttpMethod(result.methods[0]);
       }
-      if (result.auth === 'bearer') setAuthType('bearer');
-      if (result.auth === 'basic') setAuthType('basic');
+      if (result.auth === 'bearer' || result.auth === 'basic' || result.auth === 'api_key' || result.auth === 'hmac' || result.auth === 'none') {
+        setAuthType(result.auth);
+      }
+      if (result.authHeaderName) setAuthHeaderName(result.authHeaderName);
+      if (result.suggestedEvents.length > 0) {
+        setSubscribedEvents(result.suggestedEvents.slice(0, 4));
+      }
       if (!name.trim()) {
-        try { setName(new URL(targetUrl).hostname); } catch { /* user can enter a name manually */ }
+        setName(result.suggestedName || new URL(result.normalizedUrl).hostname);
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Não foi possível detectar o endpoint.');
@@ -693,6 +695,12 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                         </span>
                       </div>
 
+                      {wh.lastTestStatus === 'failed' && wh.lastTestError && (
+                        <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-[11px] text-red-800 leading-relaxed">
+                          {wh.lastTestError}
+                        </div>
+                      )}
+
                       {/* Generated Webhook & API Base URLs */}
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
@@ -1160,15 +1168,27 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                       {discovering ? 'A detectar capacidades...' : 'Detectar automaticamente método, segurança e resposta'}
                     </button>
                     {discovery && (
-                      <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] space-y-1">
-                        <div className="font-semibold text-slate-800">{discovery.reachable ? `Endpoint respondeu HTTP ${discovery.httpStatus}` : 'Não foi possível confirmar a disponibilidade'} · {discovery.latencyMs} ms</div>
-                        <div>{discovery.methodsDetected ? 'Métodos anunciados:' : 'Métodos comuns sugeridos (não confirmados):'} <span className="font-mono">{discovery.methods.join(', ')}</span></div>
-                        <div>Autenticação anunciada: <span className="font-mono">{discovery.auth}</span></div>
-                        {discovery.authChallenge && <div>Desafio: <code>{discovery.authChallenge}</code></div>}
-                        {discovery.contentType && <div>Resposta: <code>{discovery.contentType}</code></div>}
-                        {discovery.redirectUrl && <div className="break-all">Redirecciona para: <code>{discovery.redirectUrl}</code></div>}
+                      <div className="p-3 rounded-lg border border-blue-200 bg-blue-50/60 text-[11px] space-y-1.5">
+                        <div className="flex items-center justify-between font-semibold text-slate-900">
+                          <span>{discovery.reachable ? `Endpoint respondeu HTTP ${discovery.httpStatus}` : 'Não foi possível confirmar a disponibilidade'}</span>
+                          <span className="font-mono tabular-nums text-slate-600">{discovery.latencyMs} ms</span>
+                        </div>
+                        <div>Métodos: <span className="font-mono">{discovery.methods.join(', ')}</span></div>
+                        <div>Segurança: <span className="font-mono">{discovery.auth.toUpperCase()} ({discovery.authHeaderName})</span></div>
+                        {discovery.signatureHeaderName && <div>Assinatura detectada: <code className="font-mono">{discovery.signatureHeaderName}</code></div>}
+                        {discovery.contentType && <div>Formato: <code className="font-mono">{discovery.contentType}</code></div>}
+                        {discovery.redirectUrl && <div className="break-all">Redirecciona para: <code className="font-mono">{discovery.redirectUrl}</code></div>}
+                        {discovery.conformityChecks.length > 0 && (
+                          <ul className="pt-1 border-t border-blue-200/70 space-y-0.5">
+                            {discovery.conformityChecks.map((chk, idx) => (
+                              <li key={idx} className="flex items-start gap-1.5">
+                                <span className={chk.ok ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'}>{chk.ok ? '✓' : '!'}</span>
+                                <span>{chk.label}: {chk.detail}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                         {discovery.warning && <div className="text-amber-700">{discovery.warning}</div>}
-                        <div className="text-slate-500">{discovery.note}</div>
                       </div>
                     )}
                   </div>

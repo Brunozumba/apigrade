@@ -16,7 +16,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { HttpMethod, PrimaryApiPublic, PrimaryAuthType, WorkspaceBaseUrls } from '../shared/types';
+import type {
+  ConformityTestReport,
+  EndpointInspectionResult,
+  HttpMethod,
+  PrimaryApiPublic,
+  PrimaryAuthType,
+  WorkspaceBaseUrls,
+} from '../shared/types';
 import { apiRequest, ApiError, copyToClipboard, formatDateTime } from '../lib/apiClient';
 import { GeneratedBaseUrlsBar } from './GeneratedBaseUrlsBar';
 import { SectionGuideBanner, TermHelp } from './GlossaryAndHelp';
@@ -47,6 +54,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   // Form state
+  const [createMode, setCreateMode] = useState<'external' | 'managed'>('external');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
@@ -59,18 +67,24 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
   const [defaultPayload, setDefaultPayload] = useState('');
   const [pollingEnabled, setPollingEnabled] = useState(false);
   const [pollingIntervalSec, setPollingIntervalSec] = useState(60);
-  const [pollingEventName, setPollingEventName] = useState('payment.created');
+  const [pollingEventName, setPollingEventName] = useState('data.updated');
 
-  // Probe state
+  // Probe & Auto-discovery state
   const [probing, setProbing] = useState(false);
   const [discovering, setDiscovering] = useState(false);
-  const [discoveryResult, setDiscoveryResult] = useState<{ httpStatus: number; latencyMs: number; methods: string[]; methodsDetected: boolean; auth: string; contentType: string | null; warning: string | null } | null>(null);
+  const [discoveryResult, setDiscoveryResult] = useState<EndpointInspectionResult | null>(null);
   const [probeResult, setProbeResult] = useState<{
     ok: boolean;
     httpStatus: number;
     latencyMs: number;
     bodyPreview: string;
     error?: string;
+  } | null>(null);
+  const [createdManagedReveal, setCreatedManagedReveal] = useState<{
+    name: string;
+    baseUrl: string;
+    rawPrimaryKey: string;
+    conformity: ConformityTestReport | null;
   } | null>(null);
 
   const [saving, setSaving] = useState(false);
@@ -79,8 +93,9 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pollingId, setPollingId] = useState<string | null>(null);
 
-  const openCreateModal = () => {
+  const openCreateModal = (initialMode: 'external' | 'managed' = 'external') => {
     setEditingId(null);
+    setCreateMode(initialMode);
     setShowAdvanced(false);
     setName('');
     setDescription('');
@@ -90,11 +105,11 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
     setSecret('');
     setWebhookSigningSecret('');
     setCustomHeadersText('{\n  "Accept": "application/json"\n}');
-    setAllowedMethods(['GET', 'POST']);
+    setAllowedMethods(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
     setDefaultPayload('');
     setPollingEnabled(false);
     setPollingIntervalSec(60);
-    setPollingEventName(events[0] || 'payment.created');
+    setPollingEventName(events[0] || 'data.updated');
     setProbeResult(null);
     setDiscoveryResult(null);
     setFormError(null);
@@ -144,15 +159,20 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
     }
     setDiscovering(true);
     try {
-      const result = await apiRequest<{
-        httpStatus: number; latencyMs: number; methods: string[]; methodsDetected: boolean; auth: string;
-        contentType: string | null; warning: string | null;
-      }>('/api/webhooks/discover', { method: 'POST', body: { url: baseUrl.trim() } });
+      const result = await apiRequest<EndpointInspectionResult>('/api/discover/inspect', {
+        method: 'POST',
+        body: { url: baseUrl.trim() },
+      });
       setDiscoveryResult(result);
+      if (result.normalizedUrl) setBaseUrl(result.normalizedUrl);
+      if (!name.trim() && result.suggestedName) setName(result.suggestedName);
       const detected = result.methods.filter((m): m is HttpMethod => ALL_METHODS.includes(m as HttpMethod));
-      if (detected.length && result.methodsDetected) setAllowedMethods(detected);
-      if (result.auth === 'bearer') setAuthType('bearer');
-      else if (result.auth === 'basic') setAuthType('basic');
+      if (detected.length) setAllowedMethods(detected);
+      if (result.auth === 'bearer' || result.auth === 'basic' || result.auth === 'api_key' || result.auth === 'none') {
+        setAuthType(result.auth);
+      }
+      if (result.authHeaderName) setAuthHeaderName(result.authHeaderName);
+      if (result.suggestedEvents.length > 0) setPollingEventName(result.suggestedEvents[0]);
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : 'Não foi possível detectar as capacidades da API.');
     } finally {
@@ -205,7 +225,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    const headers = parseCustomHeaders();
+    const headers = createMode === 'managed' && !editingId ? {} : parseCustomHeaders();
     if (!headers) {
       setFormError('Headers personalizados devem ser um objecto JSON válido.');
       return;
@@ -213,9 +233,10 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
     setSaving(true);
     try {
       const body = {
+        mode: editingId ? undefined : createMode,
         name: name.trim(),
         description: description.trim(),
-        baseUrl: baseUrl.trim(),
+        baseUrl: createMode === 'managed' && !editingId ? undefined : baseUrl.trim(),
         authType,
         authHeaderName,
         secret: secret.trim() || undefined,
@@ -231,11 +252,28 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
         await apiRequest(`/api/primary-apis/${editingId}`, { method: 'PATCH', body });
         setActionMessage('API principal actualizada com sucesso.');
       } else {
-        await apiRequest<{ primaryApi: PrimaryApiPublic }>('/api/primary-apis', {
+        const res = await apiRequest<{
+          primaryApi: PrimaryApiPublic;
+          rawPrimaryKey?: string;
+          conformityTest?: ConformityTestReport;
+        }>('/api/primary-apis', {
           method: 'POST',
           body,
         });
-        setActionMessage('API principal registada com credenciais encriptadas no servidor.');
+        if (res.rawPrimaryKey) {
+          setCreatedManagedReveal({
+            name: res.primaryApi.name,
+            baseUrl: res.primaryApi.baseUrl,
+            rawPrimaryKey: res.rawPrimaryKey,
+            conformity: res.conformityTest ?? null,
+          });
+        }
+        const testNote = res.conformityTest
+          ? res.conformityTest.ok
+            ? ` Teste imediato OK (HTTP ${res.conformityTest.httpStatus} em ${res.conformityTest.latencyMs} ms).`
+            : ` Aviso no teste rápido: HTTP ${res.conformityTest.httpStatus || 'sem resposta'} (${res.conformityTest.error || 'verifique o destino'}).`
+          : '';
+        setActionMessage(`API principal "${res.primaryApi.name}" pronta.${testNote}`);
       }
       setModalOpen(false);
       await onRefresh();
@@ -320,25 +358,78 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
             Ligue aqui a sua API principal (com API Key opcional). Depois, gere até 10 cópias seguras sem partilhar a chave original.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Inserir Nova API</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => openCreateModal('managed')}
+            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Criar API Gerida</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openCreateModal('external')}
+            className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Conectar API de Outra App</span>
+          </button>
+        </div>
       </div>
 
       {baseUrls && <GeneratedBaseUrlsBar baseUrls={baseUrls} />}
 
+      {createdManagedReveal && (
+        <div className="bg-[#0F172A] text-slate-100 rounded-xl p-5 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-3">
+            <span className="font-semibold text-white">
+              API Gerida Criada e Testada — {createdManagedReveal.name}
+            </span>
+            <button type="button" onClick={() => setCreatedManagedReveal(null)} className="text-slate-400 hover:text-white">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
+            <span className="font-mono text-sky-300 break-all">URL Base: {createdManagedReveal.baseUrl}</span>
+            <button
+              type="button"
+              onClick={async () => {
+                await copyToClipboard(createdManagedReveal.baseUrl);
+                setCopiedId('managed-url');
+                setTimeout(() => setCopiedId(null), 1500);
+              }}
+              className="text-slate-300 hover:text-white flex items-center gap-1 shrink-0"
+            >
+              {copiedId === 'managed-url' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>Copiar</span>
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
+            <span className="font-mono text-emerald-300 break-all">X-API-Key: {createdManagedReveal.rawPrimaryKey}</span>
+            <button
+              type="button"
+              onClick={async () => {
+                await copyToClipboard(createdManagedReveal.rawPrimaryKey);
+                setCopiedId('managed-key');
+                setTimeout(() => setCopiedId(null), 1500);
+              }}
+              className="text-slate-300 hover:text-white flex items-center gap-1 shrink-0"
+            >
+              {copiedId === 'managed-key' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>Copiar</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       <SectionGuideBanner
         title="Como funciona o menu Inserir API?"
-        description="Registe o endereço (URL Base) do seu sistema ou serviço original. A chave de acesso (API Key) é opcional — só preenche se a sua API exigir."
+        description="Conecte APIs de outras aplicações (com auto-detecção de métodos, autenticação e assinaturas) ou crie uma API gerida instantânea no ApiGrade. Depois gere até 10 APIs secundárias e Webhooks."
         steps={[
-          'Clique em "Inserir Nova API" e dê um nome fácil de lembrar (ex: Pagamentos da Loja).',
-          'Cole a URL Base da API e, se precisar, coloque a API Key (fica guardada de forma secreta no servidor).',
-          'Clique em "Testar Ligação" para confirmar que responde e depois em "Gerar APIs" para criar até 10 endereços separados.',
+          'Clique em "Conectar API de Outra App" ou "Criar API Gerida".',
+          'Cole o URL Base da app externa e clique em "Detectar" para preencher métodos, segurança e eventos automaticamente.',
+          'Guarde para testar automaticamente e clique em "Gerar APIs (1 a 10)" para criar endpoints secundários e webhooks.',
         ]}
         onOpenGlossary={onOpenGlossary}
       />
@@ -396,7 +487,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
           <div className="pt-2">
             <button
               type="button"
-              onClick={openCreateModal}
+              onClick={() => openCreateModal('external')}
               className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
             >
               Inserir Primeira API
@@ -412,6 +503,10 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2.5">
                     <h2 className="text-base font-semibold text-slate-900">{api.name}</h2>
                     <span className="text-slate-300" aria-hidden="true">·</span>
+                    <span className="text-xs font-medium text-slate-600">
+                      {api.isManaged ? 'Gerida ApiGrade' : 'API Externa'}
+                    </span>
+                    <span className="text-slate-300" aria-hidden="true">·</span>
                     <span
                       className={`text-xs font-medium ${
                         api.status === 'active' ? 'text-emerald-700' : 'text-amber-700'
@@ -423,6 +518,26 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                     <span className="text-xs font-mono text-slate-600 tabular-nums">
                       {api.secondaryCount}/10 APIs geradas
                     </span>
+                    {api.lastTestStatus && (
+                      <>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <span
+                          className={`text-xs font-mono font-medium tabular-nums ${
+                            api.lastTestStatus === 'passed'
+                              ? 'text-emerald-700'
+                              : api.lastTestStatus === 'warning'
+                                ? 'text-amber-700'
+                                : 'text-red-700'
+                          }`}
+                        >
+                          {api.lastTestStatus === 'passed'
+                            ? `Testada OK · HTTP ${api.lastTestHttpStatus ?? 200} · ${api.lastTestLatencyMs ?? 0} ms`
+                            : api.lastTestStatus === 'warning'
+                              ? `Aviso · HTTP ${api.lastTestHttpStatus ?? 0}`
+                              : `Falha no teste`}
+                        </span>
+                      </>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 text-xs">
                     <span className="text-slate-500 shrink-0">URL Base:</span>
@@ -606,8 +721,43 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                 </div>
               )}
 
+              {!editingId && (
+                <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreateMode('external');
+                      setFormError(null);
+                    }}
+                    className={`py-2 px-3 text-xs font-medium rounded-md transition-colors ${
+                      createMode === 'external' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Conectar API Externa (Outra App)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreateMode('managed');
+                      setFormError(null);
+                    }}
+                    className={`py-2 px-3 text-xs font-medium rounded-md transition-colors ${
+                      createMode === 'managed' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Criar API Gerida pelo ApiGrade
+                  </button>
+                </div>
+              )}
+
+              {!editingId && createMode === 'managed' && (
+                <div className="p-3.5 rounded-lg bg-blue-50 border border-blue-200 text-xs text-slate-800 leading-relaxed">
+                  O ApiGrade cria automaticamente um URL Base activo (<code className="font-mono">/managed/sua-api</code>), gera a chave <code className="font-mono">X-API-Key</code> encriptada, armazena registos JSON reais e executa um teste funcional imediato.
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
+                <div className={!editingId && createMode === 'managed' ? 'sm:col-span-2' : ''}>
                   <label htmlFor="pri-name" className="block text-xs font-medium text-slate-700 mb-1">
                     Nome para identificar esta API *
                   </label>
@@ -621,72 +771,98 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                 </div>
-                <div>
-                  <label htmlFor="pri-auth-type" className="block text-xs font-medium text-slate-700 mb-1">
-                    Como esta API autentica? (Opcional)
-                    <TermHelp termKey="api-key" />
-                  </label>
-                  <select
-                    id="pri-auth-type"
-                    value={authType}
-                    onChange={(e) => setAuthType(e.target.value as PrimaryAuthType)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                  >
-                    <option value="api_key">API Key — Chave simples (Opcional)</option>
-                    <option value="none">Sem chave (API pública)</option>
-                    <option value="bearer">Bearer Token (Token de autorização)</option>
-                    <option value="basic">Utilizador e Senha (Basic Auth)</option>
-                    <option value="custom_header">Cabeçalho Personalizado</option>
-                  </select>
-                </div>
+                {(editingId || createMode === 'external') && (
+                  <div>
+                    <label htmlFor="pri-auth-type" className="block text-xs font-medium text-slate-700 mb-1">
+                      Como esta API autentica? (Opcional)
+                      <TermHelp termKey="api-key" />
+                    </label>
+                    <select
+                      id="pri-auth-type"
+                      value={authType}
+                      onChange={(e) => setAuthType(e.target.value as PrimaryAuthType)}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    >
+                      <option value="api_key">API Key — Chave simples (Opcional)</option>
+                      <option value="none">Sem chave (API pública)</option>
+                      <option value="bearer">Bearer Token (Token de autorização)</option>
+                      <option value="basic">Utilizador e Senha (Basic Auth)</option>
+                      <option value="custom_header">Cabeçalho Personalizado</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
-              <div>
-                <label htmlFor="pri-url" className="block text-xs font-medium text-slate-700 mb-1">
-                  URL Base da API (Endereço HTTPS) *
-                  <TermHelp termKey="base-url" />
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    id="pri-url"
-                    type="url"
-                    required
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="https://jsonplaceholder.typicode.com/todos/1"
-                    className="flex-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleDiscoverApi}
-                    disabled={discovering}
-                    className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg whitespace-nowrap shrink-0"
-                  >
-                    {discovering ? 'A detectar...' : 'Detectar'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleTestConnection}
-                    disabled={probing}
-                    className="px-3.5 py-2 text-xs font-medium text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>{probing ? 'A testar...' : 'Testar Ligação'}</span>
-                  </button>
+              {(editingId || createMode === 'external') && (
+                <div>
+                  <label htmlFor="pri-url" className="block text-xs font-medium text-slate-700 mb-1">
+                    URL Base da API (Endereço HTTPS) *
+                    <TermHelp termKey="base-url" />
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="pri-url"
+                      type="url"
+                      required
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value)}
+                      placeholder="https://jsonplaceholder.typicode.com/posts"
+                      className="flex-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleDiscoverApi}
+                      disabled={discovering}
+                      className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg whitespace-nowrap shrink-0"
+                    >
+                      {discovering ? 'A detectar...' : 'Detectar Tudo'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleTestConnection}
+                      disabled={probing}
+                      className="px-3.5 py-2 text-xs font-medium text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{probing ? 'A testar...' : 'Testar Ligação'}</span>
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Clique em &quot;Detectar Tudo&quot; para identificar métodos, autenticação, assinaturas, limites e campos JSON automaticamente.
+                  </p>
                 </div>
-                <p className="mt-1 text-[11px] text-slate-500">
-                  Cole o endereço principal onde a API responde. Por segurança, apenas aceitamos endereços públicos HTTPS.
-                </p>
-              </div>
+              )}
 
               {discoveryResult && (
-                <div className="p-3 rounded-lg border border-blue-200 bg-blue-50 text-[11px] text-slate-800 space-y-1">
-                  <div className="font-semibold">Detecção de capacidades · HTTP {discoveryResult.httpStatus || 'sem resposta'} · {discoveryResult.latencyMs} ms</div>
-                  <div>{discoveryResult.methodsDetected ? 'Métodos anunciados pelo servidor:' : 'Métodos comuns sugeridos (não confirmados):'} <code>{discoveryResult.methods.join(', ')}</code></div>
-                  <div>Autenticação anunciada: <code>{discoveryResult.auth}</code></div>
-                  {discoveryResult.contentType && <div>Tipo de resposta: <code>{discoveryResult.contentType}</code></div>}
+                <div className="p-3.5 rounded-lg border border-blue-200 bg-blue-50/70 text-[11px] text-slate-800 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-900">
+                    <span>Auto-Detecção Concluída · HTTP {discoveryResult.httpStatus || 'sem resposta'}</span>
+                    <span className="font-mono tabular-nums text-slate-600">{discoveryResult.latencyMs} ms</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <div>Métodos: <code className="font-mono">{discoveryResult.methods.join(', ')}</code></div>
+                    <div>Segurança: <code className="font-mono">{discoveryResult.auth.toUpperCase()} ({discoveryResult.authHeaderName})</code></div>
+                    {discoveryResult.signatureHeaderName && (
+                      <div>Assinatura: <code className="font-mono">{discoveryResult.signatureHeaderName}</code></div>
+                    )}
+                    {discoveryResult.rateLimit && (
+                      <div>Rate Limit: <code className="font-mono">{discoveryResult.rateLimit.limit || '—'} (restantes: {discoveryResult.rateLimit.remaining || '—'})</code></div>
+                    )}
+                    {discoveryResult.detectedFields.length > 0 && (
+                      <div className="sm:col-span-2">Campos JSON: <code className="font-mono">{discoveryResult.detectedFields.slice(0, 8).join(', ')}</code></div>
+                    )}
+                  </div>
+                  {discoveryResult.conformityChecks.length > 0 && (
+                    <ul className="pt-1.5 border-t border-blue-200/70 space-y-1">
+                      {discoveryResult.conformityChecks.map((chk, idx) => (
+                        <li key={idx} className="flex items-start gap-1.5">
+                          <span className={chk.ok ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'}>{chk.ok ? '✓' : '!'}</span>
+                          <span><strong className="font-medium">{chk.label}:</strong> {chk.detail}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   {discoveryResult.warning && <div className="text-amber-800">{discoveryResult.warning}</div>}
-                  <div className="text-slate-600">A detecção não valida credenciais nem garante que todos os métodos estejam autorizados. Confirme os dados com a documentação do fornecedor.</div>
                 </div>
               )}
               {probeResult && (
@@ -714,7 +890,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                 </div>
               )}
 
-              {authType !== 'none' && (
+              {(editingId || createMode === 'external') && authType !== 'none' && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className={authType === 'bearer' || authType === 'basic' ? 'sm:col-span-2' : ''}>

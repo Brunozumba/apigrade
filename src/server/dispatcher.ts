@@ -9,6 +9,7 @@ import {
   validateExternalUrlWithDns,
 } from './crypto.ts';
 import { calculateBackoffMs, matchesEventSubscription } from './engine.ts';
+import { executeManagedPrimaryApiRequest, findManagedPrimaryApi } from './managedRuntime.ts';
 import { store, type PrimaryApiInternal, type SecondaryApiInternal, type WebhookInternal } from './store.ts';
 
 export interface HttpProbeParams {
@@ -138,6 +139,7 @@ export async function proxySecondaryApiRequest(args: {
   queryParams: Record<string, string>;
   bodyString: string;
   incomingHeaders: Record<string, string>;
+  skipWebhookFanout?: boolean;
 }): Promise<{
   status: number;
   latencyMs: number;
@@ -145,42 +147,63 @@ export async function proxySecondaryApiRequest(args: {
   body: string;
   error?: string;
 }> {
-  const { secondary, primary, method, subPath, queryParams, bodyString } = args;
+  const { secondary, primary, method, subPath, queryParams, bodyString, skipWebhookFanout = false } = args;
 
-  let targetBase = primary.baseUrl.replace(/\/+$/, '');
+  const targetBase = primary.baseUrl.replace(/\/+$/, '');
   const cleanSub = subPath ? `/${subPath.replace(/^\/+/, '')}` : '';
   const fullTargetUrl = `${targetBase}${cleanSub}`;
 
-  let rawPrimarySecret = '';
-  if (primary.secretEncrypted) {
-    try {
-      rawPrimarySecret = decryptSecret(primary.secretEncrypted);
-    } catch {
-      return {
-        status: 503,
-        latencyMs: 0,
-        headers: {},
-        body: JSON.stringify({
-          error: 'As credenciais desta API principal precisam de ser reintroduzidas no painel ApiGrade.',
-          code: 'PRIMARY_SECRET_REENTRY_REQUIRED',
-        }),
-        error: 'Credential re-entry required',
-      };
-    }
-  }
-
   const mergedParams = { ...primary.defaultParams, ...queryParams };
-  const probe = await executeHttpProbe({
-    url: fullTargetUrl,
-    method,
-    authType: primary.authType,
-    authHeaderName: primary.authHeaderName,
-    rawSecret: rawPrimarySecret,
-    customHeaders: primary.customHeaders,
-    queryParams: mergedParams,
-    payload: bodyString || (method !== 'GET' ? primary.defaultPayload : ''),
-    requireHttps: store.state.settings.enforceHttpsOutbound,
-  });
+  let probe: HttpProbeResult;
+
+  const managedTarget = primary.isManaged ? primary : findManagedPrimaryApi(fullTargetUrl);
+  if (managedTarget) {
+    const managedRes = executeManagedPrimaryApiRequest({
+      primary: managedTarget,
+      method,
+      subPath,
+      queryParams: mergedParams,
+      bodyString: bodyString || (method !== 'GET' ? primary.defaultPayload : ''),
+      emitEvents: false,
+    });
+    probe = {
+      ok: managedRes.status >= 200 && managedRes.status < 400,
+      httpStatus: managedRes.status,
+      latencyMs: managedRes.latencyMs,
+      headers: managedRes.headers,
+      bodyPreview: managedRes.body,
+    };
+  } else {
+    let rawPrimarySecret = '';
+    if (primary.secretEncrypted) {
+      try {
+        rawPrimarySecret = decryptSecret(primary.secretEncrypted);
+      } catch {
+        return {
+          status: 503,
+          latencyMs: 0,
+          headers: {},
+          body: JSON.stringify({
+            error: 'As credenciais desta API principal precisam de ser reintroduzidas no painel ApiGrade.',
+            code: 'PRIMARY_SECRET_REENTRY_REQUIRED',
+          }),
+          error: 'Credential re-entry required',
+        };
+      }
+    }
+
+    probe = await executeHttpProbe({
+      url: fullTargetUrl,
+      method,
+      authType: primary.authType,
+      authHeaderName: primary.authHeaderName,
+      rawSecret: rawPrimarySecret,
+      customHeaders: primary.customHeaders,
+      queryParams: mergedParams,
+      payload: bodyString || (method !== 'GET' ? primary.defaultPayload : ''),
+      requireHttps: store.state.settings.enforceHttpsOutbound,
+    });
+  }
 
   const now = new Date().toISOString();
   primary.totalRequests += 1;
@@ -216,7 +239,7 @@ export async function proxySecondaryApiRequest(args: {
   store.save();
 
   // Trigger real-time event fanout to webhooks subscribed to this secondary API or primary API
-  if (probe.ok) {
+  if (probe.ok && !skipWebhookFanout) {
     const inferredEvent = secondary.subscribedEvents[0] || primary.pollingEventName || 'api.response';
     let parsedPayload: Record<string, unknown>;
     try {
@@ -706,32 +729,51 @@ export async function runPollingForPrimaryApi(primary: PrimaryApiInternal): Prom
   dispatchedCount: number;
   error?: string;
 }> {
-  let rawSecret = '';
-  if (primary.secretEncrypted) {
-    try {
-      rawSecret = decryptSecret(primary.secretEncrypted);
-    } catch {
-      return {
-        ok: false,
-        changed: false,
-        httpStatus: 0,
-        latencyMs: 0,
-        dispatchedCount: 0,
-        error: 'Erro ao desencriptar credenciais da API principal.',
-      };
+  let probe: HttpProbeResult;
+  if (primary.isManaged) {
+    const managedRes = executeManagedPrimaryApiRequest({
+      primary,
+      method: 'GET',
+      subPath: '',
+      queryParams: primary.defaultParams,
+      bodyString: '',
+      emitEvents: false,
+    });
+    probe = {
+      ok: managedRes.status >= 200 && managedRes.status < 400,
+      httpStatus: managedRes.status,
+      latencyMs: managedRes.latencyMs,
+      headers: managedRes.headers,
+      bodyPreview: managedRes.body,
+    };
+  } else {
+    let rawSecret = '';
+    if (primary.secretEncrypted) {
+      try {
+        rawSecret = decryptSecret(primary.secretEncrypted);
+      } catch {
+        return {
+          ok: false,
+          changed: false,
+          httpStatus: 0,
+          latencyMs: 0,
+          dispatchedCount: 0,
+          error: 'Erro ao desencriptar credenciais da API principal.',
+        };
+      }
     }
-  }
 
-  const probe = await executeHttpProbe({
-    url: primary.baseUrl,
-    method: 'GET',
-    authType: primary.authType,
-    authHeaderName: primary.authHeaderName,
-    rawSecret,
-    customHeaders: primary.customHeaders,
-    queryParams: primary.defaultParams,
-    requireHttps: store.state.settings.enforceHttpsOutbound,
-  });
+    probe = await executeHttpProbe({
+      url: primary.baseUrl,
+      method: 'GET',
+      authType: primary.authType,
+      authHeaderName: primary.authHeaderName,
+      rawSecret,
+      customHeaders: primary.customHeaders,
+      queryParams: primary.defaultParams,
+      requireHttps: store.state.settings.enforceHttpsOutbound,
+    });
+  }
 
   const now = new Date().toISOString();
   primary.lastPolledAt = now;

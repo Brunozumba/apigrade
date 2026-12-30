@@ -24,6 +24,7 @@ import type {
 } from '../shared/types.ts';
 import { canDecryptSecret, encryptSecret, hashPassword, maskSecretHint } from './crypto.ts';
 import { buildBrandedWebhookUrls, slugifyWebhookSlug } from './engine.ts';
+import { isDatabaseConfigured, loadNeonStateSnapshot, saveNeonStateSnapshot } from '../db/index.ts';
 
 export interface UserInternal {
   id: string;
@@ -105,8 +106,16 @@ export interface PrimaryApiInternal {
   lastPolledAt: string | null;
   lastPollHash: string | null;
   status: 'active' | 'suspended';
+  isManaged?: boolean;
+  managedSlug?: string | null;
+  managedRecords?: Array<Record<string, unknown>>;
   totalRequests: number;
   totalLatencyMs: number;
+  lastTestAt?: string | null;
+  lastTestStatus?: 'passed' | 'failed' | 'warning';
+  lastTestHttpStatus?: number;
+  lastTestLatencyMs?: number;
+  lastTestError?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -118,6 +127,7 @@ export interface SecondaryApiInternal {
   name: string;
   slug: string;
   webhookIngestToken: string;
+  linkedWebhookId?: string | null;
   apiKeyHash: string;
   keyPrefix: string;
   status: 'active' | 'inactive';
@@ -129,6 +139,11 @@ export interface SecondaryApiInternal {
   failureCount: number;
   totalLatencyMs: number;
   lastUsedAt: string | null;
+  lastTestAt?: string | null;
+  lastTestStatus?: 'passed' | 'failed';
+  lastTestHttpStatus?: number;
+  lastTestLatencyMs?: number;
+  lastTestError?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -441,6 +456,25 @@ class ApiGradeStore {
   public async init(): Promise<void> {
     if (this.initialized) return;
     this.initialized = true;
+    if (isDatabaseConfigured()) {
+      try {
+        const remote = await loadNeonStateSnapshot<Partial<DatabaseState>>();
+        if (remote && typeof remote === 'object') {
+          const initial = createInitialState();
+          this.state = {
+            ...initial,
+            ...remote,
+            notifications: Array.isArray(remote.notifications) ? remote.notifications : [],
+            contentPages: Array.isArray(remote.contentPages) ? remote.contentPages : [],
+            pageViews: Array.isArray(remote.pageViews) ? remote.pageViews : [],
+            retryJobs: Array.isArray(remote.retryJobs) ? remote.retryJobs : [],
+            settings: { ...initial.settings, ...(remote.settings ?? {}) },
+          };
+        }
+      } catch (err) {
+        console.warn('[ApiGrade Neon] Falha ao carregar snapshot inicial do Postgres — usando estado local:', err instanceof Error ? err.message : err);
+      }
+    }
     this.state.notifications ??= [];
     this.state.contentPages ??= [];
     this.state.pageViews ??= [];
@@ -448,13 +482,20 @@ class ApiGradeStore {
   }
 
   public getPersistenceStatus(): {
-    mode: 'local_json';
+    mode: 'neon_postgres' | 'local_json';
   } {
-    return { mode: 'local_json' };
+    return { mode: isDatabaseConfigured() ? 'neon_postgres' : 'local_json' };
   }
 
   public async flush(): Promise<void> {
-    this.save();
+    if (isDatabaseConfigured()) {
+      try {
+        await saveNeonStateSnapshot(this.state);
+      } catch (err) {
+        console.warn('[ApiGrade Neon] Falha ao sincronizar snapshot no Postgres:', err instanceof Error ? err.message : err);
+      }
+    }
+    this.saveLocalOnly();
   }
 
   public exportStateSnapshot(): { json: string; sha256: string } {
@@ -535,7 +576,9 @@ class ApiGradeStore {
     this.save();
   }
 
-  public save(): void {
+  private pendingNeonSync: NodeJS.Timeout | null = null;
+
+  private saveLocalOnly(): void {
     const serialized = JSON.stringify(this.state, null, 2);
     try {
       if (!fs.existsSync(DATA_DIR)) {
@@ -555,6 +598,19 @@ class ApiGradeStore {
       } catch {
         console.error('Failed to persist ApiGrade state:', err);
       }
+    }
+  }
+
+  public save(): void {
+    this.saveLocalOnly();
+    if (isDatabaseConfigured() && !this.pendingNeonSync) {
+      this.pendingNeonSync = setTimeout(() => {
+        this.pendingNeonSync = null;
+        void saveNeonStateSnapshot(this.state).catch((err) => {
+          console.warn('[ApiGrade Neon] Sync diferido falhou:', err instanceof Error ? err.message : err);
+        });
+      }, 250);
+      this.pendingNeonSync.unref?.();
     }
   }
 
@@ -632,9 +688,16 @@ class ApiGradeStore {
       lastPolledAt: api.lastPolledAt,
       lastPollHash: api.lastPollHash,
       status: api.status,
+      isManaged: Boolean(api.isManaged),
+      managedSlug: api.managedSlug ?? null,
       secondaryCount,
       totalRequests: api.totalRequests,
       avgLatencyMs: api.totalRequests > 0 ? Math.round(api.totalLatencyMs / api.totalRequests) : 0,
+      lastTestAt: api.lastTestAt ?? null,
+      lastTestStatus: api.lastTestStatus,
+      lastTestHttpStatus: api.lastTestHttpStatus,
+      lastTestLatencyMs: api.lastTestLatencyMs,
+      lastTestError: api.lastTestError ?? null,
       createdAt: api.createdAt,
       updatedAt: api.updatedAt,
     };
@@ -659,6 +722,7 @@ class ApiGradeStore {
       generatedWebhookUrl: `${activeOrigin}/webhooks/${sec.slug}`,
       webhookUrl: `${activeOrigin}/api/webhooks/ingest/${sec.webhookIngestToken}`,
       webhookIngestToken: sec.webhookIngestToken,
+      linkedWebhookId: sec.linkedWebhookId ?? null,
       keyPrefix: sec.keyPrefix,
       status: sec.status,
       subscribedEvents: [...sec.subscribedEvents],
@@ -669,6 +733,11 @@ class ApiGradeStore {
       failureCount: sec.failureCount,
       avgLatencyMs: sec.totalRequests > 0 ? Math.round(sec.totalLatencyMs / sec.totalRequests) : 0,
       lastUsedAt: sec.lastUsedAt,
+      lastTestAt: sec.lastTestAt ?? null,
+      lastTestStatus: sec.lastTestStatus,
+      lastTestHttpStatus: sec.lastTestHttpStatus,
+      lastTestLatencyMs: sec.lastTestLatencyMs,
+      lastTestError: sec.lastTestError ?? null,
       createdAt: sec.createdAt,
       updatedAt: sec.updatedAt,
     };

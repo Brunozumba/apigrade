@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -8,27 +8,92 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Plus, RefreshCw, Send, Zap } from 'lucide-react';
-import type { DashboardMetrics, SecondaryApiPublic, WorkspaceBaseUrls } from '../shared/types';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  Layers,
+  Play,
+  Plus,
+  RefreshCw,
+  Send,
+  Server,
+  ShieldCheck,
+  Webhook,
+  X,
+  XCircle,
+  Zap,
+} from 'lucide-react';
+import type {
+  ConformityTestReport,
+  DashboardMetrics,
+  OnboardingProvisionBundle,
+  PrimaryApiPublic,
+  SecondaryApiPublic,
+  WebhookPublic,
+  WorkspaceBaseUrls,
+} from '../shared/types';
+import { apiRequest, ApiError } from '../lib/apiClient';
 import { GeneratedBaseUrlsBar } from './GeneratedBaseUrlsBar';
 
 interface OverviewProps {
   metrics: DashboardMetrics | null;
+  primaryApis?: PrimaryApiPublic[];
   secondaryApis: SecondaryApiPublic[];
+  webhooks?: WebhookPublic[];
   baseUrls: WorkspaceBaseUrls;
+  onboardingBundle?: OnboardingProvisionBundle | null;
+  onDismissOnboarding?: () => void;
   loading: boolean;
   onRefresh: () => void;
   onNavigate: (tab: string) => void;
 }
 
+interface QuickTestResponse {
+  ok: boolean;
+  testedAt: string;
+  primary: { id: string; name: string; report: ConformityTestReport } | null;
+  secondary: { id: string; name: string; report: ConformityTestReport } | null;
+  webhook: { id: string; name: string; report: ConformityTestReport } | null;
+}
+
 export const DashboardOverview: React.FC<OverviewProps> = ({
   metrics,
+  primaryApis = [],
   secondaryApis,
+  webhooks = [],
   baseUrls,
+  onboardingBundle = null,
+  onDismissOnboarding,
   loading,
   onRefresh,
   onNavigate,
 }) => {
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [quickTesting, setQuickTesting] = useState(false);
+  const [quickTestResult, setQuickTestResult] = useState<QuickTestResponse | null>(null);
+  const [quickTestError, setQuickTestError] = useState<string | null>(null);
+
+  const copyText = (id: string, value: string) => {
+    void navigator.clipboard.writeText(value);
+    setCopiedKey(id);
+    setTimeout(() => setCopiedKey(null), 1800);
+  };
+
+  const handleQuickTest = async () => {
+    setQuickTesting(true);
+    setQuickTestError(null);
+    try {
+      const res = await apiRequest<QuickTestResponse>('/api/workspace/quick-test', { method: 'POST' });
+      setQuickTestResult(res);
+      onRefresh();
+    } catch (err) {
+      setQuickTestError(err instanceof ApiError ? err.message : 'Não foi possível executar o teste rápido.');
+    } finally {
+      setQuickTesting(false);
+    }
+  };
+
   if (loading && !metrics) {
     return (
       <div className="space-y-6">
@@ -43,9 +108,9 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
   }
 
   const m = metrics ?? {
-    totalPrimaryApis: 0,
-    totalSecondaryApis: 0,
-    totalWebhooks: 0,
+    totalPrimaryApis: primaryApis.length,
+    totalSecondaryApis: secondaryApis.length,
+    totalWebhooks: webhooks.length,
     totalEventsProcessed: 0,
     totalRequests: 0,
     successfulDeliveries: 0,
@@ -70,10 +135,19 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
         <div>
           <h1 className="font-display text-2xl font-bold text-slate-900">Painel Operacional</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Monitorização em tempo real das suas APIs principais, secundárias e entregas de Webhooks.
+            Gira, teste e monitore as suas APIs principais, até 10 APIs secundárias e Webhooks em tempo real.
           </p>
         </div>
         <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleQuickTest}
+            disabled={quickTesting}
+            className="px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Play className="w-3.5 h-3.5" />
+            <span>{quickTesting ? 'A testar...' : 'Testar Tudo Agora'}</span>
+          </button>
           <button
             type="button"
             onClick={onRefresh}
@@ -93,8 +167,231 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
         </div>
       </div>
 
+      {/* Auto-Provisioned Starter Kit Banner (shown right after signup with one-time keys) */}
+      {onboardingBundle && (
+        <section className="bg-white border border-emerald-300 rounded-xl p-5 space-y-4">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Tudo pronto! A sua API, Webhook e URL Base já foram gerados e testados
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Guarde a Chave API e o Segredo HMAC abaixo — por segurança, são exibidos por extenso apenas agora.
+                </p>
+              </div>
+            </div>
+            {onDismissOnboarding && (
+              <button
+                type="button"
+                onClick={onDismissOnboarding}
+                aria-label="Fechar resumo inicial"
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">API Inicial Funcional</span>
+                <span className={`font-mono font-medium tabular-nums ${onboardingBundle.conformity.api.ok ? 'text-emerald-700' : 'text-red-700'}`}>
+                  {onboardingBundle.conformity.api.ok
+                    ? `Testada OK · HTTP ${onboardingBundle.conformity.api.httpStatus} · ${onboardingBundle.conformity.api.latencyMs} ms`
+                    : `Atenção · HTTP ${onboardingBundle.conformity.api.httpStatus}`}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded px-2.5 py-1.5">
+                <code className="font-mono text-[11px] text-slate-800 truncate">{onboardingBundle.secondaryApi.endpointUrl}</code>
+                <button
+                  type="button"
+                  onClick={() => copyText('onb-api-url', onboardingBundle.secondaryApi.endpointUrl)}
+                  className="text-slate-500 hover:text-slate-900 shrink-0"
+                  title="Copiar URL da API"
+                >
+                  {copiedKey === 'onb-api-url' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded px-2.5 py-1.5">
+                <span className="text-[11px] text-slate-500 shrink-0">X-ApiGrade-Key:</span>
+                <code className="font-mono text-[11px] text-slate-900 truncate flex-1">{onboardingBundle.plainApiKey}</code>
+                <button
+                  type="button"
+                  onClick={() => copyText('onb-api-key', onboardingBundle.plainApiKey)}
+                  className="text-slate-500 hover:text-slate-900 shrink-0"
+                  title="Copiar API Key"
+                >
+                  {copiedKey === 'onb-api-key' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">Webhook Inicial (HMAC-SHA256)</span>
+                <span className={`font-mono font-medium tabular-nums ${onboardingBundle.conformity.webhook.ok ? 'text-emerald-700' : 'text-red-700'}`}>
+                  {onboardingBundle.conformity.webhook.ok
+                    ? `Testado OK · HTTP ${onboardingBundle.conformity.webhook.httpStatus} · ${onboardingBundle.conformity.webhook.latencyMs} ms`
+                    : `Atenção · HTTP ${onboardingBundle.conformity.webhook.httpStatus}`}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded px-2.5 py-1.5">
+                <code className="font-mono text-[11px] text-slate-800 truncate">{onboardingBundle.webhook.brandedWebhookUrl}</code>
+                <button
+                  type="button"
+                  onClick={() => copyText('onb-wh-url', onboardingBundle.webhook.brandedWebhookUrl)}
+                  className="text-slate-500 hover:text-slate-900 shrink-0"
+                  title="Copiar URL do Webhook"
+                >
+                  {copiedKey === 'onb-wh-url' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded px-2.5 py-1.5">
+                <span className="text-[11px] text-slate-500 shrink-0">Segredo HMAC:</span>
+                <code className="font-mono text-[11px] text-slate-900 truncate flex-1">{onboardingBundle.plainSigningSecret}</code>
+                <button
+                  type="button"
+                  onClick={() => copyText('onb-wh-sec', onboardingBundle.plainSigningSecret)}
+                  className="text-slate-500 hover:text-slate-900 shrink-0"
+                  title="Copiar Segredo HMAC"
+                >
+                  {copiedKey === 'onb-wh-sec' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs text-slate-600">
+            <span>Pode gerar mais 9 APIs secundárias e webhooks a partir desta API ou ligar APIs de outras aplicações.</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigate('secondary-apis')}
+                className="px-3 py-1.5 font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
+              >
+                Gerar até 10 APIs & Webhooks
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('primary-apis')}
+                className="px-3 py-1.5 font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg"
+              >
+                Conectar API Externa
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Live Quick Conformity Test Results */}
+      {(quickTestResult || quickTestError) && (
+        <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[#1D4ED8]" />
+              <h2 className="text-sm font-semibold text-slate-900">Resultado do Teste Rápido de Conformidade</h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setQuickTestResult(null);
+                setQuickTestError(null);
+              }}
+              className="text-xs text-slate-500 hover:text-slate-900"
+            >
+              Fechar
+            </button>
+          </div>
+          {quickTestError && (
+            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">{quickTestError}</div>
+          )}
+          {quickTestResult && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              {[
+                { label: 'API Principal', item: quickTestResult.primary },
+                { label: 'API Secundária', item: quickTestResult.secondary },
+                { label: 'Webhook', item: quickTestResult.webhook },
+              ].map(({ label, item }) => (
+                <div key={label} className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">{label}</span>
+                    {item ? (
+                      <span className={`inline-flex items-center gap-1 font-mono font-medium tabular-nums ${item.report.ok ? 'text-emerald-700' : 'text-red-700'}`}>
+                        {item.report.ok ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
+                        HTTP {item.report.httpStatus || 'ERR'} · {item.report.latencyMs} ms
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">Não configurado</span>
+                    )}
+                  </div>
+                  {item && (
+                    <>
+                      <div className="text-slate-700 font-medium truncate">{item.name}</div>
+                      <ul className="space-y-1 text-[11px] text-slate-600">
+                        {item.report.checks.map((c, idx) => (
+                          <li key={idx} className="flex items-start gap-1.5">
+                            <span className={c.ok ? 'text-emerald-700' : 'text-red-700'}>{c.ok ? '✓' : '✕'}</span>
+                            <span>{c.detail}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Generated System Base URLs */}
       <GeneratedBaseUrlsBar baseUrls={baseUrls} />
+
+      {/* Beginner-Friendly Quick Guide Strip */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <button
+          type="button"
+          onClick={() => onNavigate('primary-apis')}
+          className="text-left bg-white border border-slate-200 hover:border-[#1D4ED8] rounded-xl p-4 transition-colors"
+        >
+          <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
+            <Server className="w-4 h-4 text-[#1D4ED8]" />
+            <span>1. Conectar API de Outra App</span>
+          </div>
+          <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+            Cole o URL de qualquer app externa — o sistema detecta métodos, autenticação e assinaturas automaticamente.
+          </p>
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('secondary-apis')}
+          className="text-left bg-white border border-slate-200 hover:border-[#1D4ED8] rounded-xl p-4 transition-colors"
+        >
+          <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
+            <Layers className="w-4 h-4 text-[#1D4ED8]" />
+            <span>2. Gerar até 10 APIs & Webhooks</span>
+          </div>
+          <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+            Crie endpoints secundários com chaves individuais e webhooks associados, todos pré-testados ao vivo.
+          </p>
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('webhooks')}
+          className="text-left bg-white border border-slate-200 hover:border-[#1D4ED8] rounded-xl p-4 transition-colors"
+        >
+          <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
+            <Webhook className="w-4 h-4 text-[#1D4ED8]" />
+            <span>3. Webhooks & Eventos em Tempo Real</span>
+          </div>
+          <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+            Receba ou envie eventos com assinatura HMAC-SHA256, reenvio automático e validação imediata.
+          </p>
+        </button>
+      </div>
 
       {/* Primary KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">

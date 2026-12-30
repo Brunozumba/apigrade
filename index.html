@@ -3,17 +3,124 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ApiGrade — Plataforma de Gestão e Distribuição de APIs e Webhooks</title>
-    <meta name="description" content="Plataforma SaaS profissional de gestão, centralização, distribuição, replicação e monitorização de APIs e Webhooks." />
-    <meta property="og:title" content="ApiGrade — Gestão e Distribuição de APIs e Webhooks" />
-    <meta property="og:description" content="Registe uma API principal e crie até 10 APIs secundárias independentes com distribuição em tempo real, Webhooks HMAC e painel administrativo." />
+    <title>ApiGrade — Gestão Segura de APIs, Webhooks e Eventos</title>
+    <meta
+      name="description"
+      content="Crie, conecte, teste e distribua APIs e Webhooks com assinatura HMAC-SHA256, detecção automática e até 10 endpoints por integração no ApiGrade."
+    />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#1D4ED8" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="ApiGrade" />
+
+    <!-- Icons & PWA Manifest -->
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+
+    <!-- Open Graph / Social Sharing -->
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="ApiGrade" />
+    <meta property="og:locale" content="pt_AO" />
+    <meta property="og:locale:alternate" content="pt_PT" />
+    <meta property="og:title" content="ApiGrade — Gestão Segura de APIs, Webhooks e Eventos" />
+    <meta
+      property="og:description"
+      content="Gere APIs secundárias, Webhooks HMAC-SHA256 e URLs base com testes automáticos de conformidade em tempo real."
+    />
+    <meta property="og:image" content="/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="ApiGrade — Plataforma de Gestão de APIs e Webhooks" />
+
+    <!-- Twitter / X Cards -->
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="ApiGrade — Gestão Segura de APIs, Webhooks e Eventos" />
+    <meta
+      name="twitter:description"
+      content="Crie e monitorize APIs REST e Webhooks com assinatura criptográfica HMAC-SHA256 e validação automática."
+    />
+    <meta name="twitter:image" content="/og-image.png" />
+
+    <!-- Preconnect & Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&family=Public+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&family=Public+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Structured Data (Schema.org JSON-LD — strictly factual) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "name": "ApiGrade",
+            "description": "Plataforma de gestão, centralização, distribuição e monitorização segura de APIs e Webhooks."
+          },
+          {
+            "@type": "WebSite",
+            "name": "ApiGrade",
+            "inLanguage": ["pt", "pt-AO", "pt-PT"]
+          },
+          {
+            "@type": "SoftwareApplication",
+            "name": "ApiGrade",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Web",
+            "description": "Gera automaticamente URLs base, APIs principais e secundárias e Webhooks protegidos por HMAC-SHA256 com testes de conformidade em tempo real.",
+            "featureList": [
+              "Provisionamento automático de API, Webhook e URL Base no registo",
+              "Geração de até 10 APIs secundárias e webhooks por integração",
+              "Detecção automática de métodos HTTP, autenticação e assinaturas",
+              "Assinatura HMAC-SHA256 com protecção contra replay",
+              "Protecção SSRF com validação DNS e encriptação AES-256-GCM"
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Como funciona a geração automática de APIs e Webhooks no ApiGrade?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Ao concluir o registo, o ApiGrade cria automaticamente o seu URL base, uma API principal gerida, uma API secundária funcional e um Webhook seguro com assinatura HMAC-SHA256, testando todos os endpoints em tempo real."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Como os Webhooks são protegidos contra acessos indevidos?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Os webhooks suportam assinatura HMAC-SHA256 com verificação de timestamp contra ataques de repetição, além de autenticação Bearer, Basic ou API Key e bloqueio SSRF por validação DNS."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Quantas APIs secundárias posso gerar a partir de uma API principal?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "É possível gerar até 10 APIs secundárias independentes por cada API principal, cada uma com chave própria em hash SHA-256, limite de requisições e webhook associado opcional."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
   </head>
   <body class="bg-[#F8FAFC] text-[#0F172A] antialiased">
+    <a
+      href="#main-content"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-[#1D4ED8] focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
+    >
+      Saltar para o conteúdo principal
+    </a>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

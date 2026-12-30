@@ -4,10 +4,13 @@ import fs from 'node:fs';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { HttpMethod } from './src/shared/types.ts';
-import { registerAuthRoutes } from './src/server/authRoutes.ts';
+import { registerAuthRoutes, getClientIp, getBaseOrigin } from './src/server/authRoutes.ts';
+import { registerBetterAuthRoutes, isBetterAuthConfigured } from './src/server/betterAuth.ts';
 import { registerWorkspaceRoutes } from './src/server/workspaceRoutes.ts';
 import { registerAdminRoutes } from './src/server/adminRoutes.ts';
+import { checkDatabaseHealth, recordConsentInNeon } from './src/db/index.ts';
 import {
   assertEncryptionKeyReady,
   decryptSecret,
@@ -23,6 +26,7 @@ import {
   runPollingForPrimaryApi,
 } from './src/server/dispatcher.ts';
 import { SlidingWindowRateLimiter } from './src/server/engine.ts';
+import { handleManagedApiHttpRequest } from './src/server/managedRuntime.ts';
 import { store } from './src/server/store.ts';
 
 const PORT = Number(process.env['PORT']) || 3000;
@@ -41,19 +45,28 @@ function getAllowedOrigins(): Set<string> {
   return new Set(all);
 }
 
-async function startServer() {
-  assertEncryptionKeyReady();
-  await store.init();
+const apiAbuseLimiter = new SlidingWindowRateLimiter();
+
+function resolvePublicSeoOrigin(req: express.Request): string {
+  const configured = (process.env['PUBLIC_WEBHOOK_ORIGIN'] || process.env['APP_URL'] || '').trim().replace(/\/+$/, '');
+  if (configured && /^https?:\/\//i.test(configured) && !configured.includes('MY_APP_URL')) {
+    return configured;
+  }
+  return getBaseOrigin(req).replace(/\/+$/, '');
+}
+
+export function createApp(_options?: { serveStaticFrontend?: boolean }): express.Express {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
   const allowedOrigins = getAllowedOrigins();
+  const isProd = process.env['NODE_ENV'] === 'production';
 
   // Strict CORS for configured origins
   app.use((req, res, next) => {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
-    if (origin && (allowedOrigins.has(origin) || process.env['NODE_ENV'] !== 'production')) {
+    if (origin && (allowedOrigins.has(origin) || !isProd)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -82,21 +95,220 @@ async function startServer() {
     })
   );
 
-  // Security headers
+  // Layered Security Headers (production enforces HSTS + strict CSP; preview keeps Vite dev working cleanly)
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    if (isProd) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self' https://www.googletagmanager.com https://connect.facebook.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://*.neon.tech https://www.google-analytics.com https://region1.google-analytics.com; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+      );
+    }
     next();
   });
 
-  // Healthcheck (used by Cloud Run / Render health checks & uptime probes)
-  app.get('/api/health', (_req, res) => {
+  // Global anti-abuse rate limiter for /api/* (excludes /api/health)
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/health') {
+      next();
+      return;
+    }
+    const ip = getClientIp(req);
+    const rate = apiAbuseLimiter.check(`api_ip:${ip}`, 240, 60_000);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({ error: 'Demasiados pedidos deste endereço IP. Tente novamente em instantes.' });
+      return;
+    }
+    next();
+  });
+
+  // Technical SEO & AI Search Optimization dynamic endpoints
+  app.get('/robots.txt', (req, res) => {
+    const origin = resolvePublicSeoOrigin(req);
+    const lines = [
+      'User-agent: *',
+      'Allow: /',
+      'Disallow: /admin',
+      'Disallow: /admin/',
+      'Disallow: /dashboard',
+      'Disallow: /verify-email',
+      'Disallow: /reset-password',
+      'Disallow: /api/',
+      'Disallow: /v1/',
+      'Disallow: /webhooks',
+      'Disallow: /webhooks/',
+      'Disallow: /managed/',
+      '',
+      '# Search-oriented AI crawlers allowed on public pages',
+      'User-agent: OAI-SearchBot',
+      'Allow: /',
+      'Disallow: /admin',
+      'Disallow: /api/',
+      '',
+      'User-agent: PerplexityBot',
+      'Allow: /',
+      'Disallow: /admin',
+      'Disallow: /api/',
+      '',
+      'User-agent: ChatGPT-User',
+      'Allow: /',
+      'Disallow: /admin',
+      'Disallow: /api/',
+      '',
+      '# Bulk training scrapers disallowed from private app surfaces',
+      'User-agent: GPTBot',
+      'Allow: /llms.txt',
+      'Allow: /sobre',
+      'Allow: /privacidade',
+      'Allow: /termos',
+      'Disallow: /admin',
+      'Disallow: /dashboard',
+      'Disallow: /api/',
+      '',
+      `Sitemap: ${origin}/sitemap.xml`,
+      '',
+    ];
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(lines.join('\n'));
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const origin = resolvePublicSeoOrigin(req);
+    const today = new Date().toISOString().slice(0, 10);
+    const staticPublicPaths = [
+      { loc: '/', changefreq: 'weekly', priority: '1.0' },
+      { loc: '/login', changefreq: 'monthly', priority: '0.6' },
+      { loc: '/sobre', changefreq: 'monthly', priority: '0.7' },
+      { loc: '/privacidade', changefreq: 'monthly', priority: '0.5' },
+      { loc: '/termos', changefreq: 'monthly', priority: '0.5' },
+      { loc: '/cookies', changefreq: 'monthly', priority: '0.4' },
+      { loc: '/contactos', changefreq: 'monthly', priority: '0.6' },
+    ];
+    const cmsPaths = store.state.contentPages
+      .filter((p) => p.published && p.path && !p.path.startsWith('/admin') && !p.path.startsWith('/api'))
+      .map((p) => ({
+        loc: p.path.startsWith('/') ? p.path : `/${p.path}`,
+        changefreq: 'weekly',
+        priority: '0.7',
+      }));
+    const seen = new Set<string>();
+    const allEntries = [...staticPublicPaths, ...cmsPaths].filter((entry) => {
+      if (seen.has(entry.loc)) return false;
+      seen.add(entry.loc);
+      return true;
+    });
+    const xmlEscape = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const urlNodes = allEntries
+      .map(
+        (e) =>
+          `  <url>\n    <loc>${xmlEscape(`${origin}${e.loc}`)}</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>${e.changefreq}</changefreq>\n    <priority>${e.priority}</priority>\n  </url>`
+      )
+      .join('\n');
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlNodes}\n</urlset>\n`;
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(xml);
+  });
+
+  app.get('/llms.txt', (req, res) => {
+    const origin = resolvePublicSeoOrigin(req);
+    const content = [
+      '# ApiGrade',
+      '',
+      '> Plataforma de gestão, centralização, distribuição e monitorização segura de APIs REST e Webhooks em tempo real.',
+      '',
+      '## O que é o ApiGrade',
+      '- Permite criar e conectar uma API Principal (gerida pelo ApiGrade ou externa via HTTPS com validação SSRF/DNS).',
+      '- Gera automaticamente até 10 APIs Secundárias isoladas (/v1/<slug>) com chaves individuais em hash SHA-256 e rate limiting.',
+      '- Gera e valida Webhooks HTTPS (/webhooks/<slug>) com assinatura HMAC-SHA256, protecção contra replay e retries automáticos.',
+      '- Detecta automaticamente métodos HTTP, autenticação, cabeçalhos de assinatura, TLS e campos JSON de endpoints externos.',
+      '',
+      '## Arquitectura e Segurança',
+      '- Autenticação: Better Auth com PostgreSQL (Neon) em produção e fallback nativo scrypt + HttpOnly cookies.',
+      '- Encriptação de segredos em repouso: AES-256-GCM.',
+      '- Protecções activas: CSRF, SSRF com validação DNS, rate limiting, HSTS, CSP, RBAC separado (utilizadores vs administradores).',
+      '- Privacidade: Consentimento de cookies granular compatível com RGPD e Lei n.º 22/11 de Angola.',
+      '',
+      '## Ligações Públicas',
+      `- Página Principal: ${origin}/`,
+      `- Sitemap: ${origin}/sitemap.xml`,
+      `- Política de Privacidade: ${origin}/privacidade`,
+      `- Termos de Utilização: ${origin}/termos`,
+      `- Política de Cookies: ${origin}/cookies`,
+      '',
+    ].join('\n');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(content);
+  });
+
+  // Privacy & Cookie Consent Log API (GDPR + Angola Lei 22/11)
+  app.post('/api/public/consent', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const visitorIdRaw = typeof body['visitorId'] === 'string' ? body['visitorId'].trim() : '';
+    const visitorId = /^[a-zA-Z0-9_-]{8,80}$/.test(visitorIdRaw)
+      ? visitorIdRaw
+      : `vis_${crypto.randomBytes(12).toString('hex')}`;
+    const analytics = Boolean(body['analytics']);
+    const marketing = Boolean(body['marketing']);
+    const policyVersion = typeof body['policyVersion'] === 'string' ? body['policyVersion'].slice(0, 24) : '2026-12';
+    const locale = typeof body['locale'] === 'string' ? body['locale'].slice(0, 12) : 'pt';
+    const ipHash = crypto.createHash('sha256').update(getClientIp(req)).digest('hex').slice(0, 24);
+    const userAgent = String(req.headers['user-agent'] ?? '').slice(0, 240);
+    const id = `cns_${crypto.randomBytes(8).toString('hex')}`;
+
+    const storedInNeon = await recordConsentInNeon({
+      id,
+      visitorId,
+      necessary: true,
+      analytics,
+      marketing,
+      policyVersion,
+      locale,
+      ipHash,
+      userAgent,
+    });
+
+    store.addAudit({
+      actorId: null,
+      actorEmail: visitorId,
+      actorRole: 'visitor',
+      scope: 'security',
+      action: 'privacy.consent_recorded',
+      targetType: 'consent',
+      targetId: id,
+      metadata: { necessary: true, analytics, marketing, policyVersion, locale, storedInNeon },
+      ipAddress: ipHash,
+    });
+
+    res.status(201).json({
+      ok: true,
+      id,
+      visitorId,
+      preferences: { necessary: true, analytics, marketing, policyVersion, updatedAt: new Date().toISOString() },
+      storedInNeon,
+    });
+  });
+
+  // Healthcheck (used by Vercel / Cloud Run / Render health checks & uptime probes)
+  app.get('/api/health', async (_req, res) => {
     const persistence = store.getPersistenceStatus();
     const encryption = getEncryptionKeyStatus();
+    const dbHealth = await checkDatabaseHealth();
     res.json({
-      status: 'ok',
+      status: dbHealth.reachable ? 'ok' : 'degraded',
       service: 'ApiGrade',
       persistence: persistence.mode,
+      database: dbHealth,
+      betterAuthConfigured: isBetterAuthConfigured(),
       encryption: encryption.mode,
       timestamp: new Date().toISOString(),
     });
@@ -121,6 +333,9 @@ async function startServer() {
     await store.flush();
     res.json({ ok: true, summary });
   });
+
+  // LIVE MANAGED PRIMARY API RUNTIME: /managed/:slug and /managed/:slug/*
+  app.all(/^\/managed\/([a-z0-9-]+)(\/.*)?$/i, handleManagedApiHttpRequest);
 
   // LIVE SECONDARY API GATEWAY: /v1/:slug and /v1/:slug/*
   app.all(/^\/v1\/([a-z0-9-]+)(\/.*)?$/i, async (req, res) => {
@@ -289,7 +504,14 @@ async function startServer() {
         res.status(401).json({ error: 'Assinatura HMAC obrigatória em falta (cabeçalho X-ApiGrade-Signature).' });
         return;
       }
-      const check = verifyHmacSignature(secret, rawBody, sigHeader);
+      const check = verifyHmacSignature(
+        secret,
+        rawBody,
+        sigHeader,
+        300,
+        Math.floor(Date.now() / 1000),
+        typeof req.headers['x-webhook-timestamp'] === 'string' ? req.headers['x-webhook-timestamp'] : undefined
+      );
       if (!check.valid) {
         res.status(401).json({ error: check.reason ?? 'Assinatura HMAC inválida.' });
         return;
@@ -400,7 +622,9 @@ async function startServer() {
     });
 
     res.status(202).json({
+      ok: true,
       received: true,
+      test: eventName === 'webhook.test' || inboundBody?.test === true,
       event: eventName,
       idempotencyKey: result.idempotencyKey,
       deduplicated: result.deduplicated,
@@ -408,6 +632,37 @@ async function startServer() {
       dispatchedDeliveries: result.deliveries.length,
     });
   };
+
+  // Explicit diagnostics for bare /webhooks (prevents confusing HTML 404 when a provider hits the base path without /:slug)
+  app.get(['/webhooks', '/webhooks/'], (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'ApiGrade Webhook Receiver',
+      usage: 'Use o URL completo do webhook gerado (/webhooks/<slug>) em vez do caminho base /webhooks.',
+      expectedPath: '/webhooks/:slug',
+    });
+  });
+
+  app.all(['/webhooks', '/webhooks/'], (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null;
+    const eventName =
+      (typeof req.headers['x-apigrade-event'] === 'string' && req.headers['x-apigrade-event'].trim()) ||
+      (typeof req.headers['x-webhook-event'] === 'string' && req.headers['x-webhook-event'].trim()) ||
+      (typeof body?.event === 'string' && body.event.trim()) ||
+      null;
+    const webhookId =
+      (typeof req.headers['x-webhook-id'] === 'string' && req.headers['x-webhook-id'].trim()) ||
+      (typeof req.headers['x-apigrade-idempotency-key'] === 'string' && req.headers['x-apigrade-idempotency-key'].trim()) ||
+      null;
+    res.status(400).json({
+      ok: false,
+      error:
+        'URL de webhook incompleto: enviou para /webhooks sem o identificador final. Configure o URL completo do webhook (/webhooks/<slug>) obtido na secção Webhooks do painel ApiGrade.',
+      expectedPath: '/webhooks/:slug',
+      receivedEvent: eventName,
+      webhookId,
+    });
+  });
 
   // Liveness verification for generated webhooks (GET /webhooks/:slug)
   app.get('/webhooks/:ingestToken', (req, res) => {
@@ -448,9 +703,29 @@ async function startServer() {
   app.all('/api/webhooks/ingest/:ingestToken', handleWebhookIngest);
 
   // Register Application API Routes
+  registerBetterAuthRoutes(app);
   registerAuthRoutes(app);
   registerWorkspaceRoutes(app);
   registerAdminRoutes(app);
+
+  // Safe global error handler (never leaks internal stack traces in production)
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const status = (err as { status?: number })?.status;
+    if (status && status >= 400 && status < 500) {
+      res.status(status).json({ error: 'Pedido inválido ou malformado.' });
+      return;
+    }
+    console.error('[ApiGrade Error]', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Erro interno do servidor. Tente novamente dentro de instantes.' });
+  });
+
+  return app;
+}
+
+async function startServer() {
+  assertEncryptionKeyReady();
+  await store.init();
+  const app = createApp({ serveStaticFrontend: true });
 
   // Background Polling Worker (checks eligible primary APIs every 30s)
   setInterval(() => {
@@ -478,7 +753,7 @@ async function startServer() {
     const distDir = path.resolve(process.cwd(), 'dist');
     const indexHtml = path.join(distDir, 'index.html');
     app.use(express.static(distDir));
-    app.get(/^\/(?!api\/|v1\/|webhooks\/).*/, (_req, res) => {
+    app.get(/^\/(?!api\/|v1\/|webhooks\/|managed\/|robots\.txt$|sitemap\.xml$|llms\.txt$).*/, (_req, res) => {
       if (fs.existsSync(indexHtml)) {
         res.sendFile(indexHtml);
       } else {
@@ -505,7 +780,14 @@ async function startServer() {
   process.once('SIGINT', () => void gracefulShutdown('SIGINT'));
 }
 
-startServer().catch((err) => {
-  console.error('Fatal server startup error:', err);
-  process.exit(1);
-});
+const isMainModule =
+  !process.env['VERCEL'] &&
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isMainModule) {
+  startServer().catch((err) => {
+    console.error('Fatal server startup error:', err);
+    process.exit(1);
+  });
+}

@@ -115,9 +115,16 @@ export interface PrimaryApiPublic {
   lastPolledAt: string | null;
   lastPollHash: string | null;
   status: 'active' | 'suspended';
+  isManaged?: boolean;
+  managedSlug?: string | null;
   secondaryCount: number;
   totalRequests: number;
   avgLatencyMs: number;
+  lastTestAt?: string | null;
+  lastTestStatus?: 'passed' | 'failed' | 'warning';
+  lastTestHttpStatus?: number;
+  lastTestLatencyMs?: number;
+  lastTestError?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -135,6 +142,7 @@ export interface SecondaryApiPublic {
   generatedWebhookUrl: string;
   webhookUrl: string;
   webhookIngestToken: string;
+  linkedWebhookId?: string | null;
   keyPrefix: string;
   status: 'active' | 'inactive';
   subscribedEvents: string[];
@@ -145,6 +153,11 @@ export interface SecondaryApiPublic {
   failureCount: number;
   avgLatencyMs: number;
   lastUsedAt: string | null;
+  lastTestAt?: string | null;
+  lastTestStatus?: 'passed' | 'failed';
+  lastTestHttpStatus?: number;
+  lastTestLatencyMs?: number;
+  lastTestError?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -308,3 +321,76 @@ export interface DashboardMetrics {
     count: number;
   }[];
 }
+
+export interface ConformityCheckItem {
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface ConformityTestReport {
+  ok: boolean;
+  httpStatus: number;
+  latencyMs: number;
+  testedUrl: string;
+  checks: ConformityCheckItem[];
+  error?: string;
+}
+
+export interface EndpointInspectionResult {
+  reachable: boolean;
+  probeMethod: string;
+  probeMethodsTried: string[];
+  httpStatus: number;
+  latencyMs: number;
+  normalizedUrl: string;
+  baseOrigin: string;
+  path: string;
+  isHttps: boolean;
+  redirectUrl: string | null;
+  methods: HttpMethod[];
+  methodsDetected: boolean;
+  auth: PrimaryAuthType | 'hmac' | 'unknown';
+  authHeaderName: string;
+  authRequired: boolean;
+  authChallenge: string | null;
+  signatureScheme: 'hmac-sha256' | 'bearer' | 'api_key' | 'none';
+  signatureHeaderName: string | null;
+  contentType: string | null;
+  responseFormat: 'json' | 'xml' | 'text' | 'html' | 'unknown';
+  detectedFields: string[];
+  rateLimit: {
+    limit: string | null;
+    remaining: string | null;
+  } | null;
+  securityHeaders: {
+    hsts: boolean;
+    corsAllowHeaders: string | null;
+    server: string | null;
+  };
+  suggestedName: string;
+  suggestedEvents: string[];
+  conformityChecks: ConformityCheckItem[];
+  server: string | null;
+  allowHeader: string | null;
+  warning: string | null;
+  note: string;
+}
+
+export interface OnboardingProvisionBundle {
+  baseUrls: {
+    origin: string;
+    apiBaseUrl: string;
+    webhookReceiveBaseUrl: string;
+  };
+  primaryApi: PrimaryApiPublic;
+  secondaryApi: SecondaryApiPublic;
+  plainApiKey: string;
+  webhook: WebhookPublic;
+  plainSigningSecret: string;
+  conformity: {
+    api: ConformityTestReport;
+    webhook: ConformityTestReport;
+  };
+}
+
