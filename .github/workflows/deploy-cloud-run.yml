@@ -84,15 +84,32 @@ jobs:
           REGION: ${{ vars.GCP_REGION || 'europe-west2' }}
           SERVICE: ${{ vars.GCP_RUN_SERVICE || 'apigrade' }}
           EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          PUBLIC_URL: ${{ vars.GCP_PUBLIC_APP_URL || 'https://apigrade.ai.studio' }}
         run: |
           SERVICE_URL="$(gcloud run services describe "$SERVICE" --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)')"
           test -n "$SERVICE_URL"
 
-          VERSION_JSON="$(curl --fail --silent --show-error --retry 12 --retry-delay 5 "$SERVICE_URL/api/version")"
-          echo "$VERSION_JSON"
-          ACTUAL_SHA="$(printf '%s' "$VERSION_JSON" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).version||''))")"
-          test "$ACTUAL_SHA" = "$EXPECTED_SHA"
+          SERVICE_VERSION_JSON="$(curl --fail --silent --show-error --retry 12 --retry-delay 5 "$SERVICE_URL/api/version")"
+          echo "$SERVICE_VERSION_JSON"
+          SERVICE_SHA="$(printf '%s' "$SERVICE_VERSION_JSON" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).version||''))")"
+          test "$SERVICE_SHA" = "$EXPECTED_SHA"
 
           curl --fail --silent --show-error "$SERVICE_URL/api/health/ready" > /tmp/apigrade-ready.json
           cat /tmp/apigrade-ready.json
-          echo "Production serves commit $ACTUAL_SHA at $SERVICE_URL" >> "$GITHUB_STEP_SUMMARY"
+
+          FRONTEND_VERSION_JSON="$(curl --fail --silent --show-error --retry 12 --retry-delay 5 "$PUBLIC_URL/build-version.json")"
+          echo "$FRONTEND_VERSION_JSON"
+          FRONTEND_SHA="$(printf '%s' "$FRONTEND_VERSION_JSON" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).buildId||''))")"
+          test "$FRONTEND_SHA" = "$EXPECTED_SHA"
+
+          PUBLIC_VERSION_JSON="$(curl --fail --silent --show-error --retry 12 --retry-delay 5 "$PUBLIC_URL/api/version")"
+          echo "$PUBLIC_VERSION_JSON"
+          PUBLIC_SHA="$(printf '%s' "$PUBLIC_VERSION_JSON" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).version||''))")"
+          test "$PUBLIC_SHA" = "$EXPECTED_SHA"
+          curl --fail --silent --show-error "$PUBLIC_URL/api/health/ready" > /tmp/apigrade-public-ready.json
+          cat /tmp/apigrade-public-ready.json
+
+          {
+            echo "Production Cloud Run service serves commit $SERVICE_SHA at $SERVICE_URL."
+            echo "Public frontend and backend domain $PUBLIC_URL serves the same commit."
+          } >> "$GITHUB_STEP_SUMMARY"
