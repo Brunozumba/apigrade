@@ -77,14 +77,13 @@ O worker é executado pelo endpoint autenticado /api/internal/cron-tick. No Verc
 
 O painel central pode associar APIs principais, APIs secundárias e webhooks já existentes. A associação é apenas uma ligação relacional: não copia, move, apaga nem altera o recurso original. Cada recurso só pode estar associado a uma integração por proprietário. A remoção da associação não apaga o recurso.
 
-## Limitações desta fase
+## O que falta antes de produção
 
-Ainda não estão disponíveis na interface:
-- autenticação configurável por destino (Bearer, Basic, API Key e headers personalizados);
-- transformação e filtros avançados de payload;
-- gestão de categorias personalizadas, logótipos e etiquetas;
-- gestão completa de destinos múltiplos e regras condicionais;
-- visualização detalhada das respostas de cada entrega e replay manual;
-- OAuth 2.0 e renovação automática de tokens.
+- Fluxo OAuth 2.0 completo, incluindo autorização, armazenamento seguro de refresh tokens e renovação automática.
+- Gestão avançada de destinos e regras condicionais pela interface.
+- Testes end-to-end com Neon e um receptor HTTP externo real.
+- Testes de concorrência do worker e de encaminhamento entre integrações internas.
+- Rever a protecção dos payloads: os eventos são actualmente guardados em JSONB no PostgreSQL e não têm encriptação adicional ao nível da aplicação.
+- Confirmar o agendamento do worker no ambiente de alojamento. O cron incluído no Vercel Hobby corre diariamente; para processamento frequente é necessário um runtime persistente ou um scheduler externo.
 
-Estas capacidades devem ser acrescentadas em fases seguintes antes de considerar o módulo integralmente concluído para produção.
+As APIs e webhooks antigos continuam a ser os registos originais. A associação central não migra nem elimina esses registos.
