@@ -49,6 +49,7 @@ import {
   SupportView,
 } from './DocsBillingSupportProfile';
 import { LanguageSwitcher, useI18n } from '../lib/i18n';
+import { WorkspaceApiDocumentation } from './WorkspaceApiDocumentation';
 
 interface UserWorkspaceProps {
   user: UserPublic;
@@ -745,7 +746,10 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
           )}
 
           {activeTab === 'docs' && (
-            <DocumentationView secondaryApis={secondaryApis} initialSecondaryId={docsSecondaryId} />
+            <div className="space-y-6">
+              <DocumentationView secondaryApis={secondaryApis} initialSecondaryId={docsSecondaryId} />
+              <WorkspaceApiDocumentation primaryApis={primaryApis} webhooks={webhooks} />
+            </div>
           )}
 
           {activeTab === 'billing' && <BillingView onUserUpdated={onUserUpdated} />}
