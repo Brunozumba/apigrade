@@ -171,6 +171,58 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     next();
   });
 
+
+  // Public ApiGrade discovery: applications can inspect supported protocols without credentials.
+  const apiGradeDiscovery = (req: express.Request) => {
+    const origin = getBaseOrigin(req).replace(/\\/+$/, '');
+    return {
+      service: 'ApiGrade',
+      protocol: 'apigrade-connect',
+      protocolVersion: '1.0',
+      status: 'available',
+      baseUrl: origin,
+      authentication: {
+        eventIngestion: ['X-ApiGrade-Key', 'Authorization: Bearer'],
+        userAuthorization: 'browser-session-required',
+        note: 'Discovery is public. Private operations require an application credential or explicit user authorization.',
+      },
+      endpoints: {
+        discovery: '/connect/v1/discovery',
+        health: '/connect/v1/health',
+        eventIngestion: '/connect/v1/events/{integrationId}',
+        legacyEventIngestion: '/api/integrations/{integrationId}/events',
+        management: '/api/integrations',
+        webhooks: '/api/webhooks/ingest/{ingestToken}',
+        cron: '/api/internal/cron-tick',
+      },
+      capabilities: ['rest-api', 'webhooks', 'event-routing', 'delivery-retries', 'idempotency', 'hmac-signatures'],
+      limitations: [
+        'Discovery does not reveal or issue private secrets.',
+        'MoMenu credentials and merchant bank details remain owned by the payment application.',
+        'OAuth browser authorization and automatic credential provisioning must be completed before claiming zero-secret onboarding.',
+      ],
+    };
+  };
+  app.get('/connect/v1/discovery', (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json(apiGradeDiscovery(req));
+  });
+  app.get('/.well-known/apigrade.json', (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json(apiGradeDiscovery(req));
+  });
+  app.get('/connect/v1/health', async (_req, res) => {
+    const dbHealth = await checkDatabaseHealth();
+    res.status(dbHealth.reachable ? 200 : 503).json({
+      service: 'ApiGrade',
+      protocol: 'apigrade-connect',
+      protocolVersion: '1.0',
+      status: dbHealth.reachable ? 'ready' : 'degraded',
+      database: { reachable: dbHealth.reachable, provider: dbHealth.provider },
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   // Technical SEO & AI Search Optimization dynamic endpoints
   app.get('/robots.txt', (req, res) => {
     const origin = resolvePublicSeoOrigin(req);
