@@ -891,8 +891,6 @@ async function runPollingForPrimaryApiUnlocked(primary: PrimaryApiInternal): Pro
 
   const contentHash = crypto.createHash('sha256').update(probe.bodyPreview).digest('hex');
   const changed = primary.lastPollHash !== contentHash;
-  primary.lastPollHash = contentHash;
-  store.save();
 
   let dispatchedCount = 0;
   if (changed) {
@@ -918,6 +916,11 @@ async function runPollingForPrimaryApiUnlocked(primary: PrimaryApiInternal): Pro
     });
     dispatchedCount = result.deliveries.length;
   }
+
+  // Advance the snapshot only after the event engine accepted the changed payload.
+  // If dispatch throws, the same content is retried on the next polling attempt.
+  primary.lastPollHash = contentHash;
+  store.save();
 
   return {
     ok: true,
