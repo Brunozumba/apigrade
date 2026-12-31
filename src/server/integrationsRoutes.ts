@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
-import { and, desc, eq, isNull, lte, or } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, lte, or } from 'drizzle-orm';
 import { getDb } from '../db/index.ts';
 import * as schema from '../db/schema.ts';
 import {
   encryptSecret,
   generateOpaqueToken,
   generatePrefixedKey,
+  hashToken,
   maskSecretHint,
   decryptSecret,
   safeExternalFetch,
@@ -16,12 +17,14 @@ import {
   verifyTokenHash,
 } from './crypto.ts';
 import { getBaseOrigin, requireUserAuth, verifyCsrf, type AuthedRequest } from './authRoutes.ts';
+import { SlidingWindowRateLimiter } from './engine.ts';
 
 const CATEGORIES = new Set([
   'ecommerce', 'payments', 'crm', 'erp', 'web', 'mobile', 'ai',
   'marketing', 'communications', 'automation', 'internal', 'other', 'custom',
 ]);
 const ENVIRONMENTS = new Set(['production', 'development', 'testing']);
+const pairingExchangeLimiter = new SlidingWindowRateLimiter();
 const CREDENTIAL_TYPES = new Set([
   'api_key', 'api_secret', 'bearer_token', 'oauth_client_id',
   'oauth_client_secret', 'webhook_secret', 'hmac_secret', 'basic_auth',
@@ -317,6 +320,115 @@ export function registerIntegrationsRoutes(app: Express): void {
       apiKey: generatedKey.rawKey,
       webhookSigningSecret: signingSecret,
       warning: 'As credenciais anteriores foram imediatamente revogadas. Guarde os novos valores agora.',
+    });
+  });
+
+  // Issue a short-lived pairing code from an authenticated owner session.
+  // The raw code is never persisted and is returned only once.
+  app.post('/api/integrations/:id/pairing-codes', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb();
+    if (!db) return res.status(503).json({ error: 'Base de dados indisponível.' });
+    const current = await ownedIntegration(req.currentUser!.id, String(req.params.id));
+    if (!current || current.status !== 'active') return res.status(404).json({ error: 'Integração activa não encontrada.' });
+
+    const now = new Date();
+    await db.update(schema.integrationPairingCodes).set({ status: 'revoked' }).where(and(
+      eq(schema.integrationPairingCodes.integrationId, current.id),
+      eq(schema.integrationPairingCodes.status, 'pending')
+    ));
+
+    const code = generateOpaqueToken(32);
+    const expiresAt = new Date(now.getTime() + 10 * 60 * 1000);
+    await db.insert(schema.integrationPairingCodes).values({
+      id: `ipc_${crypto.randomBytes(12).toString('hex')}`,
+      ownerId: req.currentUser!.id,
+      integrationId: current.id,
+      codeHash: hashToken(code),
+      status: 'pending',
+      expiresAt,
+      consumedAt: null,
+      createdAt: now,
+    });
+
+    return res.status(201).json({
+      code,
+      expiresAt: expiresAt.toISOString(),
+      exchangeEndpoint: `${getBaseOrigin(req)}/connect/v1/pair/exchange`,
+      integration: { id: current.id, identifier: current.identifier, name: current.name },
+      warning: 'Código de utilização única. Expira em 10 minutos e não pode ser recuperado.',
+    });
+  });
+
+  // Exchange a one-time code for fresh, app-specific credentials. The conditional
+  // UPDATE ... RETURNING is atomic on Neon HTTP and prevents replay/concurrent reuse.
+  app.post('/connect/v1/pair/exchange', async (req: Request, res: Response) => {
+    const db = getDb();
+    if (!db) return res.status(503).json({ error: 'Base de dados indisponível.' });
+
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const rate = pairingExchangeLimiter.check(`pair_exchange:${ip}`, 10, 60_000);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      return res.status(429).json({ error: 'Demasiadas tentativas de emparelhamento. Tente novamente mais tarde.' });
+    }
+
+    const code = cleanText(req.body?.code, 128);
+    if (!/^[A-Za-z0-9_-]{40,60}$/.test(code)) {
+      return res.status(400).json({ error: 'Código de emparelhamento inválido.' });
+    }
+
+    const now = new Date();
+    const claimed = await db.update(schema.integrationPairingCodes).set({
+      status: 'consumed',
+      consumedAt: now,
+    }).where(and(
+      eq(schema.integrationPairingCodes.codeHash, hashToken(code)),
+      eq(schema.integrationPairingCodes.status, 'pending'),
+      gt(schema.integrationPairingCodes.expiresAt, now)
+    )).returning();
+
+    if (!claimed.length) {
+      return res.status(401).json({ error: 'Código inválido, expirado ou já utilizado.' });
+    }
+
+    const pairing = claimed[0];
+    const rows = await db.select().from(schema.integrations).where(and(
+      eq(schema.integrations.id, pairing.integrationId),
+      eq(schema.integrations.ownerId, pairing.ownerId),
+      eq(schema.integrations.status, 'active'),
+      isNull(schema.integrations.deletedAt)
+    )).limit(1);
+    const current = rows[0];
+    if (!current) return res.status(404).json({ error: 'A aplicação associada ao código já não está activa.' });
+
+    const generatedKey = generatePrefixedKey('ag_api');
+    const signingSecret = generateOpaqueToken(32);
+    const updated = await db.update(schema.integrations).set({
+      apiKeyHash: generatedKey.keyHash,
+      apiKeyPrefix: generatedKey.keyPrefix,
+      signingSecretEncrypted: encryptSecret(signingSecret),
+      updatedAt: new Date(),
+    }).where(and(
+      eq(schema.integrations.id, current.id),
+      eq(schema.integrations.status, 'active'),
+      isNull(schema.integrations.deletedAt)
+    )).returning({ id: schema.integrations.id });
+
+    if (!updated.length) return res.status(409).json({ error: 'Não foi possível concluir o emparelhamento. Gere um novo código.' });
+
+    return res.status(200).json({
+      connected: true,
+      protocol: 'apigrade-connect',
+      protocolVersion: '1.0',
+      integration: { id: current.id, identifier: current.identifier, name: current.name, environment: current.environment },
+      credentials: {
+        apiKey: generatedKey.rawKey,
+        webhookSigningSecret: signingSecret,
+        eventHeader: 'X-ApiGrade-Key',
+        eventEndpoint: `${getBaseOrigin(req)}/connect/v1/events/${current.id}`,
+      },
+      scopes: ['events:write', 'webhooks:verify'],
+      warning: 'Credenciais emitidas uma única vez. Guarde-as apenas no backend seguro da aplicação cliente.',
     });
   });
 
