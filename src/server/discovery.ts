@@ -553,7 +553,7 @@ export async function runSecondaryApiConformityTest(args: {
 }): Promise<ConformityTestReport> {
   const { secondary, primary, rawApiKey, origin } = args;
   const cleanOrigin = origin.replace(/\/+$/, '');
-  const testedUrl = `${cleanOrigin}/v1/${secondary.slug}`;
+  const testedUrl = `${cleanOrigin}/v1/${secondary.slug}${primary.endpoints.find((endpoint) => endpoint.method === 'GET' && !endpoint.path.includes('{'))?.path || ''}`;
   const checks: ConformityCheckItem[] = [];
 
   // Check 1: Cryptographic API Key Hash verification (and unauthorized rejection)
@@ -576,16 +576,18 @@ export async function runSecondaryApiConformityTest(args: {
   });
 
   // Check 3: Real live execution through proxySecondaryApiRequest
+  const readEndpoint = primary.endpoints.find((endpoint) => endpoint.method === 'GET' && !endpoint.path.includes('{'));
   const methodToTest: HttpMethod = secondary.allowedMethods.includes('GET')
     ? 'GET'
     : secondary.allowedMethods[0] || 'GET';
+  const testSubPath = methodToTest === 'GET' ? (readEndpoint?.path || '') : '';
 
   const startedAt = Date.now();
   const proxyResult = await proxySecondaryApiRequest({
     secondary,
     primary,
     method: methodToTest,
-    subPath: '',
+    subPath: testSubPath,
     queryParams: {},
     bodyString: '',
     incomingHeaders: {
