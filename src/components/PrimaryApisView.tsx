@@ -239,7 +239,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
         body: { url: baseUrl.trim(), authType, authHeaderName, secret: secret.trim() || undefined },
       });
       setDiscoveryResult(result);
-      const detectedUrl = result.normalizedUrl || baseUrl.trim();
+      const detectedUrl = result.apiBaseUrl || result.normalizedUrl || baseUrl.trim();
       if (result.normalizedUrl) setBaseUrl(result.normalizedUrl);
       const urlName = result.suggestedName || sourceUrlIdentifier(detectedUrl);
       if (!editingId && createMode === 'external') setName(urlName);
