@@ -61,8 +61,8 @@ export interface ProviderStatusResult {
 
 export interface PaymentProviderAdapter {
   readonly code: string;
-  isConfigured(): boolean;
-  healthCheck(): Promise<{ ok: boolean; status: number | null; code: string; message: string }>;
+  isConfigured(environment?: PaymentEnvironment): boolean;
+  healthCheck(environment?: PaymentEnvironment): Promise<{ ok: boolean; status: number | null; code: string; message: string }>;
   createPayment(input: CreatePaymentInput, reference: string): Promise<ProviderCreateResult>;
   getPayment(providerTransactionId: string, environment?: PaymentEnvironment): Promise<ProviderStatusResult>;
   verifyWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>): boolean;
@@ -166,7 +166,7 @@ export class MoMenuPaymentProviderAdapter implements PaymentProviderAdapter {
     private readonly fetcher: FetchLike = fetch,
   ) {}
 
-  isConfigured(): boolean { return Boolean(this.apiKey && /^https:\/\//i.test(this.baseUrl)); }
+  isConfigured(_environment: PaymentEnvironment = 'production'): boolean { return Boolean(this.apiKey && /^https:\/\//i.test(this.baseUrl)); }
 
   async healthCheck() {
     if (!this.isConfigured()) return { ok: false, status: null, code: 'PROVIDER_NOT_CONFIGURED', message: 'O fornecedor principal ainda não tem URL HTTPS e API key configuradas no servidor ApiGrade.' };
@@ -353,12 +353,9 @@ export class AppyPayPaymentProviderAdapter implements PaymentProviderAdapter {
     return appyPayConfig(environment);
   }
 
-  isConfigured(): boolean {
-    const production = this.config('production');
-    const sandbox = this.config('test');
-    const hasCredentials = (c: AppyPayRuntimeConfig) =>
-      Boolean(c.clientId && c.clientSecret && (c.gpoApiKey || c.refApiKey));
-    return hasCredentials(production) || hasCredentials(sandbox);
+  isConfigured(environment: PaymentEnvironment = 'production'): boolean {
+    const config = this.config(environment);
+    return Boolean(config.clientId && config.clientSecret && (config.gpoApiKey || config.refApiKey));
   }
 
   private async accessToken(config: AppyPayRuntimeConfig): Promise<string> {
@@ -395,11 +392,8 @@ export class AppyPayPaymentProviderAdapter implements PaymentProviderAdapter {
     return token;
   }
 
-  async healthCheck() {
-    const production = this.config('production');
-    const sandbox = this.config('test');
-    const config = production.clientId && production.clientSecret ? production : sandbox;
-    const environment = config === production ? 'production' : 'test';
+  async healthCheck(environment: PaymentEnvironment = 'production') {
+    const config = this.config(environment);
     if (!config.clientId || !config.clientSecret || !config.resourceId) {
       return { ok: false, status: null, code: 'PROVIDER_NOT_CONFIGURED', message: 'Credenciais OAuth AppyPay não configuradas no ApiGrade.' };
     }
@@ -616,29 +610,38 @@ function getProvider(code: string): PaymentProviderAdapter | null {
 function configuredProviderCodes(): string[] {
   return (process.env.PAYMENT_PROVIDER_CODE || 'momenu').split(',').map((s) => s.trim()).filter(Boolean);
 }
-export function getPaymentProviderDiagnostics() {
+export function getPaymentProviderDiagnostics(environment: PaymentEnvironment = 'production') {
   const primary = configuredProviderCodes()[0] || 'momenu';
   const fallback = process.env.PAYMENT_PROVIDER_FALLBACK_CODE?.trim() || '';
   const a = getProvider(primary);
   const b = fallback ? getProvider(fallback) : null;
+  const webhookConfigured = primary === 'momenu'
+    ? Boolean(process.env.MOMENU_WEBHOOK_SECRET || process.env.MOMENU_API_KEY_WEBHOOK_SECRET)
+    : primary === 'appypay'
+      ? Boolean(
+          appyPayConfig(environment).webhookUsername &&
+          appyPayConfig(environment).webhookPassword,
+        )
+      : false;
   return {
     primaryProvider: primary,
-    primaryConfigured: Boolean(a?.isConfigured()),
+    primaryConfigured: Boolean(a?.isConfigured(environment)),
     fallbackProvider: fallback || null,
-    fallbackConfigured: Boolean(b?.isConfigured()),
-    fallbackAvailable: Boolean(b?.isConfigured()),
-    webhookConfigured: primary === 'momenu' ? Boolean(process.env.MOMENU_WEBHOOK_SECRET || process.env.MOMENU_API_KEY_WEBHOOK_SECRET) : false,
+    fallbackConfigured: Boolean(b?.isConfigured(environment)),
+    fallbackAvailable: Boolean(b?.isConfigured(environment)),
+    webhookConfigured,
+    environment,
   };
 }
 
-export async function probePaymentGatewayHealth() {
-  const diagnostics = getPaymentProviderDiagnostics();
+export async function probePaymentGatewayHealth(environment: PaymentEnvironment = 'production') {
+  const diagnostics = getPaymentProviderDiagnostics(environment);
   const primary = getProvider(diagnostics.primaryProvider);
-  const primaryProbe = primary?.isConfigured()
-    ? await primary.healthCheck()
-    : { ok: false, status: null, code: 'PROVIDER_NOT_CONFIGURED', message: 'Fornecedor principal não configurado.' };
+  const primaryProbe = primary?.isConfigured(environment)
+    ? await primary.healthCheck(environment)
+    : { ok: false, status: null, code: 'PROVIDER_NOT_CONFIGURED', message: 'Fornecedor principal não configurado para este ambiente.' };
   const fallback = diagnostics.fallbackProvider ? getProvider(diagnostics.fallbackProvider) : null;
-  const fallbackProbe = fallback?.isConfigured() ? await fallback.healthCheck() : null;
+  const fallbackProbe = fallback?.isConfigured(environment) ? await fallback.healthCheck(environment) : null;
   const db = getDb();
   let databaseConnected = false;
   if (db) {
@@ -653,6 +656,7 @@ export async function probePaymentGatewayHealth() {
   return {
     ok: Boolean(activeProvider && databaseConnected),
     ready: Boolean(activeProvider && databaseConnected),
+    environment,
     databaseConfigured: Boolean(db),
     databaseConnected,
     activeProvider,
@@ -664,10 +668,11 @@ export async function probePaymentGatewayHealth() {
       : !databaseConnected
         ? 'Neon PostgreSQL não está acessível. Nenhuma cobrança pode ser iniciada.'
         : activeProvider
-          ? `Motor de pagamentos ligado. Fornecedor activo: ${activeProvider}. Esta verificação não criou qualquer cobrança.`
+          ? `Motor de pagamentos ligado em ${environment === 'production' ? 'produção' : 'Sandbox'}. Fornecedor activo: ${activeProvider}. Esta verificação não criou qualquer cobrança.`
           : primaryProbe.message || 'Nenhum fornecedor de pagamentos passou na verificação de ligação.',
   };
 }
+
 function paymentPublic(row: PaymentOperation): JsonObject {
   return {
     id: row.id,
@@ -747,10 +752,10 @@ export async function createGatewayPayment(input: CreatePaymentInput) {
   const primaryCode = configured[0] || 'momenu';
   let activePrimaryCode = primaryCode;
   let primary = getProvider(primaryCode);
-  if (!primary?.isConfigured()) {
+  if (!primary?.isConfigured(environment)) {
     const fallbackCode = process.env.PAYMENT_PROVIDER_FALLBACK_CODE?.trim() || '';
     const fallbackAdapter = fallbackCode && fallbackCode !== primaryCode ? getProvider(fallbackCode) : null;
-    if (fallbackAdapter?.isConfigured()) {
+    if (fallbackAdapter?.isConfigured(environment)) {
       activePrimaryCode = fallbackCode;
       primary = fallbackAdapter;
     } else {
@@ -808,7 +813,7 @@ export async function createGatewayPayment(input: CreatePaymentInput) {
   if (!result.ok && result.safeToFallback) {
     const fallbackCode = process.env.PAYMENT_PROVIDER_FALLBACK_CODE?.trim() || '';
     const fallback = fallbackCode && fallbackCode !== primaryCode ? getProvider(fallbackCode) : null;
-    if (fallback?.isConfigured()) {
+    if (fallback?.isConfigured(environment)) {
       result = await fallback.createPayment({ ...input, customerPhone: phone, settlement, callbackUrl: callbackUrl || undefined }, reference);
       activeCode = fallbackCode;
     }
