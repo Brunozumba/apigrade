@@ -344,7 +344,7 @@ export async function inspectExternalEndpoint(
         urlCheck.url.toString(),
         {
           method: 'HEAD',
-          headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-AutoDiscovery/2.0' },
+          headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-AutoDiscovery/2.0', ...suppliedAuthHeaders },
         },
         requireHttps, 2, 2500
       );
