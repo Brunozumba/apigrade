@@ -108,6 +108,12 @@ function describeAuth(credential?: IntegrationCredentialPublic): AuthDocumentati
   }
 }
 
+function curlAuthHeader(auth: AuthDocumentation): string {
+  const example = auth.headerExample.trim();
+  if (!example || example.startsWith('(') || /HMAC-SHA256/.test(auth.title)) return '';
+  return `  -H "${example.replace(/"/g, '\\"')}" \\\n`;
+}
+
 function safeHeaders(headers: Record<string, string> | undefined): Array<{ name: string; value: string }> {
   return Object.entries(headers ?? {}).map(([name, value]) => ({
     name,
@@ -177,7 +183,7 @@ function ApiGuide({
         <div><div className="font-semibold text-slate-700">Cabeçalhos adicionais</div><Code>{headerText}</Code></div>
         <div><div className="font-semibold text-slate-700">Parâmetros de query</div><Code>{queryText}</Code></div>
         <div><div className="font-semibold text-slate-700">Como utilizar</div><p className="text-slate-600">Esta API está registada como origem externa/gerida. O teste e as rotas executadas pelo ApiGrade usam a credencial associada no servidor. Quando o seu sistema chamar directamente o fornecedor, faça a chamada no backend e mantenha os segredos em variáveis de ambiente; nunca copie segredos para JavaScript público.</p></div>
-        <Code>{`curl -X ${api.defaultMethod} "${api.baseUrl || '<BASE_URL>'}" \\\n  -H "Accept: application/json" \\\n  -H "Content-Type: application/json" \\\n  # ${auth.headerExample.replace(/\n/g, ' ')}`}</Code>
+        <Code>{`curl -X ${api.defaultMethod} "${api.baseUrl || '<BASE_URL>'}" \\\n  -H "Accept: application/json" \\\n  -H "Content-Type: application/json" \\\n${curlAuthHeader(auth)}`}</Code>
         <div className="text-slate-500">Timeout: {api.timeoutMs} ms · Limite configurado: {api.rateLimitPerMin} pedidos/min · Retries: {api.retries} · Estado: {api.status}.</div>
         <p className="rounded-lg bg-amber-50 p-3 text-amber-900">Nota de arquitectura: o registo de uma API externa e o seu teste não criam automaticamente um proxy público genérico. Para encaminhar eventos, configure uma Ligação e um destino; para invocar a API externa, o adaptador/worker do ApiGrade utiliza a credencial guardada no servidor.</p>
       </div>
@@ -221,7 +227,7 @@ function EndpointGuide({
         <AuthBlock auth={auth} />
         <div><div className="font-semibold text-slate-700">Cabeçalhos específicos</div><Code>{headerText}</Code></div>
         <div><div className="font-semibold text-slate-700">Parâmetros de query</div><Code>{queryText}</Code></div>
-        <div><div className="font-semibold text-slate-700">Exemplo de chamada</div><Code>{`curl -X ${endpoint.method} "${url || '<URL_DO_ENDPOINT>'}" \\\n  -H "Accept: application/json" \\\n  -H "Content-Type: application/json" \\\n  # ${auth.headerExample.replace(/\n/g, ' ')}${endpoint.sampleBody ? ` \\\n  -d '${JSON.stringify(endpoint.sampleBody)}'` : ''}`}</Code></div>
+        <div><div className="font-semibold text-slate-700">Exemplo de chamada</div><Code>{`curl -X ${endpoint.method} "${url || '<URL_DO_ENDPOINT>'}" \\\n  -H "Accept: application/json" \\\n  -H "Content-Type: application/json" \\\n${curlAuthHeader(auth)}${endpoint.sampleBody ? ` \\\n  -d '${JSON.stringify(endpoint.sampleBody)}'` : ''}`}</Code></div>
         <p className="text-slate-500">Timeout: {endpoint.timeoutMs} ms · Limite configurado: {endpoint.rateLimitPerMin} pedidos/min · Estado: {endpoint.status}. O ApiGrade usa esta configuração nos testes e nas operações internas suportadas; não a confunda com um proxy público universal.</p>
       </div>
     </details>
