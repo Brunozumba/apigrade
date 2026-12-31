@@ -1196,7 +1196,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     const customHeaders = parseStringRecord(req.body?.customHeaders);
     const defaultParams = parseStringRecord(req.body?.defaultParams);
     const defaultPayload = typeof req.body?.defaultPayload === 'string' ? req.body.defaultPayload.slice(0, 4000) : '';
-    const pollingEnabled = Boolean(req.body?.pollingEnabled);
+    const pollingEnabled = Boolean(req.body?.pollingEnabled) && (allowedMethods.includes('GET') || Boolean(req.body?.pollingUrl));
     const pollingIntervalSec = Math.max(0, Math.min(86400, Number(req.body?.pollingIntervalSec) || 60));
 
     const urlCheck = await validateExternalUrlWithDns(baseUrl, {
@@ -1205,6 +1205,18 @@ export function registerWorkspaceRoutes(app: Express): void {
     if (!urlCheck.ok) {
       res.status(400).json({ error: urlCheck.error });
       return;
+    }
+
+    let validatedPollingUrl: string | null = null;
+    if (typeof req.body?.pollingUrl === 'string' && req.body.pollingUrl.trim()) {
+      const pollingCheck = await validateExternalUrlWithDns(req.body.pollingUrl.trim(), {
+        requireHttps: store.state.settings.enforceHttpsOutbound,
+      });
+      if (!pollingCheck.ok || pollingCheck.url.origin !== urlCheck.url.origin) {
+        res.status(400).json({ error: 'O endereço de consulta automática é inválido ou pertence a outro domínio da origem.' });
+        return;
+      }
+      validatedPollingUrl = pollingCheck.url.toString();
     }
 
     // Fast live pre-flight / conformity probe before saving
@@ -1281,7 +1293,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       pollingEnabled,
       pollingIntervalSec,
       pollingEventName,
-      pollingUrl: typeof req.body?.pollingUrl === 'string' && req.body.pollingUrl.trim() ? req.body.pollingUrl.trim() : null,
+      pollingUrl: validatedPollingUrl,
       pollingFailureCount: 0,
       pollingBackoffUntil: null,
       lastPollingError: null,
