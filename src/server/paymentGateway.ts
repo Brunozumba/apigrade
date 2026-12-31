@@ -289,6 +289,324 @@ export class MoMenuPaymentProviderAdapter implements PaymentProviderAdapter {
 }
 
 
+type AppyPayRuntimeConfig = {
+  environment: PaymentEnvironment;
+  baseUrl: string;
+  tokenUrl: string;
+  resourceId: string;
+  clientId: string;
+  clientSecret: string;
+  gpoApiKey: string;
+  refApiKey: string;
+  webhookUsername: string;
+  webhookPassword: string;
+};
+const appyPayTokenCache = new Map<string, { token: string; expiresAt: number }>();
+
+function appyPayConfig(environment: PaymentEnvironment): AppyPayRuntimeConfig {
+  const sandbox = environment === 'test';
+  const prefix = sandbox ? 'APPYPAY_SANDBOX_' : 'APPYPAY_';
+  return {
+    environment,
+    baseUrl: (process.env[`${prefix}BASE_URL`] || (sandbox ? 'https://gwy-api-tst.appypay.co.ao' : 'https://gwy-api.appypay.co.ao')).trim().replace(/\/+$/, ''),
+    tokenUrl: (process.env[`${prefix}TOKEN_URL`] || (sandbox
+      ? 'https://login.microsoftonline.com/appypaydev.onmicrosoft.com/oauth2/token'
+      : 'https://login.microsoftonline.com/appypay.co.ao/oauth2/token')).trim(),
+    resourceId: (process.env[`${prefix}RESOURCE_ID`] || (sandbox
+      ? '2aed7612-de64-46b5-9e59-1f48f8902d14'
+      : 'bee57785-7a19-4f1c-9c8d-aa03f2f0e333')).trim(),
+    clientId: (process.env[`${prefix}CLIENT_ID`] || '').trim(),
+    clientSecret: (process.env[`${prefix}CLIENT_SECRET`] || '').trim(),
+    gpoApiKey: (process.env[`${prefix}GPO_API_KEY`] || '').trim(),
+    refApiKey: (process.env[`${prefix}REF_API_KEY`] || '').trim(),
+    webhookUsername: (process.env[`${prefix}WEBHOOK_USERNAME`] || '').trim(),
+    webhookPassword: (process.env[`${prefix}WEBHOOK_PASSWORD`] || '').trim(),
+  };
+}
+
+function appyPayMerchantTransactionId(integrationId: string, idempotencyKey: string): string {
+  return crypto.createHash('sha256').update(`apypay:${integrationId}:${idempotencyKey}`).digest('hex').slice(0, 15).toUpperCase();
+}
+function appyPayReferenceNumber(integrationId: string, idempotencyKey: string): string {
+  const digest = crypto.createHash('sha256').update(`apypay-ref:${integrationId}:${idempotencyKey}`).digest('hex').slice(0, 16);
+  return (BigInt(`0x${digest}`) % 1000000000n).toString().padStart(9, '0');
+}
+function appyPayResultStatus(value: unknown, successful?: unknown): NormalizedPaymentStatus {
+  const response = asObject(value);
+  const code = asString(response.code);
+  const status = asString(response.status).toLowerCase();
+  if (successful === false || ['failed', 'failure', 'rejected', 'declined', 'cancelled', 'canceled', 'expired'].includes(status)) {
+    return status === 'cancelled' || status === 'canceled' || status === 'expired' ? 'cancelled' : 'failed';
+  }
+  // AppyPay code 101 means the request was accepted for processing. Only code 100 is final paid.
+  if (code === '100') return 'succeeded';
+  if (code === '101' || status === 'pending' || status === 'processing' || status === 'success') return 'pending';
+  if (successful === true) return 'pending';
+  return 'unknown';
+}
+
+export class AppyPayPaymentProviderAdapter implements PaymentProviderAdapter {
+  readonly code = 'appypay';
+  constructor(private readonly fetcher: FetchLike = fetch) {}
+
+  private config(environment: PaymentEnvironment): AppyPayRuntimeConfig {
+    return appyPayConfig(environment);
+  }
+
+  isConfigured(): boolean {
+    const production = this.config('production');
+    const sandbox = this.config('test');
+    const hasCredentials = (c: AppyPayRuntimeConfig) =>
+      Boolean(c.clientId && c.clientSecret && (c.gpoApiKey || c.refApiKey));
+    return hasCredentials(production) || hasCredentials(sandbox);
+  }
+
+  private async accessToken(config: AppyPayRuntimeConfig): Promise<string> {
+    if (!config.clientId || !config.clientSecret || !config.resourceId || !config.tokenUrl) {
+      throw new Error('APPYPAY_CREDENTIALS_MISSING');
+    }
+    const cacheKey = crypto.createHash('sha256').update([
+      config.environment, config.tokenUrl, config.clientId, config.resourceId,
+    ].join(':')).digest('hex');
+    const cached = appyPayTokenCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now() + 30000) return cached.token;
+
+    const form = new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: config.clientId,
+      client_secret: config.clientSecret,
+      resource: config.resourceId,
+    });
+    const response = await this.fetcher(config.tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: form.toString(),
+      signal: AbortSignal.timeout(10000),
+    });
+    const body = asObject(await response.json().catch(() => ({})));
+    const token = asString(body.access_token);
+    if (!response.ok || !token) {
+      throw new Error(response.status === 401 || response.status === 403
+        ? 'APPYPAY_AUTH_REJECTED'
+        : `APPYPAY_TOKEN_HTTP_${response.status}`);
+    }
+    const expiresIn = Math.max(60, Number(body.expires_in) || 3600);
+    appyPayTokenCache.set(cacheKey, { token, expiresAt: Date.now() + Math.max(30, expiresIn - 90) * 1000 });
+    return token;
+  }
+
+  async healthCheck() {
+    const production = this.config('production');
+    const sandbox = this.config('test');
+    const config = production.clientId && production.clientSecret ? production : sandbox;
+    const environment = config === production ? 'production' : 'test';
+    if (!config.clientId || !config.clientSecret || !config.resourceId) {
+      return { ok: false, status: null, code: 'PROVIDER_NOT_CONFIGURED', message: 'Credenciais OAuth AppyPay não configuradas no ApiGrade.' };
+    }
+    try {
+      await this.accessToken(config);
+      return {
+        ok: true, status: 200, code: 'AUTHENTICATED',
+        message: `OAuth AppyPay validado em ambiente ${environment === 'production' ? 'de produção' : 'Sandbox'}. Nenhuma cobrança foi criada.`,
+      };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : 'APPYPAY_AUTH_FAILED';
+      return {
+        ok: false, status: code === 'APPYPAY_AUTH_REJECTED' ? 401 : null,
+        code: code === 'APPYPAY_AUTH_REJECTED' ? 'INVALID_CREDENTIALS' : 'PROVIDER_UNREACHABLE',
+        message: code === 'APPYPAY_AUTH_REJECTED'
+          ? 'A AppyPay rejeitou Client ID/Client Secret ou Resource ID. Confirme que pertencem ao mesmo ambiente.'
+          : 'Não foi possível validar o OAuth AppyPay.',
+      };
+    }
+  }
+
+  async createPayment(input: CreatePaymentInput, reference: string): Promise<ProviderCreateResult> {
+    const config = this.config(input.environment);
+    const isReference = input.methodCode === 'bank_reference';
+    const paymentMethodKey = isReference ? config.refApiKey : config.gpoApiKey;
+    if (!config.clientId || !config.clientSecret || !paymentMethodKey) {
+      return {
+        ok: false, providerCode: this.code, status: 'failed',
+        failureCode: 'PROVIDER_CREDENTIALS_MISSING',
+        failureMessage: `Credenciais AppyPay ${input.environment === 'test' ? 'Sandbox' : 'Produção'} incompletas para ${isReference ? 'Referência' : 'MCX'}.`,
+        safeToFallback: true,
+      };
+    }
+    const merchantTransactionId = appyPayMerchantTransactionId(input.integrationId, input.idempotencyKey);
+    const paymentInfo: JsonObject = isReference
+      ? {
+          referenceNumber: appyPayReferenceNumber(input.integrationId, input.idempotencyKey),
+          dueDate: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
+        }
+      : { phoneNumber: safePhone(input.customerPhone).slice(3) };
+    const payload: JsonObject = {
+      amount: Math.round(input.amountAoa),
+      currency: 'AOA',
+      description: input.productName.trim().replace(/[^A-Za-z0-9 ._-]/g, '').slice(0, 100) || 'Pagamento',
+      merchantTransactionId,
+      paymentMethod: `${isReference ? 'REF' : 'GPO'}_${paymentMethodKey}`,
+      paymentInfo,
+    };
+
+    let token: string;
+    try {
+      token = await this.accessToken(config);
+    } catch (error) {
+      const authRejected = error instanceof Error && error.message === 'APPYPAY_AUTH_REJECTED';
+      return {
+        ok: false, providerCode: this.code, status: 'failed',
+        failureCode: authRejected ? 'INVALID_PROVIDER_CREDENTIALS' : 'PROVIDER_AUTH_UNAVAILABLE',
+        failureMessage: authRejected
+          ? 'A autenticação OAuth da AppyPay foi recusada. Verifique Client ID, Client Secret e Resource ID do ambiente.'
+          : 'Não foi possível obter o token OAuth AppyPay.',
+        safeToFallback: authRejected,
+      };
+    }
+
+    try {
+      const response = await this.fetcher(`${config.baseUrl}/v2.0/charges`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(25000),
+      });
+      const body = asObject(await response.json().catch(() => ({})));
+      const responseStatus = asObject(body.responseStatus);
+      if (response.status === 401 || response.status === 403) {
+        return {
+          ok: false, providerCode: this.code, status: 'failed',
+          failureCode: response.status === 401 ? 'PROVIDER_TOKEN_REJECTED' : 'PROVIDER_PERMISSION_DENIED',
+          failureMessage: response.status === 401
+            ? 'A AppyPay recusou o token OAuth para criar a cobrança.'
+            : 'A conta AppyPay não tem permissão para este método de pagamento.',
+          safeToFallback: true,
+        };
+      }
+      if (response.status >= 500 || response.status === 408 || response.status === 429) {
+        return {
+          ok: false, providerCode: this.code, providerTransactionId: merchantTransactionId,
+          status: 'unknown', failureCode: 'PROVIDER_RESULT_UNKNOWN',
+          failureMessage: 'A AppyPay não confirmou o resultado. A operação pode ter sido criada; consulte o mesmo merchantTransactionId antes de tentar outra vez.',
+          safeToFallback: false,
+          metadata: { merchantTransactionId },
+        };
+      }
+      if (!response.ok) {
+        return {
+          ok: false, providerCode: this.code, status: 'failed',
+          failureCode: asString(body.code || responseStatus.code) || `HTTP_${response.status}`,
+          failureMessage: asString(responseStatus.message || body.message) || `A AppyPay recusou o pedido (HTTP ${response.status}).`,
+          safeToFallback: false,
+        };
+      }
+      const code = asString(responseStatus.code);
+      const accepted = responseStatus.successful === true || code === '101' || code === '100';
+      if (!accepted) {
+        return {
+          ok: false, providerCode: this.code, status: 'failed',
+          failureCode: code || 'APPYPAY_CHARGE_REJECTED',
+          failureMessage: asString(responseStatus.message || body.message) || 'A AppyPay não aceitou a cobrança.',
+          safeToFallback: false,
+        };
+      }
+      const referenceInfo = asObject(responseStatus.reference || body.reference);
+      const status = appyPayResultStatus(responseStatus, responseStatus.successful);
+      return {
+        ok: true,
+        providerCode: this.code,
+        providerTransactionId: merchantTransactionId,
+        status: status === 'unknown' ? 'pending' : status,
+        entityCode: asString(referenceInfo.entity) || undefined,
+        referenceNumber: asString(referenceInfo.referenceNumber || paymentInfo.referenceNumber) || undefined,
+        invoiceUrl: asString(body.paymentUrl || body.invoiceUrl) || undefined,
+        splitConfirmed: false,
+        metadata: {
+          chargeId: asString(body.id) || null,
+          merchantTransactionId,
+          appyPayStatusCode: code || null,
+          appyPayStatus: asString(responseStatus.status) || null,
+          environment: input.environment,
+        },
+      };
+    } catch {
+      // A POST timeout may have created the charge. Never fail over or resubmit automatically.
+      return {
+        ok: false, providerCode: this.code, providerTransactionId: merchantTransactionId,
+        status: 'unknown', failureCode: 'PROVIDER_RESULT_UNKNOWN',
+        failureMessage: 'A AppyPay não confirmou a resposta. Não repita a cobrança; consulte o mesmo merchantTransactionId.',
+        safeToFallback: false,
+        metadata: { merchantTransactionId },
+      };
+    }
+  }
+
+  async getPayment(providerTransactionId: string): Promise<ProviderStatusResult> {
+    const environments: PaymentEnvironment[] = ['production', 'test'];
+    let lastError: ProviderStatusResult = { ok: false, status: 'unknown', failureCode: 'APPYPAY_STATUS_UNAVAILABLE' };
+    for (const environment of environments) {
+      const config = this.config(environment);
+      if (!config.clientId || !config.clientSecret) continue;
+      try {
+        const token = await this.accessToken(config);
+        const response = await this.fetcher(`${config.baseUrl}/v2.0/charges/${encodeURIComponent(providerTransactionId)}`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (response.status === 404) {
+          lastError = { ok: true, status: 'unknown', failureCode: 'PAYMENT_NOT_FOUND_IN_ENVIRONMENT' };
+          continue;
+        }
+        if (response.status === 401 || response.status === 403) {
+          lastError = { ok: false, status: 'unknown', failureCode: response.status === 401 ? 'INVALID_PROVIDER_TOKEN' : 'PROVIDER_PERMISSION_DENIED' };
+          continue;
+        }
+        if (!response.ok) {
+          lastError = { ok: false, status: 'unknown', failureCode: `HTTP_${response.status}` };
+          continue;
+        }
+        const body = asObject(await response.json().catch(() => ({})));
+        const responseStatus = asObject(body.responseStatus);
+        const status = appyPayResultStatus(responseStatus, responseStatus.successful);
+        const referenceInfo = asObject(responseStatus.reference || body.reference);
+        return {
+          ok: status !== 'unknown',
+          status,
+          invoiceUrl: asString(body.paymentUrl || body.invoiceUrl) || undefined,
+          entityCode: asString(referenceInfo.entity) || undefined,
+          referenceNumber: asString(referenceInfo.referenceNumber) || undefined,
+        };
+      } catch {
+        lastError = { ok: false, status: 'unknown', failureCode: 'APPYPAY_STATUS_UNAVAILABLE' };
+      }
+    }
+    return lastError;
+  }
+
+  verifyWebhook(_rawBody: string, headers: Record<string, string | string[] | undefined>): boolean {
+    const config = this.config('production');
+    const username = config.webhookUsername;
+    const password = config.webhookPassword;
+    const authorization = headerValue(headers, 'authorization');
+    if (!username || !password || !authorization.startsWith('Basic ')) return false;
+    let provided: Buffer;
+    try {
+      provided = Buffer.from(authorization.slice(6).trim(), 'base64');
+    } catch {
+      return false;
+    }
+    const expected = Buffer.from(`${username}:${password}`, 'utf8');
+    return provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
+  }
+}
+
+
+
 export function registerPaymentProvider(factory: () => PaymentProviderAdapter, code: string): void {
   providerFactories.set(code, factory);
 }
@@ -301,6 +619,7 @@ function getProvider(code: string): PaymentProviderAdapter | null {
   const factory = providerFactories.get(code);
   if (factory) return factory();
   if (code === 'momenu') return new MoMenuPaymentProviderAdapter();
+  if (code === 'appypay') return new AppyPayPaymentProviderAdapter();
   return null;
 }
 function configuredProviderCodes(): string[] {
