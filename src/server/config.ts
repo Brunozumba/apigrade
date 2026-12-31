@@ -193,31 +193,23 @@ export function validateConfig(cfg: AppConfig = loadConfig()): ConfigValidationR
   const warnings: string[] = [];
 
   if (cfg.isProduction) {
+    // Production must fail closed: temporary encryption keys and local JSON storage
+    // can make credentials unreadable or user data disappear after a restart.
     if (cfg.encryptionKey.length < 32) {
-      if (cfg.requireEncryptionKey && !cfg.allowEphemeralKey) {
-        errors.push(
-          'APIGRADE_ENCRYPTION_KEY is mandatory when APIGRADE_REQUIRE_ENCRYPTION_KEY=true and must be at least 32 characters.'
-        );
-      } else {
-        warnings.push(
-          'APIGRADE_ENCRYPTION_KEY is not configured in production; using an ephemeral in-memory session key until a >= 32 char secret is set.'
-        );
-      }
+      errors.push(
+        'APIGRADE_ENCRYPTION_KEY é obrigatória em produção e deve ter pelo menos 32 caracteres. Não é permitido usar uma chave temporária.'
+      );
     }
-    if (cfg.persistenceMode === 'local_json') {
-      if (cfg.allowLocalJsonInProduction) {
-        warnings.push(
-          'PERSISTENCE_MODE=local_json is enabled in production via ALLOW_LOCAL_JSON_IN_PRODUCTION=true (ephemeral on serverless/containers).'
-        );
-      } else {
-        errors.push(
-          'PERSISTENCE_MODE=local_json is not allowed in production. Configure PostgreSQL (DATABASE_URL) or explicitly set ALLOW_LOCAL_JSON_IN_PRODUCTION=true for isolated preview testing.'
-        );
-      }
+    if (cfg.effectivePersistence !== 'postgres') {
+      errors.push(
+        'Neon/PostgreSQL é obrigatório em produção. Configure DATABASE_URL e PERSISTENCE_MODE=postgres; o armazenamento local não é aceite.'
+      );
     }
-    if (cfg.effectivePersistence === 'local_json' && cfg.persistenceMode === 'auto') {
-      warnings.push(
-        'DATABASE_URL is not configured in production; falling back to temporary local storage until Neon PostgreSQL DATABASE_URL is added.'
+    const validProductionDbUrl =
+      cfg.databaseUrl.startsWith('postgres://') || cfg.databaseUrl.startsWith('postgresql://');
+    if (!validProductionDbUrl) {
+      errors.push(
+        'DATABASE_URL válida é obrigatória em produção e deve começar por postgres:// ou postgresql://.'
       );
     }
     if (cfg.appUrl && !cfg.appUrl.startsWith('https://')) {

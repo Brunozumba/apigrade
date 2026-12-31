@@ -5,7 +5,17 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const buildId = (
+    process.env.VITE_BUILD_ID ||
+    process.env.GITHUB_SHA ||
+    process.env.GIT_SHA ||
+    `local-${Date.now()}`
+  ).slice(0, 64);
+
   return {
+    define: {
+      __APIGRADE_BUILD_ID__: JSON.stringify(buildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -24,6 +34,20 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          fs.writeFileSync(
+            path.join(distDir, 'build-version.json'),
+            JSON.stringify({ buildId, builtAt: new Date().toISOString() }) + '\n',
+            'utf8',
+          );
+          const serviceWorkerPath = path.join(distDir, 'sw.js');
+          if (fs.existsSync(serviceWorkerPath)) {
+            const serviceWorker = fs.readFileSync(serviceWorkerPath, 'utf8');
+            fs.writeFileSync(
+              serviceWorkerPath,
+              serviceWorker.replaceAll('__APIGRADE_BUILD_ID__', buildId),
+              'utf8',
+            );
           }
         },
       },

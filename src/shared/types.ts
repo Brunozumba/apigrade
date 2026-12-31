@@ -132,7 +132,6 @@ export interface PrimaryApiPublic {
   defaultPayload: string;
   endpoints: PrimaryApiEndpoint[];
   inboundWebhookUrl: string;
-  inboundWebhookToken: string;
   gatewayApiBaseUrl: string;
   webhookBaseUrl: string;
   hasWebhookSigningSecret: boolean;
@@ -170,7 +169,6 @@ export interface SecondaryApiPublic {
   webhookBaseUrl: string;
   generatedWebhookUrl: string;
   webhookUrl: string;
-  webhookIngestToken: string;
   linkedWebhookId?: string | null;
   keyPrefix: string;
   status: 'active' | 'inactive';
@@ -203,7 +201,6 @@ export interface WebhookPublic {
   webhookBaseUrl: string;
   brandedWebhookUrl: string;
   generatedIngestUrl: string;
-  ingestToken: string;
   primaryApiId: string | null;
   secondaryApiId: string | null;
   parentWebhookId: string | null;

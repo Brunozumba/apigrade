@@ -1,0 +1,115 @@
+name: ApiGrade Automatic Production Deployment
+
+on:
+  workflow_run:
+    workflows: ["ApiGrade CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  readiness:
+    name: Check Google Cloud deployment configuration
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.config.outputs.configured }}
+    steps:
+      - name: Check Workload Identity Federation variables
+        id: config
+        env:
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+        run: |
+          if [ -n "$PROJECT_ID" ] && [ -n "$WIF_PROVIDER" ] && [ -n "$SERVICE_ACCOUNT" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "Google Cloud deployment configuration found." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## Automatic deployment not configured"
+              echo "CI passed, but no deployment was attempted."
+              echo "Configure GCP_PROJECT_ID, GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT in GitHub Actions Variables."
+              echo "No service-account JSON key or secret is stored in this repository."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Missing Google Cloud Workload Identity variables; production deployment skipped."
+          fi
+
+  deploy:
+    name: Deploy exact tested commit to Google Cloud Run
+    needs: readiness
+    if: needs.readiness.outputs.configured == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout the exact commit verified by CI
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Authenticate to Google Cloud using GitHub OIDC
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+
+      - name: Build and deploy the production application
+        env:
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          REGION: ${{ vars.GCP_REGION || 'europe-west2' }}
+          SERVICE: ${{ vars.GCP_RUN_SERVICE || 'apigrade' }}
+          REPOSITORY: ${{ vars.GCP_ARTIFACT_REPOSITORY || 'apigrade' }}
+          BUILD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          gcloud builds submit . \
+            --project="$PROJECT_ID" \
+            --config=cloudbuild.yaml \
+            --substitutions="_REGION=$REGION,_SERVICE=$SERVICE,_REPOSITORY=$REPOSITORY,_BUILD_SHA=$BUILD_SHA"
+
+      - name: Verify the live frontend and backend release
+        env:
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          REGION: ${{ vars.GCP_REGION || 'europe-west2' }}
+          SERVICE: ${{ vars.GCP_RUN_SERVICE || 'apigrade' }}
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          PUBLIC_URL: ${{ vars.GCP_PUBLIC_APP_URL || 'https://apigrade.ai.studio' }}
+        run: |
+          SERVICE_URL="$(gcloud run services describe "$SERVICE" --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)')"
+          test -n "$SERVICE_URL"
+
+          SERVICE_VERSION_JSON="$(curl --fail --silent --show-error --retry 12 --retry-delay 5 "$SERVICE_URL/api/version")"
+          echo "$SERVICE_VERSION_JSON"
+          SERVICE_SHA="$(printf '%s' "$SERVICE_VERSION_JSON" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).version||''))")"
+          test "$SERVICE_SHA" = "$EXPECTED_SHA"
+
+          curl --fail --silent --show-error "$SERVICE_URL/api/health/ready" > /tmp/apigrade-ready.json
+          cat /tmp/apigrade-ready.json
+
+          FRONTEND_VERSION_JSON="$(curl --fail --silent --show-error --retry 12 --retry-delay 5 "$PUBLIC_URL/build-version.json")"
+          echo "$FRONTEND_VERSION_JSON"
+          FRONTEND_SHA="$(printf '%s' "$FRONTEND_VERSION_JSON" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).buildId||''))")"
+          test "$FRONTEND_SHA" = "$EXPECTED_SHA"
+
+          PUBLIC_VERSION_JSON="$(curl --fail --silent --show-error --retry 12 --retry-delay 5 "$PUBLIC_URL/api/version")"
+          echo "$PUBLIC_VERSION_JSON"
+          PUBLIC_SHA="$(printf '%s' "$PUBLIC_VERSION_JSON" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).version||''))")"
+          test "$PUBLIC_SHA" = "$EXPECTED_SHA"
+          curl --fail --silent --show-error "$PUBLIC_URL/api/health/ready" > /tmp/apigrade-public-ready.json
+          cat /tmp/apigrade-public-ready.json
+
+          {
+            echo "Production Cloud Run service serves commit $SERVICE_SHA at $SERVICE_URL."
+            echo "Public frontend and backend domain $PUBLIC_URL serves the same commit."
+          } >> "$GITHUB_STEP_SUMMARY"

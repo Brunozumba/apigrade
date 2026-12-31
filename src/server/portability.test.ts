@@ -24,13 +24,14 @@ import { store } from './store.ts';
 import { generateOpaqueToken, hashToken } from './crypto.ts';
 import workerAdapter from '../../workers/index.ts';
 
-test('config validation enforces mandatory encryption key in production and complete storage/DB settings', () => {
+test('config validation fails closed when production database or persistent encryption key is missing', () => {
   const prodAutoNoSecrets = validateConfig(
     loadConfig({ NODE_ENV: 'production', APP_ENV: 'production' })
   );
-  assert.equal(prodAutoNoSecrets.ok, true);
-  assert.ok(prodAutoNoSecrets.warnings.some((w) => w.includes('APIGRADE_ENCRYPTION_KEY')));
-  assert.ok(prodAutoNoSecrets.warnings.some((w) => w.includes('DATABASE_URL')));
+  assert.equal(prodAutoNoSecrets.ok, false);
+  assert.ok(prodAutoNoSecrets.errors.some((e) => e.includes('APIGRADE_ENCRYPTION_KEY')));
+  assert.ok(prodAutoNoSecrets.errors.some((e) => e.includes('Neon/PostgreSQL')));
+  assert.ok(prodAutoNoSecrets.errors.some((e) => e.includes('DATABASE_URL')));
 
   const prodStrictMissingKey = validateConfig(
     loadConfig({
@@ -53,7 +54,8 @@ test('config validation enforces mandatory encryption key in production and comp
     })
   );
   assert.equal(prodLocalJsonBlocked.ok, false);
-  assert.ok(prodLocalJsonBlocked.errors.some((e) => e.includes('local_json')));
+  assert.ok(prodLocalJsonBlocked.errors.some((e) => e.includes('Neon/PostgreSQL')));
+  assert.ok(prodLocalJsonBlocked.errors.some((e) => e.includes('DATABASE_URL')));
 
   const prodOptInLocal = validateConfig(
     loadConfig({
@@ -64,8 +66,9 @@ test('config validation enforces mandatory encryption key in production and comp
       APIGRADE_ENCRYPTION_KEY: 'a_very_strong_encryption_key_with_over_32_characters',
     })
   );
-  assert.equal(prodOptInLocal.ok, true);
-  assert.ok(prodOptInLocal.warnings.some((w) => w.includes('ALLOW_LOCAL_JSON_IN_PRODUCTION')));
+  assert.equal(prodOptInLocal.ok, false);
+  assert.ok(prodOptInLocal.errors.some((e) => e.includes('Neon/PostgreSQL')));
+  assert.ok(prodOptInLocal.errors.some((e) => e.includes('DATABASE_URL')));
 
   const pgMissingUrl = validateConfig(
     loadConfig({ NODE_ENV: 'development', PERSISTENCE_MODE: 'postgres' })

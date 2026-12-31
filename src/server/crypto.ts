@@ -41,10 +41,11 @@ function getPreviousEncryptionKeys(): Buffer[] {
 }
 
 export function assertEncryptionKeyReady(options?: { strict?: boolean }): void {
-  const allowEphemeral = process.env['APIGRADE_ALLOW_EPHEMERAL_KEY'] === 'true';
+  const isProduction = process.env['NODE_ENV'] === 'production';
+  const allowEphemeral = !isProduction && process.env['APIGRADE_ALLOW_EPHEMERAL_KEY'] === 'true';
   const strict =
-    options?.strict ??
-    (process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] === 'true' && !allowEphemeral);
+    isProduction ||
+    (options?.strict ?? (process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] === 'true' && !allowEphemeral));
   const envKey = process.env['APIGRADE_ENCRYPTION_KEY']?.trim() ?? '';
   if (strict && envKey.length < 32) {
     throw new Error(
@@ -56,8 +57,8 @@ export function assertEncryptionKeyReady(options?: { strict?: boolean }): void {
 
 function getEncryptionKey(): Buffer {
   const isProd = process.env['NODE_ENV'] === 'production';
-  const allowEphemeral = process.env['APIGRADE_ALLOW_EPHEMERAL_KEY'] === 'true';
-  const strict = process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] === 'true' && !allowEphemeral;
+  const allowEphemeral = !isProd && process.env['APIGRADE_ALLOW_EPHEMERAL_KEY'] === 'true';
+  const strict = isProd || (process.env['APIGRADE_REQUIRE_ENCRYPTION_KEY'] === 'true' && !allowEphemeral);
   const envKey = process.env['APIGRADE_ENCRYPTION_KEY']?.trim() ?? '';
   const minLen = isProd ? 32 : 16;
 

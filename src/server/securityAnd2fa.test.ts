@@ -7,12 +7,17 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 
 // Force isolated local_json mode so tests NEVER touch the live Neon PostgreSQL database.
-const prevPersistence = process.env['APIGRADE_PERSISTENCE'];
+const prevPersistence = process.env['PERSISTENCE_MODE'];
+const prevLegacyPersistence = process.env['APIGRADE_PERSISTENCE'];
 const prevNodeEnv = process.env['NODE_ENV'];
 const prevDbUrl = process.env['DATABASE_URL'];
 const prevResendKey = process.env['RESEND_API_KEY'];
+const prevEncryptionKey = process.env['APIGRADE_ENCRYPTION_KEY'];
 
-process.env['APIGRADE_PERSISTENCE'] = 'local_json';
+// Keep security tests isolated from Neon and give production-mode encryption tests a
+// deterministic test-only key. Never reuse this value outside the test process.
+process.env['PERSISTENCE_MODE'] = 'local_json';
+process.env['APIGRADE_ENCRYPTION_KEY'] = 'apigrade-test-only-encryption-key-32chars-minimum';
 delete process.env['DATABASE_URL'];
 delete process.env['RESEND_API_KEY'];
 
@@ -99,14 +104,18 @@ after(() => {
   } else if (fs.existsSync(stateFile)) {
     fs.unlinkSync(stateFile);
   }
-  if (prevPersistence === undefined) delete process.env['APIGRADE_PERSISTENCE'];
-  else process.env['APIGRADE_PERSISTENCE'] = prevPersistence;
+  if (prevPersistence === undefined) delete process.env['PERSISTENCE_MODE'];
+  else process.env['PERSISTENCE_MODE'] = prevPersistence;
+  if (prevLegacyPersistence === undefined) delete process.env['APIGRADE_PERSISTENCE'];
+  else process.env['APIGRADE_PERSISTENCE'] = prevLegacyPersistence;
   if (prevNodeEnv === undefined) delete process.env['NODE_ENV'];
   else process.env['NODE_ENV'] = prevNodeEnv;
   if (prevDbUrl === undefined) delete process.env['DATABASE_URL'];
   else process.env['DATABASE_URL'] = prevDbUrl;
   if (prevResendKey === undefined) delete process.env['RESEND_API_KEY'];
   else process.env['RESEND_API_KEY'] = prevResendKey;
+  if (prevEncryptionKey === undefined) delete process.env['APIGRADE_ENCRYPTION_KEY'];
+  else process.env['APIGRADE_ENCRYPTION_KEY'] = prevEncryptionKey;
 });
 
 test('recovery codes are generated normalized, stored strictly as hashes, and single-use', () => {
