@@ -1044,6 +1044,27 @@ async function startServer() {
     }
   }, 30_000).unref();
 
+  // Durable integration delivery worker for persistent Node runtimes.
+  // Vercel serverless uses the authenticated Cron endpoint instead.
+  let integrationWorkerWarningLogged = false;
+  setInterval(() => {
+    if (!isDatabaseConfigured()) return;
+    void processPendingIntegrationDeliveries(20).then((summary) => {
+      if (summary.claimed > 0) {
+        logger.info('Integration delivery batch processed', { meta: summary });
+      }
+      integrationWorkerWarningLogged = false;
+    }).catch((error) => {
+      if (!integrationWorkerWarningLogged) {
+        logger.warn('Integration delivery worker is waiting for a healthy database/schema', {
+          errorCategory: 'integration_worker_unavailable',
+          meta: { error: error instanceof Error ? error.message : 'unknown' },
+        });
+        integrationWorkerWarningLogged = true;
+      }
+    });
+  }, 10_000).unref();
+
   // Frontend Serving (Vite middleware in dev, dist/ in production)
   if (process.env['NODE_ENV'] !== 'production') {
     const { createServer: createViteServer } = await import('vite');
