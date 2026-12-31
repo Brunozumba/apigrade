@@ -40,6 +40,7 @@ export const IntegrationsView: React.FC = () => {
   const [logoUrl, setLogoUrl] = useState('');
   const [tagsInput, setTagsInput] = useState('');
   const [issued, setIssued] = useState<{apiKey:string;webhookSigningSecret:string;receiveUrl:string}|null>(null);
+  const [pairingIssued, setPairingIssued] = useState<{code:string;expiresAt:string;exchangeEndpoint:string;integration:{id:string;identifier:string;name:string}}|null>(null);
   const [expanded, setExpanded] = useState<string|null>(null);
   const [routes, setRoutes] = useState<Record<string, Route[]>>({});
   const [events, setEvents] = useState<Record<string, EventItem[]>>({});
@@ -111,6 +112,14 @@ export const IntegrationsView: React.FC = () => {
       await apiRequest(`/api/integrations/${item.id}`, {method:'PATCH',body:{status:item.status==='active'?'suspended':'active'}});
       await load();
     } catch (e) { setError(e instanceof ApiError ? e.message : 'Não foi possível alterar o estado.'); }
+  };
+
+  const createPairingCode = async (id: string) => {
+    setError('');
+    try {
+      const result = await apiRequest<{code:string;expiresAt:string;exchangeEndpoint:string;integration:{id:string;identifier:string;name:string}}>(`/api/integrations/${id}/pairing-codes`, {method:'POST',body:{}});
+      setPairingIssued(result);
+    } catch (e) { setError(e instanceof ApiError ? e.message : 'Não foi possível gerar o código de emparelhamento.'); }
   };
 
   const rotate = async (id: string) => {
@@ -201,11 +210,20 @@ export const IntegrationsView: React.FC = () => {
       {[['API Key',issued.apiKey],['Webhook Signing Secret',issued.webhookSigningSecret],['URL para receber eventos',issued.receiveUrl]].map(([label,value])=><div key={label} className="rounded-lg border border-amber-200 bg-white p-3"><div className="mb-1 flex justify-between gap-2 text-xs font-semibold text-slate-500"><span>{label}</span><button type="button" onClick={()=>copy(label,value)} className="inline-flex items-center gap-1 text-blue-700">{copied===label?<Check size={13}/>:<Copy size={13}/>} {copied===label?'Copiado':'Copiar'}</button></div><code className="block break-all text-xs text-slate-800">{value}</code></div>)}
       <button onClick={()=>setIssued(null)} className="rounded-lg bg-amber-800 px-4 py-2 text-sm font-semibold text-white">Já guardei as credenciais</button>
     </div>}
+    {pairingIssued && <div className="rounded-xl border border-blue-300 bg-blue-50 p-5 space-y-3">
+      <div className="flex items-center gap-2 font-semibold text-blue-900"><ShieldCheck size={18}/> Código de emparelhamento — utilização única</div>
+      <p className="text-sm text-blue-800">Introduza este código no painel seguro da aplicação que pretende ligar. Expira em 10 minutos; depois da troca, deixa de funcionar.</p>
+      <div className="rounded-lg border border-blue-200 bg-white p-3"><div className="mb-1 flex justify-between gap-2 text-xs font-semibold text-slate-500"><span>Código temporário</span><button type="button" onClick={()=>copy('Código de emparelhamento',pairingIssued.code)} className="inline-flex items-center gap-1 text-blue-700">{copied==='Código de emparelhamento'?<Check size={13}/>:<Copy size={13}/>} {copied==='Código de emparelhamento'?'Copiado':'Copiar'}</button></div><code className="block break-all text-sm font-semibold text-slate-900">{pairingIssued.code}</code></div>
+      <p className="text-xs text-blue-800">Aplicação: <strong>{pairingIssued.integration.name}</strong> · Expira: {new Date(pairingIssued.expiresAt).toLocaleString()}</p>
+      <p className="break-all text-xs text-slate-600">Endpoint de troca: {pairingIssued.exchangeEndpoint}</p>
+      <p className="text-xs text-blue-800">A aplicação cliente troca este código no seu backend e guarda a API Key e o segredo HMAC no servidor. Não coloque credenciais permanentes no browser.</p>
+      <button onClick={()=>setPairingIssued(null)} className="rounded-lg bg-blue-800 px-4 py-2 text-sm font-semibold text-white">Fechar</button>
+    </div>}
     {loading ? <div className="py-12 text-center text-sm text-slate-500">A carregar integrações…</div> : items.length===0 ? <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center"><ArrowRightLeft className="mx-auto mb-3 text-slate-400" size={30}/><h3 className="font-semibold text-slate-800">Ainda não existem integrações</h3><p className="mt-1 text-sm text-slate-500">Crie a primeira aplicação para começar a receber e organizar eventos.</p></div> :
       <div className="grid gap-4">{items.map(item=><article key={item.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3 p-4">
           <div className="flex min-w-0 items-center gap-3"><span className="h-11 w-2 rounded-full" style={{backgroundColor:item.accentColor}}/><div className="min-w-0"><h3 className="truncate font-semibold text-slate-900">{item.name}</h3><p className="text-xs text-slate-500">{item.category} · {item.environment} · <code>{item.identifier}</code></p></div></div>
-          <div className="flex flex-wrap items-center gap-2"><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${item.status==='active'?'bg-emerald-50 text-emerald-700':'bg-slate-100 text-slate-600'}`}>{item.status==='active'?'Activa':'Suspensa'}</span><button onClick={()=>void openDetails(item.id)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700">Detalhes</button><button onClick={()=>void toggle(item)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700">{item.status==='active'?'Suspender':'Activar'}</button><button onClick={()=>void rotate(item.id)} title="Renovar credenciais" className="rounded-lg border border-slate-300 p-2 text-slate-600"><RefreshCw size={15}/></button><button onClick={()=>void remove(item)} title="Arquivar" className="rounded-lg border border-slate-300 p-2 text-slate-600"><Trash2 size={15}/></button></div>
+          <div className="flex flex-wrap items-center gap-2"><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${item.status==='active'?'bg-emerald-50 text-emerald-700':'bg-slate-100 text-slate-600'}`}>{item.status==='active'?'Activa':'Suspensa'}</span><button onClick={()=>void openDetails(item.id)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700">Detalhes</button><button onClick={()=>void toggle(item)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700">{item.status==='active'?'Suspender':'Activar'}</button><button onClick={()=>void createPairingCode(item.id)} title="Gerar código de emparelhamento de utilização única" className="inline-flex items-center gap-1 rounded-lg border border-blue-300 px-3 py-2 text-xs font-semibold text-blue-700"><KeyRound size={14}/> Ligar app</button><button onClick={()=>void rotate(item.id)} title="Renovar credenciais" className="rounded-lg border border-slate-300 p-2 text-slate-600"><RefreshCw size={15}/></button><button onClick={()=>void remove(item)} title="Arquivar" className="rounded-lg border border-slate-300 p-2 text-slate-600"><Trash2 size={15}/></button></div>
         </div>
         {expanded===item.id && <div className="border-t border-slate-100 bg-slate-50 p-4 space-y-4">
 
