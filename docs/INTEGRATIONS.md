@@ -170,3 +170,15 @@ A detecção não inventa credenciais. Se a origem exigir autenticação ou assi
 O webhook criado é o receptor de eventos no ApiGrade. Para receber eventos push em tempo real, a plataforma de origem tem de permitir registar o URL de callback gerado e, quando aplicável, o segredo de assinatura. O ApiGrade não consegue configurar remotamente um fornecedor que não exponha uma API de gestão de webhooks. Nesses casos, o polling é o mecanismo de consumo automático suportado.
 
 A repetição da detecção para o mesmo URL não cria duplicados; o utilizador é encaminhado para a integração já existente.
+
+### Detecção avançada e recuperação automática
+
+A detecção tenta consultar automaticamente documentos OpenAPI/Swagger comuns (até quatro caminhos candidatos, com limite de tamanho e timeout). Quando encontra um documento válido, importa até 100 operações HTTP para o catálogo da API, infere eventos a partir dos caminhos/descrições e selecciona uma operação GET sem parâmetros obrigatórios como alvo de polling.
+
+Se não existir OpenAPI, o ApiGrade utiliza os métodos e a resposta observados no URL base. Não cria uma integração quando a origem está inacessível e não existe documentação detectável, nem quando a autenticação obrigatória não está configurada.
+
+O polling usa o URL de leitura detectado, validado por DNS/SSRF e limitado ao mesmo domínio da origem. As falhas transitórias são registadas e recuperadas com backoff exponencial, limitado a uma hora; execuções simultâneas da mesma origem são bloqueadas. O painel apresenta falhas consecutivas, erro mais recente e próxima tentativa prevista.
+
+As chamadas de leitura GET/HEAD/OPTIONS repetem automaticamente falhas de rede e respostas HTTP transitórias (408, 425, 429 e 5xx). As entregas de webhook repetem apenas falhas transitórias; erros permanentes de configuração/autorização (por exemplo 401, 403, 404 ou 422) seguem directamente para dead-letter, evitando tentativas inúteis.
+
+**Limites que exigem autorização externa:** o ApiGrade não consegue inventar uma API key, conceder permissões, nem registar remotamente um webhook num fornecedor que não disponibilize uma operação de gestão de subscrições. Quando existe apenas uma API de leitura, o polling é a alternativa automática; para eventos push em tempo real, o URL gerado tem de ser aceite pela plataforma de origem. A execução contínua do polling também depende de o runtime manter o worker activo ou chamar o endpoint autenticado de cron.
