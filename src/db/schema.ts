@@ -242,6 +242,24 @@ export const integrationDeliveries = pgTable(
   ]
 );
 
+
+export const integrationResourceLinks = pgTable(
+  'integration_resource_links',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    integrationId: text('integration_id').notNull().references(() => integrations.id, { onDelete: 'cascade' }),
+    resourceType: text('resource_type').notNull(),
+    resourceId: text('resource_id').notNull(),
+    resourceName: text('resource_name').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('integration_resource_links_owner_resource_idx').on(table.ownerId, table.resourceType, table.resourceId),
+    index('integration_resource_links_integration_idx').on(table.integrationId),
+  ]
+);
+
 export const plans = pgTable('plans', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
