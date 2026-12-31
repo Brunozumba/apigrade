@@ -519,6 +519,438 @@ export const auditLogs = pgTable(
   ]
 );
 
+export const integrationCategories = pgTable(
+  'integration_categories',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id').references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    color: text('color').notNull().default('#1D4ED8'),
+    description: text('description').notNull().default(''),
+    isSystem: boolean('is_system').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('integration_categories_owner_idx').on(table.ownerId),
+    index('integration_categories_slug_idx').on(table.slug),
+  ]
+);
+
+export const integrations = pgTable(
+  'integrations',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    color: text('color').notNull().default('#1D4ED8'),
+    logoUrl: text('logo_url'),
+    description: text('description').notNull().default(''),
+    category: text('category').notNull().default('other'),
+    environment: text('environment').notNull().default('production'),
+    environmentId: text('environment_id').notNull().default('env_prod'),
+    mainUrl: text('main_url').notNull().default(''),
+    domain: text('domain').notNull().default(''),
+    status: text('status').notNull().default('active'),
+    tags: jsonb('tags').$type<string[]>().notNull().default([]),
+    apiKeyHash: text('api_key_hash').notNull().default(''),
+    apiKeyPrefix: text('api_key_prefix').notNull().default(''),
+    inboundWebhookToken: text('inbound_webhook_token').notNull().default(''),
+    securityConfig: jsonb('security_config').notNull().default({}),
+    lastActivityAt: timestamp('last_activity_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('integrations_owner_idx').on(table.ownerId),
+    index('integrations_slug_idx').on(table.slug),
+    index('integrations_inbound_token_idx').on(table.inboundWebhookToken),
+    index('integrations_status_idx').on(table.status),
+  ]
+);
+
+export const integrationEnvironments = pgTable(
+  'integration_environments',
+  {
+    id: text('id').primaryKey(),
+    integrationId: text('integration_id')
+      .notNull()
+      .references(() => integrations.id, { onDelete: 'cascade' }),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    code: text('code').notNull().default('production'),
+    label: text('label').notNull().default('Produção'),
+    baseUrlOverride: text('base_url_override').notNull().default(''),
+    isDefault: boolean('is_default').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('integration_envs_int_idx').on(table.integrationId),
+    index('integration_envs_owner_idx').on(table.ownerId),
+  ]
+);
+
+export const integrationCredentials = pgTable(
+  'integration_credentials',
+  {
+    id: text('id').primaryKey(),
+    integrationId: text('integration_id')
+      .notNull()
+      .references(() => integrations.id, { onDelete: 'cascade' }),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    type: text('type').notNull(),
+    origin: text('origin').notNull().default('apigrade'),
+    direction: text('direction').notNull().default('both'),
+    environment: text('environment').notNull().default('production'),
+    valueEncrypted: text('value_encrypted').notNull().default(''),
+    valueHash: text('value_hash').notNull().default(''),
+    valueHint: text('value_hint').notNull().default(''),
+    previousValueEncrypted: text('previous_value_encrypted'),
+    previousValueHash: text('previous_value_hash'),
+    graceUntil: timestamp('grace_until', { withTimezone: true }),
+    headerName: text('header_name').notNull().default(''),
+    scopes: jsonb('scopes').$type<string[]>().notNull().default([]),
+    status: text('status').notNull().default('active'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    history: jsonb('history').notNull().default([]),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('integration_creds_int_idx').on(table.integrationId),
+    index('integration_creds_owner_idx').on(table.ownerId),
+    index('integration_creds_hash_idx').on(table.valueHash),
+    index('integration_creds_status_idx').on(table.status),
+  ]
+);
+
+export const integrationApis = pgTable(
+  'integration_apis',
+  {
+    id: text('id').primaryKey(),
+    integrationId: text('integration_id')
+      .notNull()
+      .references(() => integrations.id, { onDelete: 'cascade' }),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    kind: text('kind').notNull().default('external'),
+    baseUrl: text('base_url').notNull().default(''),
+    version: text('version').notNull().default('v1'),
+    environment: text('environment').notNull().default('production'),
+    defaultMethod: text('default_method').notNull().default('GET'),
+    defaultHeaders: jsonb('default_headers').$type<Record<string, string>>().notNull().default({}),
+    defaultQueryParams: jsonb('default_query_params').$type<Record<string, string>>().notNull().default({}),
+    authCredentialId: text('auth_credential_id').references(() => integrationCredentials.id, {
+      onDelete: 'set null',
+    }),
+    timeoutMs: integer('timeout_ms').notNull().default(8000),
+    rateLimitPerMin: integer('rate_limit_per_min').notNull().default(60),
+    retries: integer('retries').notNull().default(2),
+    status: text('status').notNull().default('active'),
+    description: text('description').notNull().default(''),
+    lastTestStatus: integer('last_test_status'),
+    lastTestLatencyMs: integer('last_test_latency_ms'),
+    lastTestedAt: timestamp('last_tested_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('integration_apis_int_idx').on(table.integrationId),
+    index('integration_apis_owner_idx').on(table.ownerId),
+  ]
+);
+
+export const integrationEndpoints = pgTable(
+  'integration_endpoints',
+  {
+    id: text('id').primaryKey(),
+    integrationId: text('integration_id')
+      .notNull()
+      .references(() => integrations.id, { onDelete: 'cascade' }),
+    apiId: text('api_id').references(() => integrationApis.id, { onDelete: 'set null' }),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    path: text('path').notNull().default('/'),
+    method: text('method').notNull().default('GET'),
+    environment: text('environment').notNull().default('production'),
+    headers: jsonb('headers').$type<Record<string, string>>().notNull().default({}),
+    queryParams: jsonb('query_params').$type<Record<string, string>>().notNull().default({}),
+    authCredentialId: text('auth_credential_id').references(() => integrationCredentials.id, {
+      onDelete: 'set null',
+    }),
+    timeoutMs: integer('timeout_ms').notNull().default(8000),
+    rateLimitPerMin: integer('rate_limit_per_min').notNull().default(60),
+    description: text('description').notNull().default(''),
+    sampleBody: jsonb('sample_body'),
+    status: text('status').notNull().default('active'),
+    lastTestStatus: integer('last_test_status'),
+    lastTestLatencyMs: integer('last_test_latency_ms'),
+    lastTestedAt: timestamp('last_tested_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('integration_endpoints_int_idx').on(table.integrationId),
+    index('integration_endpoints_api_idx').on(table.apiId),
+  ]
+);
+
+export const integrationWebhooks = pgTable(
+  'integration_webhooks',
+  {
+    id: text('id').primaryKey(),
+    integrationId: text('integration_id')
+      .notNull()
+      .references(() => integrations.id, { onDelete: 'cascade' }),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    direction: text('direction').notNull().default('outbound'),
+    environment: text('environment').notNull().default('production'),
+    url: text('url').notNull().default(''),
+    ingestToken: text('ingest_token').notNull().default(''),
+    method: text('method').notNull().default('POST'),
+    events: jsonb('events').$type<string[]>().notNull().default(['*']),
+    headers: jsonb('headers').$type<Record<string, string>>().notNull().default({}),
+    authCredentialId: text('auth_credential_id').references(() => integrationCredentials.id, {
+      onDelete: 'set null',
+    }),
+    signingCredentialId: text('signing_credential_id').references(() => integrationCredentials.id, {
+      onDelete: 'set null',
+    }),
+    requireHmac: boolean('require_hmac').notNull().default(true),
+    verifyTimestamp: boolean('verify_timestamp').notNull().default(true),
+    timestampToleranceSec: integer('timestamp_tolerance_sec').notNull().default(300),
+    timeoutMs: integer('timeout_ms').notNull().default(8000),
+    maxRetries: integer('max_retries').notNull().default(3),
+    retryBackoffMs: integer('retry_backoff_ms').notNull().default(1500),
+    rateLimitPerMin: integer('rate_limit_per_min').notNull().default(120),
+    status: text('status').notNull().default('active'),
+    deliveredCount: integer('delivered_count').notNull().default(0),
+    failedCount: integer('failed_count').notNull().default(0),
+    lastTriggeredAt: timestamp('last_triggered_at', { withTimezone: true }),
+    lastTestStatus: integer('last_test_status'),
+    lastTestLatencyMs: integer('last_test_latency_ms'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('integration_webhooks_int_idx').on(table.integrationId),
+    index('integration_webhooks_token_idx').on(table.ingestToken),
+    index('integration_webhooks_owner_idx').on(table.ownerId),
+  ]
+);
+
+export const integrationEvents = pgTable(
+  'integration_events',
+  {
+    id: text('id').primaryKey(),
+    integrationId: text('integration_id')
+      .notNull()
+      .references(() => integrations.id, { onDelete: 'cascade' }),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    eventName: text('event_name').notNull(),
+    category: text('category').notNull().default('Geral'),
+    description: text('description').notNull().default(''),
+    source: text('source').notNull().default('custom'),
+    environment: text('environment').notNull().default('production'),
+    samplePayload: jsonb('sample_payload').notNull().default({}),
+    isCatalogEntry: boolean('is_catalog_entry').notNull().default(false),
+    idempotencyKey: text('idempotency_key'),
+    traceId: text('trace_id'),
+    traceIntegrationIds: jsonb('trace_integration_ids').$type<string[]>().notNull().default([]),
+    hopCount: integer('hop_count').notNull().default(0),
+    payload: jsonb('payload'),
+    receivedStatus: text('received_status'),
+    receivedAt: timestamp('received_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('integration_events_int_idx').on(table.integrationId),
+    index('integration_events_owner_idx').on(table.ownerId),
+    index('integration_events_name_idx').on(table.eventName),
+    index('integration_events_trace_idx').on(table.traceId),
+    index('integration_events_idem_idx').on(table.idempotencyKey),
+  ]
+);
+
+export const integrationConnections = pgTable(
+  'integration_connections',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    sourceIntegrationId: text('source_integration_id')
+      .notNull()
+      .references(() => integrations.id, { onDelete: 'cascade' }),
+    environment: text('environment').notNull().default('production'),
+    triggerEvents: jsonb('trigger_events').$type<string[]>().notNull().default(['*']),
+    filters: jsonb('filters').notNull().default([]),
+    transform: jsonb('transform').notNull().default({ mode: 'passthrough' }),
+    headers: jsonb('headers').$type<Record<string, string>>().notNull().default({}),
+    timeoutMs: integer('timeout_ms').notNull().default(8000),
+    maxRetries: integer('max_retries').notNull().default(3),
+    retryBackoffMs: integer('retry_backoff_ms').notNull().default(1500),
+    status: text('status').notNull().default('active'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('integration_conns_owner_idx').on(table.ownerId),
+    index('integration_conns_source_idx').on(table.sourceIntegrationId),
+  ]
+);
+
+export const integrationRoutes = pgTable(
+  'integration_routes',
+  {
+    id: text('id').primaryKey(),
+    connectionId: text('connection_id')
+      .notNull()
+      .references(() => integrationConnections.id, { onDelete: 'cascade' }),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    targetIntegrationId: text('target_integration_id').references(() => integrations.id, {
+      onDelete: 'set null',
+    }),
+    targetWebhookId: text('target_webhook_id').references(() => integrationWebhooks.id, {
+      onDelete: 'set null',
+    }),
+    targetUrl: text('target_url').notNull().default(''),
+    method: text('method').notNull().default('POST'),
+    headers: jsonb('headers').$type<Record<string, string>>().notNull().default({}),
+    authCredentialId: text('auth_credential_id').references(() => integrationCredentials.id, {
+      onDelete: 'set null',
+    }),
+    signingCredentialId: text('signing_credential_id').references(() => integrationCredentials.id, {
+      onDelete: 'set null',
+    }),
+    filters: jsonb('filters').notNull().default([]),
+    transform: jsonb('transform').notNull().default({ mode: 'passthrough' }),
+    timeoutMs: integer('timeout_ms').notNull().default(8000),
+    maxRetries: integer('max_retries').notNull().default(3),
+    retryBackoffMs: integer('retry_backoff_ms').notNull().default(1500),
+    status: text('status').notNull().default('active'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('integration_routes_conn_idx').on(table.connectionId),
+    index('integration_routes_target_idx').on(table.targetIntegrationId),
+  ]
+);
+
+export const integrationDeliveries = pgTable(
+  'integration_deliveries',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    eventRecordId: text('event_record_id').notNull(),
+    eventName: text('event_name').notNull(),
+    connectionId: text('connection_id').notNull(),
+    routeId: text('route_id').notNull(),
+    sourceIntegrationId: text('source_integration_id').notNull(),
+    targetIntegrationId: text('target_integration_id'),
+    targetUrl: text('target_url').notNull().default(''),
+    environment: text('environment').notNull().default('production'),
+    idempotencyKey: text('idempotency_key').notNull(),
+    traceId: text('trace_id').notNull(),
+    traceIntegrationIds: jsonb('trace_integration_ids').$type<string[]>().notNull().default([]),
+    hopCount: integer('hop_count').notNull().default(0),
+    status: text('status').notNull().default('pending'),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    maxRetries: integer('max_retries').notNull().default(3),
+    nextRetryAt: timestamp('next_retry_at', { withTimezone: true }),
+    httpStatus: integer('http_status'),
+    latencyMs: integer('latency_ms'),
+    requestHeadersMasked: jsonb('request_headers_masked').$type<Record<string, string>>().notNull().default({}),
+    originalPayload: jsonb('original_payload').notNull().default({}),
+    transformedPayload: jsonb('transformed_payload').notNull().default({}),
+    responsePreview: text('response_preview').notNull().default(''),
+    errorMessage: text('error_message'),
+    attempts: jsonb('attempts').notNull().default([]),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('integration_deliv_owner_idx').on(table.ownerId),
+    index('integration_deliv_status_idx').on(table.status),
+    index('integration_deliv_trace_idx').on(table.traceId),
+    index('integration_deliv_retry_idx').on(table.nextRetryAt),
+    index('integration_deliv_source_idx').on(table.sourceIntegrationId),
+  ]
+);
+
+export const integrationLogs = pgTable(
+  'integration_logs',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    integrationId: text('integration_id').notNull(),
+    level: text('level').notNull().default('info'),
+    category: text('category').notNull().default('system'),
+    message: text('message').notNull(),
+    httpStatus: integer('http_status'),
+    latencyMs: integer('latency_ms'),
+    traceId: text('trace_id'),
+    metadata: jsonb('metadata').notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('integration_logs_int_idx').on(table.integrationId),
+    index('integration_logs_owner_idx').on(table.ownerId),
+    index('integration_logs_created_idx').on(table.createdAt),
+  ]
+);
+
+export const integrationAuditLogs = pgTable(
+  'integration_audit_logs',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    integrationId: text('integration_id'),
+    actorId: text('actor_id'),
+    actorEmail: text('actor_email').notNull(),
+    action: text('action').notNull(),
+    targetType: text('target_type').notNull(),
+    targetId: text('target_id').notNull(),
+    metadata: jsonb('metadata').notNull().default({}),
+    ipAddress: text('ip_address').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('integration_audit_int_idx').on(table.integrationId),
+    index('integration_audit_owner_idx').on(table.ownerId),
+    index('integration_audit_created_idx').on(table.createdAt),
+  ]
+);
+
 export const betterAuthSchema = {
   user,
   session,

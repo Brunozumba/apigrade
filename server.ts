@@ -10,6 +10,8 @@ import { registerAuthRoutes, getClientIp, getBaseOrigin } from './src/server/aut
 import { registerBetterAuthRoutes, isBetterAuthConfigured } from './src/server/betterAuth.ts';
 import { registerWorkspaceRoutes } from './src/server/workspaceRoutes.ts';
 import { registerAdminRoutes } from './src/server/adminRoutes.ts';
+import { registerIntegrationRoutes } from './src/server/integrationRoutes.ts';
+import { processDueIntegrationRetries } from './src/server/integrationEngine.ts';
 import { checkDatabaseHealth, recordConsentInNeon } from './src/db/index.ts';
 import {
   assertEncryptionKeyReady,
@@ -988,6 +990,7 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
   registerAuthRoutes(app);
   registerWorkspaceRoutes(app);
   registerAdminRoutes(app);
+  registerIntegrationRoutes(app);
 
   // Safe global error handler (never leaks internal stack traces in production)
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
@@ -1029,6 +1032,9 @@ async function startServer() {
         void runPollingForPrimaryApi(primary);
       }
     }
+    void processDueIntegrationRetries(15).catch((err) => {
+      console.warn('[ApiGrade Integrations Retry]', err instanceof Error ? err.message : err);
+    });
   }, 30_000).unref();
 
   // Frontend Serving (Vite middleware in dev, dist/ in production)

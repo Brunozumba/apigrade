@@ -751,6 +751,19 @@ export const REQUIRED_POSTGRES_TABLES = [
   'platform_settings',
   'consent_records',
   'audit_logs',
+  'integration_categories',
+  'integrations',
+  'integration_environments',
+  'integration_credentials',
+  'integration_apis',
+  'integration_endpoints',
+  'integration_webhooks',
+  'integration_events',
+  'integration_connections',
+  'integration_routes',
+  'integration_deliveries',
+  'integration_logs',
+  'integration_audit_logs',
 ] as const;
 
 export async function verifyPostgresSchema(): Promise<{
@@ -820,8 +833,8 @@ export interface EnsureSchemaResult {
 }
 
 /**
- * Safely applies drizzle/0000_initial.sql if any required PostgreSQL table is missing.
- * Runs each statement individually over the Neon HTTP / Drizzle driver without dropping data.
+ * Safely applies additive migrations (0000_initial.sql and 0001_integrations.sql)
+ * if any required PostgreSQL table is missing, without dropping existing data.
  */
 export async function ensurePostgresSchema(): Promise<EnsureSchemaResult> {
   const db = getDb();
@@ -842,14 +855,17 @@ export async function ensurePostgresSchema(): Promise<EnsureSchemaResult> {
     };
   }
 
-  const migrationPath = path.resolve(process.cwd(), 'drizzle', '0000_initial.sql');
-  const sqlContent = fs.readFileSync(migrationPath, 'utf8');
-  const statements = parseSafeMigrationStatements(sqlContent);
-
+  const migrationFiles = ['0000_initial.sql', '0001_integrations.sql'];
   let appliedStatements = 0;
-  for (const stmt of statements) {
-    await db.execute(drizzleSql.raw(stmt));
-    appliedStatements += 1;
+  for (const fileName of migrationFiles) {
+    const migrationPath = path.resolve(process.cwd(), 'drizzle', fileName);
+    if (!fs.existsSync(migrationPath)) continue;
+    const sqlContent = fs.readFileSync(migrationPath, 'utf8');
+    const statements = parseSafeMigrationStatements(sqlContent);
+    for (const stmt of statements) {
+      await db.execute(drizzleSql.raw(stmt));
+      appliedStatements += 1;
+    }
   }
 
   const after = await verifyPostgresSchema();
@@ -862,5 +878,433 @@ export async function ensurePostgresSchema(): Promise<EnsureSchemaResult> {
     requiredCount: REQUIRED_POSTGRES_TABLES.length,
     missingTables: after.missingTables,
   };
+}
+
+/**
+ * Mirrors Integrations Module entities into normalized PostgreSQL tables
+ * using idempotent upserts. Never deletes user data automatically.
+ */
+export async function syncIntegrationsToPostgres(input: {
+  categories: Array<{ id: string; ownerId: string | null; slug: string; name: string; color: string; description: string; isSystem: boolean; createdAt: string; updatedAt: string }>;
+  integrations: Array<{ id: string; ownerId: string; slug: string; name: string; color: string; logoUrl: string | null; description: string; category: string; environment: string; environmentId: string; mainUrl: string; domain: string; status: string; tags: string[]; apiKeyHash: string; apiKeyPrefix: string; inboundWebhookToken: string; securityConfig: unknown; lastActivityAt: string | null; createdAt: string; updatedAt: string }>;
+  environments: Array<{ id: string; integrationId: string; ownerId: string; code: string; label: string; baseUrlOverride: string; isDefault: boolean; createdAt: string; updatedAt: string }>;
+  credentials: Array<{ id: string; integrationId: string; ownerId: string; name: string; type: string; origin: string; direction: string; environment: string; valueEncrypted: string; valueHash: string; valueHint: string; previousValueEncrypted: string | null; previousValueHash: string | null; graceUntil: string | null; headerName: string; scopes: string[]; status: string; expiresAt: string | null; lastUsedAt: string | null; history: unknown; createdAt: string; updatedAt: string }>;
+  apis: Array<{ id: string; integrationId: string; ownerId: string; name: string; kind: string; baseUrl: string; version: string; environment: string; defaultMethod: string; defaultHeaders: Record<string, string>; defaultQueryParams: Record<string, string>; authCredentialId: string | null; timeoutMs: number; rateLimitPerMin: number; retries: number; status: string; description: string; lastTestStatus: number | null; lastTestLatencyMs: number | null; lastTestedAt: string | null; createdAt: string; updatedAt: string }>;
+  endpoints: Array<{ id: string; integrationId: string; apiId: string | null; ownerId: string; name: string; path: string; method: string; environment: string; headers: Record<string, string>; queryParams: Record<string, string>; authCredentialId: string | null; timeoutMs: number; rateLimitPerMin: number; description: string; sampleBody: unknown; status: string; lastTestStatus: number | null; lastTestLatencyMs: number | null; lastTestedAt: string | null; createdAt: string; updatedAt: string }>;
+  webhooks: Array<{ id: string; integrationId: string; ownerId: string; name: string; direction: string; environment: string; url: string; ingestToken: string; method: string; events: string[]; headers: Record<string, string>; authCredentialId: string | null; signingCredentialId: string | null; requireHmac: boolean; verifyTimestamp: boolean; timestampToleranceSec: number; timeoutMs: number; maxRetries: number; retryBackoffMs: number; rateLimitPerMin: number; status: string; deliveredCount: number; failedCount: number; lastTriggeredAt: string | null; lastTestStatus: number | null; lastTestLatencyMs: number | null; createdAt: string; updatedAt: string }>;
+  connections: Array<{ id: string; ownerId: string; name: string; description: string; sourceIntegrationId: string; environment: string; triggerEvents: string[]; filters: unknown; transform: unknown; headers: Record<string, string>; timeoutMs: number; maxRetries: number; retryBackoffMs: number; status: string; createdAt: string; updatedAt: string }>;
+  routes: Array<{ id: string; connectionId: string; ownerId: string; targetIntegrationId: string | null; targetWebhookId: string | null; targetUrl: string; method: string; headers: Record<string, string>; authCredentialId: string | null; signingCredentialId: string | null; filters: unknown; transform: unknown; timeoutMs: number; maxRetries: number; retryBackoffMs: number; status: string; createdAt: string; updatedAt: string }>;
+  validUserIds: Set<string>;
+}): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+  const toDate = (v: string | null | undefined): Date | null => {
+    if (!v) return null;
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
+
+  for (const c of input.categories) {
+    if (c.ownerId && !input.validUserIds.has(c.ownerId)) continue;
+    await db
+      .insert(schema.integrationCategories)
+      .values({
+        id: c.id,
+        ownerId: c.ownerId,
+        slug: c.slug,
+        name: c.name,
+        color: c.color,
+        description: c.description,
+        isSystem: c.isSystem,
+        createdAt: toDate(c.createdAt) ?? new Date(),
+        updatedAt: toDate(c.updatedAt) ?? new Date(),
+      })
+      .onConflictDoUpdate({
+        target: schema.integrationCategories.id,
+        set: { name: c.name, color: c.color, description: c.description, updatedAt: toDate(c.updatedAt) ?? new Date() },
+      });
+  }
+
+  const validIntIds = new Set<string>();
+  for (const i of input.integrations) {
+    if (!input.validUserIds.has(i.ownerId)) continue;
+    validIntIds.add(i.id);
+    await db
+      .insert(schema.integrations)
+      .values({
+        id: i.id,
+        ownerId: i.ownerId,
+        slug: i.slug,
+        name: i.name,
+        color: i.color,
+        logoUrl: i.logoUrl,
+        description: i.description,
+        category: i.category,
+        environment: i.environment,
+        environmentId: i.environmentId,
+        mainUrl: i.mainUrl,
+        domain: i.domain,
+        status: i.status,
+        tags: i.tags,
+        apiKeyHash: i.apiKeyHash,
+        apiKeyPrefix: i.apiKeyPrefix,
+        inboundWebhookToken: i.inboundWebhookToken,
+        securityConfig: i.securityConfig ?? {},
+        lastActivityAt: toDate(i.lastActivityAt),
+        createdAt: toDate(i.createdAt) ?? new Date(),
+        updatedAt: toDate(i.updatedAt) ?? new Date(),
+      })
+      .onConflictDoUpdate({
+        target: schema.integrations.id,
+        set: {
+          name: i.name,
+          color: i.color,
+          logoUrl: i.logoUrl,
+          description: i.description,
+          category: i.category,
+          environment: i.environment,
+          mainUrl: i.mainUrl,
+          domain: i.domain,
+          status: i.status,
+          tags: i.tags,
+          apiKeyHash: i.apiKeyHash,
+          apiKeyPrefix: i.apiKeyPrefix,
+          securityConfig: i.securityConfig ?? {},
+          lastActivityAt: toDate(i.lastActivityAt),
+          updatedAt: toDate(i.updatedAt) ?? new Date(),
+        },
+      });
+  }
+
+  for (const e of input.environments) {
+    if (!validIntIds.has(e.integrationId) || !input.validUserIds.has(e.ownerId)) continue;
+    await db
+      .insert(schema.integrationEnvironments)
+      .values({
+        id: e.id,
+        integrationId: e.integrationId,
+        ownerId: e.ownerId,
+        code: e.code,
+        label: e.label,
+        baseUrlOverride: e.baseUrlOverride,
+        isDefault: e.isDefault,
+        createdAt: toDate(e.createdAt) ?? new Date(),
+        updatedAt: toDate(e.updatedAt) ?? new Date(),
+      })
+      .onConflictDoUpdate({
+        target: schema.integrationEnvironments.id,
+        set: { label: e.label, baseUrlOverride: e.baseUrlOverride, isDefault: e.isDefault, updatedAt: toDate(e.updatedAt) ?? new Date() },
+      });
+  }
+
+  const validCredIds = new Set<string>();
+  for (const cr of input.credentials) {
+    if (!validIntIds.has(cr.integrationId) || !input.validUserIds.has(cr.ownerId)) continue;
+    validCredIds.add(cr.id);
+    await db
+      .insert(schema.integrationCredentials)
+      .values({
+        id: cr.id,
+        integrationId: cr.integrationId,
+        ownerId: cr.ownerId,
+        name: cr.name,
+        type: cr.type,
+        origin: cr.origin,
+        direction: cr.direction,
+        environment: cr.environment,
+        valueEncrypted: cr.valueEncrypted,
+        valueHash: cr.valueHash,
+        valueHint: cr.valueHint,
+        previousValueEncrypted: cr.previousValueEncrypted,
+        previousValueHash: cr.previousValueHash,
+        graceUntil: toDate(cr.graceUntil),
+        headerName: cr.headerName,
+        scopes: cr.scopes,
+        status: cr.status,
+        expiresAt: toDate(cr.expiresAt),
+        lastUsedAt: toDate(cr.lastUsedAt),
+        history: cr.history ?? [],
+        createdAt: toDate(cr.createdAt) ?? new Date(),
+        updatedAt: toDate(cr.updatedAt) ?? new Date(),
+      })
+      .onConflictDoUpdate({
+        target: schema.integrationCredentials.id,
+        set: {
+          name: cr.name,
+          direction: cr.direction,
+          environment: cr.environment,
+          valueEncrypted: cr.valueEncrypted,
+          valueHash: cr.valueHash,
+          valueHint: cr.valueHint,
+          previousValueEncrypted: cr.previousValueEncrypted,
+          previousValueHash: cr.previousValueHash,
+          graceUntil: toDate(cr.graceUntil),
+          headerName: cr.headerName,
+          scopes: cr.scopes,
+          status: cr.status,
+          expiresAt: toDate(cr.expiresAt),
+          lastUsedAt: toDate(cr.lastUsedAt),
+          history: cr.history ?? [],
+          updatedAt: toDate(cr.updatedAt) ?? new Date(),
+        },
+      });
+  }
+
+  const validApiIds = new Set<string>();
+  for (const a of input.apis) {
+    if (!validIntIds.has(a.integrationId) || !input.validUserIds.has(a.ownerId)) continue;
+    validApiIds.add(a.id);
+    await db
+      .insert(schema.integrationApis)
+      .values({
+        id: a.id,
+        integrationId: a.integrationId,
+        ownerId: a.ownerId,
+        name: a.name,
+        kind: a.kind,
+        baseUrl: a.baseUrl,
+        version: a.version,
+        environment: a.environment,
+        defaultMethod: a.defaultMethod,
+        defaultHeaders: a.defaultHeaders,
+        defaultQueryParams: a.defaultQueryParams,
+        authCredentialId: a.authCredentialId && validCredIds.has(a.authCredentialId) ? a.authCredentialId : null,
+        timeoutMs: a.timeoutMs,
+        rateLimitPerMin: a.rateLimitPerMin,
+        retries: a.retries,
+        status: a.status,
+        description: a.description,
+        lastTestStatus: a.lastTestStatus,
+        lastTestLatencyMs: a.lastTestLatencyMs,
+        lastTestedAt: toDate(a.lastTestedAt),
+        createdAt: toDate(a.createdAt) ?? new Date(),
+        updatedAt: toDate(a.updatedAt) ?? new Date(),
+      })
+      .onConflictDoUpdate({
+        target: schema.integrationApis.id,
+        set: {
+          name: a.name,
+          kind: a.kind,
+          baseUrl: a.baseUrl,
+          version: a.version,
+          environment: a.environment,
+          defaultMethod: a.defaultMethod,
+          defaultHeaders: a.defaultHeaders,
+          defaultQueryParams: a.defaultQueryParams,
+          authCredentialId: a.authCredentialId && validCredIds.has(a.authCredentialId) ? a.authCredentialId : null,
+          timeoutMs: a.timeoutMs,
+          rateLimitPerMin: a.rateLimitPerMin,
+          retries: a.retries,
+          status: a.status,
+          description: a.description,
+          lastTestStatus: a.lastTestStatus,
+          lastTestLatencyMs: a.lastTestLatencyMs,
+          lastTestedAt: toDate(a.lastTestedAt),
+          updatedAt: toDate(a.updatedAt) ?? new Date(),
+        },
+      });
+  }
+
+  for (const ep of input.endpoints) {
+    if (!validIntIds.has(ep.integrationId) || !input.validUserIds.has(ep.ownerId)) continue;
+    await db
+      .insert(schema.integrationEndpoints)
+      .values({
+        id: ep.id,
+        integrationId: ep.integrationId,
+        apiId: ep.apiId && validApiIds.has(ep.apiId) ? ep.apiId : null,
+        ownerId: ep.ownerId,
+        name: ep.name,
+        path: ep.path,
+        method: ep.method,
+        environment: ep.environment,
+        headers: ep.headers,
+        queryParams: ep.queryParams,
+        authCredentialId: ep.authCredentialId && validCredIds.has(ep.authCredentialId) ? ep.authCredentialId : null,
+        timeoutMs: ep.timeoutMs,
+        rateLimitPerMin: ep.rateLimitPerMin,
+        description: ep.description,
+        sampleBody: ep.sampleBody ?? null,
+        status: ep.status,
+        lastTestStatus: ep.lastTestStatus,
+        lastTestLatencyMs: ep.lastTestLatencyMs,
+        lastTestedAt: toDate(ep.lastTestedAt),
+        createdAt: toDate(ep.createdAt) ?? new Date(),
+        updatedAt: toDate(ep.updatedAt) ?? new Date(),
+      })
+      .onConflictDoUpdate({
+        target: schema.integrationEndpoints.id,
+        set: {
+          name: ep.name,
+          path: ep.path,
+          method: ep.method,
+          environment: ep.environment,
+          headers: ep.headers,
+          queryParams: ep.queryParams,
+          authCredentialId: ep.authCredentialId && validCredIds.has(ep.authCredentialId) ? ep.authCredentialId : null,
+          timeoutMs: ep.timeoutMs,
+          rateLimitPerMin: ep.rateLimitPerMin,
+          description: ep.description,
+          sampleBody: ep.sampleBody ?? null,
+          status: ep.status,
+          lastTestStatus: ep.lastTestStatus,
+          lastTestLatencyMs: ep.lastTestLatencyMs,
+          lastTestedAt: toDate(ep.lastTestedAt),
+          updatedAt: toDate(ep.updatedAt) ?? new Date(),
+        },
+      });
+  }
+
+  const validWhIds = new Set<string>();
+  for (const w of input.webhooks) {
+    if (!validIntIds.has(w.integrationId) || !input.validUserIds.has(w.ownerId)) continue;
+    validWhIds.add(w.id);
+    await db
+      .insert(schema.integrationWebhooks)
+      .values({
+        id: w.id,
+        integrationId: w.integrationId,
+        ownerId: w.ownerId,
+        name: w.name,
+        direction: w.direction,
+        environment: w.environment,
+        url: w.url,
+        ingestToken: w.ingestToken,
+        method: w.method,
+        events: w.events,
+        headers: w.headers,
+        authCredentialId: w.authCredentialId && validCredIds.has(w.authCredentialId) ? w.authCredentialId : null,
+        signingCredentialId: w.signingCredentialId && validCredIds.has(w.signingCredentialId) ? w.signingCredentialId : null,
+        requireHmac: w.requireHmac,
+        verifyTimestamp: w.verifyTimestamp,
+        timestampToleranceSec: w.timestampToleranceSec,
+        timeoutMs: w.timeoutMs,
+        maxRetries: w.maxRetries,
+        retryBackoffMs: w.retryBackoffMs,
+        rateLimitPerMin: w.rateLimitPerMin,
+        status: w.status,
+        deliveredCount: w.deliveredCount,
+        failedCount: w.failedCount,
+        lastTriggeredAt: toDate(w.lastTriggeredAt),
+        lastTestStatus: w.lastTestStatus,
+        lastTestLatencyMs: w.lastTestLatencyMs,
+        createdAt: toDate(w.createdAt) ?? new Date(),
+        updatedAt: toDate(w.updatedAt) ?? new Date(),
+      })
+      .onConflictDoUpdate({
+        target: schema.integrationWebhooks.id,
+        set: {
+          name: w.name,
+          url: w.url,
+          method: w.method,
+          events: w.events,
+          headers: w.headers,
+          authCredentialId: w.authCredentialId && validCredIds.has(w.authCredentialId) ? w.authCredentialId : null,
+          signingCredentialId: w.signingCredentialId && validCredIds.has(w.signingCredentialId) ? w.signingCredentialId : null,
+          requireHmac: w.requireHmac,
+          verifyTimestamp: w.verifyTimestamp,
+          timestampToleranceSec: w.timestampToleranceSec,
+          timeoutMs: w.timeoutMs,
+          maxRetries: w.maxRetries,
+          retryBackoffMs: w.retryBackoffMs,
+          rateLimitPerMin: w.rateLimitPerMin,
+          status: w.status,
+          deliveredCount: w.deliveredCount,
+          failedCount: w.failedCount,
+          lastTriggeredAt: toDate(w.lastTriggeredAt),
+          lastTestStatus: w.lastTestStatus,
+          lastTestLatencyMs: w.lastTestLatencyMs,
+          updatedAt: toDate(w.updatedAt) ?? new Date(),
+        },
+      });
+  }
+
+  const validConnIds = new Set<string>();
+  for (const cn of input.connections) {
+    if (!validIntIds.has(cn.sourceIntegrationId) || !input.validUserIds.has(cn.ownerId)) continue;
+    validConnIds.add(cn.id);
+    await db
+      .insert(schema.integrationConnections)
+      .values({
+        id: cn.id,
+        ownerId: cn.ownerId,
+        name: cn.name,
+        description: cn.description,
+        sourceIntegrationId: cn.sourceIntegrationId,
+        environment: cn.environment,
+        triggerEvents: cn.triggerEvents,
+        filters: cn.filters ?? [],
+        transform: cn.transform ?? { mode: 'passthrough' },
+        headers: cn.headers,
+        timeoutMs: cn.timeoutMs,
+        maxRetries: cn.maxRetries,
+        retryBackoffMs: cn.retryBackoffMs,
+        status: cn.status,
+        createdAt: toDate(cn.createdAt) ?? new Date(),
+        updatedAt: toDate(cn.updatedAt) ?? new Date(),
+      })
+      .onConflictDoUpdate({
+        target: schema.integrationConnections.id,
+        set: {
+          name: cn.name,
+          description: cn.description,
+          environment: cn.environment,
+          triggerEvents: cn.triggerEvents,
+          filters: cn.filters ?? [],
+          transform: cn.transform ?? { mode: 'passthrough' },
+          headers: cn.headers,
+          timeoutMs: cn.timeoutMs,
+          maxRetries: cn.maxRetries,
+          retryBackoffMs: cn.retryBackoffMs,
+          status: cn.status,
+          updatedAt: toDate(cn.updatedAt) ?? new Date(),
+        },
+      });
+  }
+
+  for (const r of input.routes) {
+    if (!validConnIds.has(r.connectionId) || !input.validUserIds.has(r.ownerId)) continue;
+    await db
+      .insert(schema.integrationRoutes)
+      .values({
+        id: r.id,
+        connectionId: r.connectionId,
+        ownerId: r.ownerId,
+        targetIntegrationId: r.targetIntegrationId && validIntIds.has(r.targetIntegrationId) ? r.targetIntegrationId : null,
+        targetWebhookId: r.targetWebhookId && validWhIds.has(r.targetWebhookId) ? r.targetWebhookId : null,
+        targetUrl: r.targetUrl,
+        method: r.method,
+        headers: r.headers,
+        authCredentialId: r.authCredentialId && validCredIds.has(r.authCredentialId) ? r.authCredentialId : null,
+        signingCredentialId: r.signingCredentialId && validCredIds.has(r.signingCredentialId) ? r.signingCredentialId : null,
+        filters: r.filters ?? [],
+        transform: r.transform ?? { mode: 'passthrough' },
+        timeoutMs: r.timeoutMs,
+        maxRetries: r.maxRetries,
+        retryBackoffMs: r.retryBackoffMs,
+        status: r.status,
+        createdAt: toDate(r.createdAt) ?? new Date(),
+        updatedAt: toDate(r.updatedAt) ?? new Date(),
+      })
+      .onConflictDoUpdate({
+        target: schema.integrationRoutes.id,
+        set: {
+          targetIntegrationId: r.targetIntegrationId && validIntIds.has(r.targetIntegrationId) ? r.targetIntegrationId : null,
+          targetWebhookId: r.targetWebhookId && validWhIds.has(r.targetWebhookId) ? r.targetWebhookId : null,
+          targetUrl: r.targetUrl,
+          method: r.method,
+          headers: r.headers,
+          authCredentialId: r.authCredentialId && validCredIds.has(r.authCredentialId) ? r.authCredentialId : null,
+          signingCredentialId: r.signingCredentialId && validCredIds.has(r.signingCredentialId) ? r.signingCredentialId : null,
+          filters: r.filters ?? [],
+          transform: r.transform ?? { mode: 'passthrough' },
+          timeoutMs: r.timeoutMs,
+          maxRetries: r.maxRetries,
+          retryBackoffMs: r.retryBackoffMs,
+          status: r.status,
+          updatedAt: toDate(r.updatedAt) ?? new Date(),
+        },
+      });
+  }
 }
 

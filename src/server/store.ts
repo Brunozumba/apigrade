@@ -24,6 +24,25 @@ import type {
   UserQuotas,
   WebhookPublic,
 } from '../shared/types.ts';
+import type {
+  IntegrationApiPublic,
+  IntegrationAuditLogPublic,
+  IntegrationCategoryPublic,
+  IntegrationConnectionPublic,
+  IntegrationCredentialHistoryEntry,
+  IntegrationCredentialPublic,
+  IntegrationDeliveryPublic,
+  IntegrationEndpointPublic,
+  IntegrationEnvironment,
+  IntegrationEnvironmentPublic,
+  IntegrationEventPublic,
+  IntegrationLogPublic,
+  IntegrationRouteTargetPublic,
+  IntegrationSecurityConfig,
+  IntegrationStatus,
+  IntegrationWebhookPublic,
+} from '../shared/integrations.ts';
+import { DEFAULT_INTEGRATION_CATEGORIES } from '../shared/integrations.ts';
 import { canDecryptSecret, encryptSecret, hashPassword, maskSecretHint } from './crypto.ts';
 import { buildBrandedWebhookUrls, slugifyWebhookSlug } from './engine.ts';
 import {
@@ -34,6 +53,7 @@ import {
   sanitizeDbError,
   saveNeonStateSnapshotWithVersion,
   syncCoreEntitiesToPostgres,
+  syncIntegrationsToPostgres,
 } from '../db/index.ts';
 import { loadConfig } from './config.ts';
 
@@ -309,6 +329,69 @@ export interface DatabaseState {
   retryJobs: RetryJobInternal[];
   idempotencyKeys: Record<string, string>;
   settings: PlatformSettings;
+  // Integrations Module collections (optional for seamless backward migration of existing snapshots)
+  integrationCategories?: IntegrationCategoryPublic[];
+  integrations?: IntegrationInternal[];
+  integrationEnvironments?: IntegrationEnvironmentPublic[];
+  integrationCredentials?: IntegrationCredentialInternal[];
+  integrationApis?: IntegrationApiPublic[];
+  integrationEndpoints?: IntegrationEndpointPublic[];
+  integrationWebhooks?: IntegrationWebhookPublic[];
+  integrationEvents?: IntegrationEventPublic[];
+  integrationConnections?: Omit<IntegrationConnectionPublic, 'targets'>[];
+  integrationRoutes?: IntegrationRouteTargetPublic[];
+  integrationDeliveries?: IntegrationDeliveryPublic[];
+  integrationLogs?: IntegrationLogPublic[];
+  integrationAuditLogs?: IntegrationAuditLogPublic[];
+}
+
+export interface IntegrationInternal {
+  id: string;
+  ownerId: string;
+  slug: string;
+  name: string;
+  color: string;
+  logoUrl: string | null;
+  description: string;
+  category: string;
+  environment: IntegrationEnvironment;
+  environmentId: string;
+  mainUrl: string;
+  domain: string;
+  status: IntegrationStatus;
+  tags: string[];
+  apiKeyHash: string;
+  apiKeyPrefix: string;
+  inboundWebhookToken: string;
+  securityConfig: IntegrationSecurityConfig;
+  lastActivityAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IntegrationCredentialInternal {
+  id: string;
+  integrationId: string;
+  ownerId: string;
+  name: string;
+  type: IntegrationCredentialPublic['type'];
+  origin: IntegrationCredentialPublic['origin'];
+  direction: IntegrationCredentialPublic['direction'];
+  environment: IntegrationEnvironment;
+  valueEncrypted: string;
+  valueHash: string;
+  valueHint: string;
+  previousValueEncrypted: string | null;
+  previousValueHash: string | null;
+  graceUntil: string | null;
+  headerName: string;
+  scopes: string[];
+  status: IntegrationCredentialPublic['status'];
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  history: IntegrationCredentialHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.apigrade-data');
@@ -510,6 +593,29 @@ function createInitialState(): DatabaseState {
     retryJobs: [],
     idempotencyKeys: {},
     settings: { ...DEFAULT_SETTINGS },
+    integrationCategories: DEFAULT_INTEGRATION_CATEGORIES.map((c) => ({
+      id: `cat_sys_${c.slug}`,
+      ownerId: null,
+      slug: c.slug,
+      name: c.name,
+      color: c.color,
+      description: c.description,
+      isSystem: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    })),
+    integrations: [],
+    integrationEnvironments: [],
+    integrationCredentials: [],
+    integrationApis: [],
+    integrationEndpoints: [],
+    integrationWebhooks: [],
+    integrationEvents: [],
+    integrationConnections: [],
+    integrationRoutes: [],
+    integrationDeliveries: [],
+    integrationLogs: [],
+    integrationAuditLogs: [],
   };
 }
 
@@ -527,11 +633,29 @@ class ApiGradeStore {
     secondaryApis: Set<string>;
     webhooks: Set<string>;
     eventDefinitions: Set<string>;
+    integrations: Set<string>;
+    integrationCredentials: Set<string>;
+    integrationApis: Set<string>;
+    integrationEndpoints: Set<string>;
+    integrationWebhooks: Set<string>;
+    integrationEvents: Set<string>;
+    integrationConnections: Set<string>;
+    integrationRoutes: Set<string>;
+    integrationCategories: Set<string>;
   } = {
     primaryApis: new Set(),
     secondaryApis: new Set(),
     webhooks: new Set(),
     eventDefinitions: new Set(),
+    integrations: new Set(),
+    integrationCredentials: new Set(),
+    integrationApis: new Set(),
+    integrationEndpoints: new Set(),
+    integrationWebhooks: new Set(),
+    integrationEvents: new Set(),
+    integrationConnections: new Set(),
+    integrationRoutes: new Set(),
+    integrationCategories: new Set(),
   };
   private postgresSchemaMissing = false;
   private warnedSchemaMissing = false;
@@ -608,6 +732,7 @@ class ApiGradeStore {
           this.state.userNotifications ??= [];
           this.state.inboundWebhookAttempts ??= [];
           this.state.alertRules ??= {};
+          this.ensureIntegrationCollections();
           this.bootstrapAdminFromEnvIfConfigured();
         } else if (schemaStatus.ok) {
           // Fresh empty PostgreSQL database: preserve valid local state (if any) and seed snapshot v1
@@ -620,6 +745,7 @@ class ApiGradeStore {
           this.state.userNotifications ??= [];
           this.state.inboundWebhookAttempts ??= [];
           this.state.alertRules ??= {};
+          this.ensureIntegrationCollections();
           this.bootstrapAdminFromEnvIfConfigured();
           if (this.pendingNeonSync) {
             clearTimeout(this.pendingNeonSync);
@@ -683,18 +809,49 @@ class ApiGradeStore {
     };
   }
 
+  public ensureIntegrationCollections(): void {
+    const initial = createInitialState();
+    if (!Array.isArray(this.state.integrationCategories) || this.state.integrationCategories.length === 0) {
+      this.state.integrationCategories = initial.integrationCategories ?? [];
+    }
+    this.state.integrations ??= [];
+    this.state.integrationEnvironments ??= [];
+    this.state.integrationCredentials ??= [];
+    this.state.integrationApis ??= [];
+    this.state.integrationEndpoints ??= [];
+    this.state.integrationWebhooks ??= [];
+    this.state.integrationEvents ??= [];
+    this.state.integrationConnections ??= [];
+    this.state.integrationRoutes ??= [];
+    this.state.integrationDeliveries ??= [];
+    this.state.integrationLogs ??= [];
+    this.state.integrationAuditLogs ??= [];
+  }
+
   public markDeleted(
-    bucket: 'primaryApis' | 'secondaryApis' | 'webhooks' | 'eventDefinitions',
+    bucket:
+      | 'primaryApis'
+      | 'secondaryApis'
+      | 'webhooks'
+      | 'eventDefinitions'
+      | 'integrations'
+      | 'integrationCredentials'
+      | 'integrationApis'
+      | 'integrationEndpoints'
+      | 'integrationWebhooks'
+      | 'integrationEvents'
+      | 'integrationConnections'
+      | 'integrationRoutes'
+      | 'integrationCategories',
     id: string
   ): void {
     if (id) this.deletedIds[bucket].add(id);
   }
 
   private clearDeletedTombstones(): void {
-    this.deletedIds.primaryApis.clear();
-    this.deletedIds.secondaryApis.clear();
-    this.deletedIds.webhooks.clear();
-    this.deletedIds.eventDefinitions.clear();
+    for (const key of Object.keys(this.deletedIds) as Array<keyof typeof this.deletedIds>) {
+      this.deletedIds[key].clear();
+    }
   }
 
   private normalizeRemoteState(payload: Partial<DatabaseState>): DatabaseState {
@@ -721,6 +878,36 @@ class ApiGradeStore {
       alertRules:
         payload.alertRules && typeof payload.alertRules === 'object' ? payload.alertRules : {},
       settings: { ...initial.settings, ...(payload.settings ?? {}) },
+      integrationCategories:
+        Array.isArray(payload.integrationCategories) && payload.integrationCategories.length > 0
+          ? payload.integrationCategories
+          : initial.integrationCategories,
+      integrations: Array.isArray(payload.integrations) ? payload.integrations : [],
+      integrationEnvironments: Array.isArray(payload.integrationEnvironments)
+        ? payload.integrationEnvironments
+        : [],
+      integrationCredentials: Array.isArray(payload.integrationCredentials)
+        ? payload.integrationCredentials
+        : [],
+      integrationApis: Array.isArray(payload.integrationApis) ? payload.integrationApis : [],
+      integrationEndpoints: Array.isArray(payload.integrationEndpoints)
+        ? payload.integrationEndpoints
+        : [],
+      integrationWebhooks: Array.isArray(payload.integrationWebhooks)
+        ? payload.integrationWebhooks
+        : [],
+      integrationEvents: Array.isArray(payload.integrationEvents) ? payload.integrationEvents : [],
+      integrationConnections: Array.isArray(payload.integrationConnections)
+        ? payload.integrationConnections
+        : [],
+      integrationRoutes: Array.isArray(payload.integrationRoutes) ? payload.integrationRoutes : [],
+      integrationDeliveries: Array.isArray(payload.integrationDeliveries)
+        ? payload.integrationDeliveries
+        : [],
+      integrationLogs: Array.isArray(payload.integrationLogs) ? payload.integrationLogs : [],
+      integrationAuditLogs: Array.isArray(payload.integrationAuditLogs)
+        ? payload.integrationAuditLogs
+        : [],
     };
   }
 
@@ -797,6 +984,67 @@ class ApiGradeStore {
       idempotencyKeys: { ...(remote.idempotencyKeys ?? {}), ...(this.state.idempotencyKeys ?? {}) },
       alertRules: { ...(remote.alertRules ?? {}), ...(this.state.alertRules ?? {}) },
       settings: { ...remote.settings, ...this.state.settings },
+      integrationCategories: this.mergeById(
+        remote.integrationCategories ?? [],
+        this.state.integrationCategories ?? [],
+        this.deletedIds.integrationCategories
+      ),
+      integrations: this.mergeById(
+        remote.integrations ?? [],
+        this.state.integrations ?? [],
+        this.deletedIds.integrations
+      ),
+      integrationEnvironments: this.mergeById(
+        remote.integrationEnvironments ?? [],
+        this.state.integrationEnvironments ?? []
+      ),
+      integrationCredentials: this.mergeById(
+        remote.integrationCredentials ?? [],
+        this.state.integrationCredentials ?? [],
+        this.deletedIds.integrationCredentials
+      ),
+      integrationApis: this.mergeById(
+        remote.integrationApis ?? [],
+        this.state.integrationApis ?? [],
+        this.deletedIds.integrationApis
+      ),
+      integrationEndpoints: this.mergeById(
+        remote.integrationEndpoints ?? [],
+        this.state.integrationEndpoints ?? [],
+        this.deletedIds.integrationEndpoints
+      ),
+      integrationWebhooks: this.mergeById(
+        remote.integrationWebhooks ?? [],
+        this.state.integrationWebhooks ?? [],
+        this.deletedIds.integrationWebhooks
+      ),
+      integrationEvents: this.mergeById(
+        remote.integrationEvents ?? [],
+        this.state.integrationEvents ?? [],
+        this.deletedIds.integrationEvents
+      ).slice(0, 1500),
+      integrationConnections: this.mergeById(
+        remote.integrationConnections ?? [],
+        this.state.integrationConnections ?? [],
+        this.deletedIds.integrationConnections
+      ),
+      integrationRoutes: this.mergeById(
+        remote.integrationRoutes ?? [],
+        this.state.integrationRoutes ?? [],
+        this.deletedIds.integrationRoutes
+      ),
+      integrationDeliveries: this.mergeById(
+        remote.integrationDeliveries ?? [],
+        this.state.integrationDeliveries ?? []
+      ).slice(0, 1500),
+      integrationLogs: this.mergeById(
+        remote.integrationLogs ?? [],
+        this.state.integrationLogs ?? []
+      ).slice(0, 1500),
+      integrationAuditLogs: this.mergeById(
+        remote.integrationAuditLogs ?? [],
+        this.state.integrationAuditLogs ?? []
+      ).slice(0, 1000),
     };
   }
 
@@ -872,6 +1120,20 @@ class ApiGradeStore {
             secondaryApis: this.state.secondaryApis,
             webhooks: this.state.webhooks,
             settings: this.state.settings as unknown as Record<string, unknown>,
+          });
+          this.ensureIntegrationCollections();
+          const validUserIds = new Set(this.state.users.map((u) => u.id));
+          await syncIntegrationsToPostgres({
+            categories: this.state.integrationCategories ?? [],
+            integrations: this.state.integrations ?? [],
+            environments: this.state.integrationEnvironments ?? [],
+            credentials: this.state.integrationCredentials ?? [],
+            apis: this.state.integrationApis ?? [],
+            endpoints: this.state.integrationEndpoints ?? [],
+            webhooks: this.state.integrationWebhooks ?? [],
+            connections: this.state.integrationConnections ?? [],
+            routes: this.state.integrationRoutes ?? [],
+            validUserIds,
           });
         } catch (syncErr) {
           const info = sanitizeDbError(syncErr);
