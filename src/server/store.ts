@@ -153,6 +153,10 @@ export interface PrimaryApiInternal {
   pollingEnabled: boolean;
   pollingIntervalSec: number;
   pollingEventName: string;
+  pollingUrl?: string | null;
+  pollingFailureCount?: number;
+  pollingBackoffUntil?: string | null;
+  lastPollingError?: string | null;
   lastPolledAt: string | null;
   lastPollHash: string | null;
   status: 'active' | 'suspended';
