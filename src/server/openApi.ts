@@ -12,6 +12,7 @@ export interface ParsedOpenApiDocument {
   title: string;
   version: string;
   endpoints: DiscoveredOpenApiEndpoint[];
+  apiBaseUrl: string;
   pollingUrl: string | null;
   authType: PrimaryAuthType | 'unknown';
   authHeaderName: string;
@@ -118,13 +119,13 @@ export function parseOpenApiDocument(input: unknown, rawSpecUrl: string): Parsed
     if (endpoints.length >= 100) break;
   }
 
+  const fallbackBase = new URL(specUrl.toString());
+  fallbackBase.pathname = fallbackBase.pathname.replace(/\/(?:openapi|swagger|api-docs|v3\/api-docs)(?:\.json)?$/i, '') || '/';
+  const apiBase = serverUrl || fallbackBase;
   const getEndpoint = endpoints.find((endpoint) => endpoint.method === 'GET' && !endpoint.path.includes('{'));
   let pollingUrl: string | null = null;
   if (getEndpoint) {
-    const fallbackBase = new URL(specUrl.toString());
-    fallbackBase.pathname = fallbackBase.pathname.replace(/\/(?:openapi|swagger|api-docs|v3\/api-docs)(?:\.json)?$/i, '') || '/';
-    const base = serverUrl || fallbackBase;
-    const combined = new URL(base.toString());
+    const combined = new URL(apiBase.toString());
     const basePath = combined.pathname.replace(/\/+$/, '');
     const endpointPath = getEndpoint.path.replace(/^\/+/, '');
     combined.pathname = `${basePath}/${endpointPath}`.replace(/\/{2,}/g, '/');
@@ -135,6 +136,7 @@ export function parseOpenApiDocument(input: unknown, rawSpecUrl: string): Parsed
     title: typeof info.title === 'string' ? info.title.slice(0, 120) : '',
     version: typeof info.version === 'string' ? info.version.slice(0, 40) : '',
     endpoints,
+    apiBaseUrl: apiBase.toString(),
     pollingUrl,
     ...security,
   };
