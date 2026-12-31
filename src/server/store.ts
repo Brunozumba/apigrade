@@ -1349,6 +1349,10 @@ class ApiGradeStore {
     }
   }
 
+  public schedulePersist(): void {
+    this.save();
+  }
+
   public save(): void {
     this.dirtyRevision += 1;
     const cfg = loadConfig();

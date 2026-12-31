@@ -41,6 +41,33 @@ import {
   type IntegrationInternal,
 } from './store.ts';
 
+async function readResponsePreview(response: Response, maxBytes: number): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder();
+  let total = 0;
+  let output = '';
+  try {
+    while (total < maxBytes) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      const remaining = maxBytes - total;
+      const value = chunk.value.subarray(0, remaining);
+      total += value.byteLength;
+      output += decoder.decode(value, { stream: total < maxBytes });
+      if (value.byteLength < chunk.value.byteLength) {
+        await reader.cancel();
+        break;
+      }
+    }
+    if (total < maxBytes) output += decoder.decode();
+    else await reader.cancel();
+  } finally {
+    reader.releaseLock();
+  }
+  return output;
+}
+
 const FORBIDDEN_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export const DEFAULT_MAX_HOPS = 8;
 
@@ -700,8 +727,9 @@ export function verifyInboundWebhookCredentials(params: {
             secret,
             params.rawBody,
             sigHeader,
-            tsHeader || undefined,
-            verifyTs ? toleranceSec : 0
+            verifyTs ? toleranceSec : 0,
+            Math.floor(Date.now() / 1000),
+            tsHeader || undefined
           );
           if (check.valid) {
             cred.lastUsedAt = new Date().toISOString();
@@ -794,7 +822,7 @@ export async function runLiveHttpTest(params: {
       requestHeadersMasked: {},
       responseHeadersMasked: {},
       responsePreview: '',
-      error: validation.reason ?? 'URL inválido ou bloqueado por política de segurança SSRF.',
+      error: validation.error || 'URL inválido ou bloqueado por política de segurança SSRF.',
       testedAt,
     };
   }
@@ -853,12 +881,11 @@ export async function runLiveHttpTest(params: {
       method: params.method,
       headers: reqHeaders,
       body: bodyStr,
-      timeoutMs: Math.min(20_000, Math.max(1000, params.timeoutMs ?? 8000)),
-      requireHttps: params.requireHttps ?? store.state.settings.enforceHttpsOutbound,
-      maxBodyBytes: 128 * 1024,
-    });
+      signal: AbortSignal.timeout(Math.min(20_000, Math.max(1000, params.timeoutMs ?? 8000))),
+    }, { requireHttps: params.requireHttps ?? store.state.settings.enforceHttpsOutbound });
     const latencyMs = Date.now() - started;
-    const responseHeadersMasked = redactHeaders(res.headers);
+    const responseHeadersMasked = redactHeaders(Object.fromEntries(res.headers.entries()));
+    const responsePreview = await readResponsePreview(res, 128 * 1024);
     const ok = res.status >= 200 && res.status < 300;
     appendIntegrationLog({
       ownerId: params.ownerId,
@@ -877,7 +904,7 @@ export async function runLiveHttpTest(params: {
       latencyMs,
       requestHeadersMasked,
       responseHeadersMasked,
-      responsePreview: res.body.slice(0, 2000),
+      responsePreview: responsePreview.slice(0, 2000),
       error: ok ? null : `HTTP ${res.status}`,
       testedAt,
     };
@@ -923,7 +950,7 @@ async function executeRouteDelivery(delivery: IntegrationDeliveryPublic, route: 
 
   const validation = await validateExternalUrlWithDns(delivery.targetUrl, { requireHttps });
   if (!validation.ok) {
-    const errMsg = validation.reason ?? 'URL de destino inválido ou bloqueado.';
+    const errMsg = validation.error || 'URL de destino inválido ou bloqueado.';
     delivery.errorMessage = errMsg;
     delivery.httpStatus = null;
     delivery.latencyMs = 0;
@@ -988,12 +1015,10 @@ async function executeRouteDelivery(delivery: IntegrationDeliveryPublic, route: 
       method: route.method || 'POST',
       headers,
       body: ['GET', 'HEAD'].includes(route.method) ? undefined : payloadString,
-      timeoutMs: Math.min(25_000, Math.max(1000, route.timeoutMs || 8000)),
-      requireHttps,
-      maxBodyBytes: 64 * 1024,
-    });
+      signal: AbortSignal.timeout(Math.min(25_000, Math.max(1000, route.timeoutMs || 8000))),
+    }, { requireHttps });
     const latencyMs = Date.now() - started;
-    const preview = res.body.slice(0, 1000);
+    const preview = (await readResponsePreview(res, 64 * 1024)).slice(0, 1000);
     delivery.httpStatus = res.status;
     delivery.latencyMs = latencyMs;
     delivery.responsePreview = preview;

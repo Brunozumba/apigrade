@@ -214,6 +214,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
   const handleDiscoverApi = async () => {
     setFormError(null);
     setDiscoveryResult(null);
+    setActionMessage(null);
     if (!baseUrl.trim()) {
       setFormError('Introduza primeiro o URL da API.');
       return;
@@ -225,17 +226,111 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
         body: { url: baseUrl.trim() },
       });
       setDiscoveryResult(result);
-      if (result.normalizedUrl) setBaseUrl(result.normalizedUrl);
-      if (!name.trim() && result.suggestedName) setName(result.suggestedName);
+      const normalizedUrl = result.normalizedUrl || baseUrl.trim();
+      setBaseUrl(normalizedUrl);
+      const sourceUrl = new URL(normalizedUrl);
+      const sourceSlug = `${sourceUrl.hostname.replace(/^www\\./i, '').split('.').slice(0, -1).join('-') || sourceUrl.hostname.replace(/[^a-z0-9]+/gi, '-')}${sourceUrl.pathname.split('/').filter(Boolean).length ? '-' + sourceUrl.pathname.split('/').filter(Boolean).join('-') : ''}`
+        .toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'external-api';
+      const suggestedName = result.suggestedName || sourceUrl.hostname;
+      setName(suggestedName);
       const detected = result.methods.filter((m): m is HttpMethod => ALL_METHODS.includes(m as HttpMethod));
-      if (detected.length) setAllowedMethods(detected);
-      if (result.auth === 'bearer' || result.auth === 'basic' || result.auth === 'api_key' || result.auth === 'none') {
-        setAuthType(result.auth);
-      }
+      const methods = detected.length ? detected : (['GET'] as HttpMethod[]);
+      setAllowedMethods(methods);
+      const detectedAuth = result.auth === 'bearer' || result.auth === 'basic' || result.auth === 'api_key' || result.auth === 'none'
+        ? result.auth
+        : 'none';
+      const requiresSourceCredentials = result.authRequired;
+      setAuthType(detectedAuth);
       if (result.authHeaderName) setAuthHeaderName(result.authHeaderName);
       if (result.suggestedEvents.length > 0) setPollingEventName(result.suggestedEvents[0]);
+
+      // Detect is a one-click provisioning action: create the source, polling fallback,
+      // one gateway API and its inbound webhook. Reuse an existing source to avoid duplicates.
+      const existing = primaryApis.find((api) => {
+        try { return !api.isManaged && new URL(api.baseUrl).toString().replace(/\/$/, '') === new URL(normalizedUrl).toString().replace(/\/$/, ''); }
+        catch { return false; }
+      });
+      let primary = existing;
+      let primaryWebhookSecret: string | undefined;
+      if (!primary) {
+        const created = await apiRequest<{
+          primaryApi: PrimaryApiPublic;
+          plainWebhookSecret?: string;
+          conformityTest?: ConformityTestReport;
+        }>('/api/primary-apis', {
+          method: 'POST',
+          body: {
+            mode: 'external',
+            name: suggestedName,
+            description: `Integração automática da origem ${sourceUrl.hostname}`,
+            baseUrl: normalizedUrl,
+            authType: detectedAuth,
+            authHeaderName: result.authHeaderName || authHeaderName,
+            customHeaders: parseCustomHeaders() || { Accept: 'application/json' },
+            allowedMethods: methods,
+            endpoints: (result.detectedEndpoints || []).slice(0, 20),
+            pollingEnabled: !requiresSourceCredentials,
+            pollingIntervalSec: 60,
+            pollingEventName: result.suggestedEvents[0] || 'data.updated',
+            generateWebhookSecret: true,
+            autoProvision: true,
+          },
+        });
+        primary = created.primaryApi;
+        primaryWebhookSecret = created.plainWebhookSecret;
+      }
+      if (!primary) throw new Error('A origem foi detectada, mas não foi possível obter a integração principal.');
+
+      let generatedApiKey: string | undefined;
+      let generatedWebhookSecret: string | undefined;
+      let secondaryCreated = false;
+      if (primary.secondaryCount === 0) {
+        const generated = await apiRequest<{
+          created: Array<{
+            secondaryApi: { name: string; apiBaseUrl?: string };
+            plainApiKey: string;
+            plainWebhookSecret?: string;
+            apiConformity: ConformityTestReport;
+            webhookConformity?: ConformityTestReport;
+          }>;
+        }>(`/api/primary-apis/${primary.id}/generate-secondary`, {
+          method: 'POST',
+          body: {
+            count: 1,
+            namePrefix: sourceSlug,
+            subscribedEvents: ['*'],
+            alsoCreateWebhooks: true,
+            autoProvision: true,
+          },
+        });
+        const first = generated.created[0];
+        generatedApiKey = first?.plainApiKey;
+        generatedWebhookSecret = first?.plainWebhookSecret;
+        secondaryCreated = Boolean(first);
+      }
+
+      if (generatedApiKey || generatedWebhookSecret || primaryWebhookSecret) {
+        setGeneratedSecretsReveal({
+          name: suggestedName,
+          baseUrl: primary.baseUrl,
+          plainApiSecret: generatedApiKey,
+          plainWebhookSecret: generatedWebhookSecret || primaryWebhookSecret,
+        });
+      }
+      setPollingEnabled(!requiresSourceCredentials);
+      setPollingIntervalSec(60);
+      setModalOpen(false);
+      await onRefresh();
+      setActionMessage(
+        requiresSourceCredentials
+          ? `Integração ${sourceSlug} criada com API e webhook. A origem exige autenticação; o polling ficará em espera até serem fornecidas credenciais válidas.`
+          : existing
+            ? `Integração ${sourceSlug} reutilizada. ${secondaryCreated ? 'API e webhook criados automaticamente.' : 'Os recursos existentes foram preservados.'} Polling automático activo.`
+            : `Integração ${sourceSlug} criada. API secundária e webhook gerados automaticamente; polling activo a cada 60 segundos.`
+      );
     } catch (err) {
-      setFormError(err instanceof ApiError ? err.message : 'Não foi possível detectar as capacidades da API.');
+      setFormError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'A detecção automática falhou. Verifique o URL e a autenticação da origem.');
+      try { await onRefresh(); } catch { /* keep the original provisioning error visible */ }
     } finally {
       setDiscovering(false);
     }

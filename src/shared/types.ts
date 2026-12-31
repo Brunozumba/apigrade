@@ -427,6 +427,7 @@ export interface EndpointInspectionResult {
   contentType: string | null;
   responseFormat: 'json' | 'xml' | 'text' | 'html' | 'unknown';
   detectedFields: string[];
+  detectedEndpoints: Array<{ path: string; method: HttpMethod; description: string }>;
   rateLimit: {
     limit: string | null;
     remaining: string | null;

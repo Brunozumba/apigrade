@@ -1295,6 +1295,20 @@ export function registerWorkspaceRoutes(app: Express): void {
       updatedAt: now,
     };
 
+    if (req.body?.autoProvision === true) {
+      const existingPrimary = store.state.primaryApis.find((item) =>
+        item.ownerId === user.id && !item.isManaged && item.baseUrl.replace(/\/+$/, '') === primary.baseUrl.replace(/\/+$/, '')
+      );
+      if (existingPrimary) {
+        res.status(200).json({
+          primaryApi: store.toPublicPrimaryApi(existingPrimary, origin),
+          conformityTest,
+          reused: true,
+        });
+        return;
+      }
+    }
+
     store.state.primaryApis.unshift(primary);
     store.addAudit({
       actorId: user.id,
@@ -1788,6 +1802,13 @@ export function registerWorkspaceRoutes(app: Express): void {
       : ['*'];
     const rateLimitPerMin = Math.max(10, Math.min(10_000, Number(req.body?.rateLimitPerMin) || store.state.settings.defaultRateLimitPerMin));
     const alsoCreateWebhooks = req.body?.alsoCreateWebhooks !== false;
+    if (req.body?.autoProvision === true) {
+      const alreadyProvisioned = store.state.secondaryApis.some((item) => item.ownerId === user.id && item.primaryApiId === primary.id);
+      if (alreadyProvisioned) {
+        res.status(200).json({ preflight, created: [], reused: true });
+        return;
+      }
+    }
 
     const origin = getBaseOrigin(req);
     const existingWebhookSlugs = new Set(

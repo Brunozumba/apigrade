@@ -301,12 +301,20 @@ test('Cloudflare Workers edge adapter serves /api/health/live and rejects missin
   assert.equal(errJson.code, 'ORIGIN_NOT_CONFIGURED');
 });
 
-test('drizzle/0000_initial.sql defines every required normalized PostgreSQL table', () => {
-  const sql = fs.readFileSync(path.resolve(process.cwd(), 'drizzle', '0000_initial.sql'), 'utf8');
+test('all numbered Drizzle migrations define every required normalized PostgreSQL table', () => {
+  const migrationsDir = path.resolve(process.cwd(), 'drizzle');
+  const migrationFiles = fs
+    .readdirSync(migrationsDir)
+    .filter((file) => /^\d+.*\.sql$/i.test(file))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const sql = migrationFiles
+    .map((file) => fs.readFileSync(path.join(migrationsDir, file), 'utf8'))
+    .join('\n');
+
   for (const table of REQUIRED_POSTGRES_TABLES) {
     assert.ok(
       sql.includes(`CREATE TABLE IF NOT EXISTS "${table}"`),
-      `Missing CREATE TABLE statement in drizzle/0000_initial.sql for "${table}"`
+      `Missing CREATE TABLE statement across Drizzle migrations for "${table}" (checked: ${migrationFiles.join(', ')})`
     );
   }
 });
