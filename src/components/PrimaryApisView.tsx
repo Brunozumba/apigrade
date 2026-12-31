@@ -268,6 +268,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
             authHeaderName: result.authHeaderName || authHeaderName,
             customHeaders: parseCustomHeaders() || { Accept: 'application/json' },
             allowedMethods: methods,
+            endpoints: (result.detectedEndpoints || []).slice(0, 20),
             pollingEnabled: !requiresSourceCredentials,
             pollingIntervalSec: 60,
             pollingEventName: result.suggestedEvents[0] || 'data.updated',
