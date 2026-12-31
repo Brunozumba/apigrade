@@ -35,6 +35,10 @@ function cleanText(value: unknown, max = 200): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }
 
+export function isValidPairingCode(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{40,60}$/.test(value);
+}
+
 function safeIntegration(row: typeof schema.integrations.$inferSelect) {
   return {
     id: row.id,
@@ -373,7 +377,7 @@ export function registerIntegrationsRoutes(app: Express): void {
     }
 
     const code = cleanText(req.body?.code, 128);
-    if (!/^[A-Za-z0-9_-]{40,60}$/.test(code)) {
+    if (!isValidPairingCode(code)) {
       return res.status(400).json({ error: 'Código de emparelhamento inválido.' });
     }
 
