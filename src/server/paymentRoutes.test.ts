@@ -24,7 +24,7 @@ test('Paguei server-to-server HMAC accepts the exact raw body and rejects stale 
         'Content-Type': 'application/json',
       },
       body: rawBody,
-    }) as Request & { rawBody?: string };
+    }) as unknown as Request & { rawBody?: string };
     request.rawBody = rawBody;
     assert.equal(verifyPagueiServerRequest(request), true);
 
