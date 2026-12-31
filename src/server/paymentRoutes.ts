@@ -1,4 +1,5 @@
-import type { Express, Request, Response } from 'express';
+import crypto from 'node:crypto';
+import type { Express, Request, Response, NextFunction } from 'express';
 import {
   createGatewayPayment,
   PaymentGatewayError,
@@ -7,7 +8,7 @@ import {
   reconcileGatewayPayment,
 } from './paymentGateway.ts';
 import { requireIntegrationApiKey, type PublicApiRequest } from './integrationRoutes.ts';
-import type { IntegrationInternal } from './store.ts';
+import { store, type IntegrationInternal } from './store.ts';
 
 function jsonObject(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -40,6 +41,110 @@ function requirePaymentIntegration(req: PublicApiRequest, res: Response): Integr
   }
   return integration;
 }
+function headerText(req: Request, name: string): string {
+  const value = req.headers[name.toLowerCase()];
+  return Array.isArray(value) ? String(value[0] ?? '').trim() : String(value ?? '').trim();
+}
+function requestRawBody(req: Request): string {
+  const raw = (req as Request & { rawBody?: string }).rawBody;
+  if (typeof raw === 'string') return raw;
+  return req.method === 'GET' || req.method === 'HEAD' ? '' : JSON.stringify(req.body ?? {});
+}
+function verifyPagueiServerRequest(req: Request): boolean {
+  const secret = (process.env.APIGRADE_PAGUEI_SERVER_SECRET || '').trim();
+  if (secret.length < 32) return false;
+  const appId = (process.env.APIGRADE_PAGUEI_APP_ID || 'paguei-ao-core').trim();
+  const orgId = (process.env.APIGRADE_PAGUEI_ORG_ID || 'paguei-ao').trim();
+  if (headerText(req, 'x-apigrade-app-id') !== appId || headerText(req, 'x-apigrade-org-id') !== orgId) return false;
+  const timestamp = headerText(req, 'x-apigrade-timestamp');
+  const signature = headerText(req, 'x-apigrade-signature').replace(/^sha256=/i, '').toLowerCase();
+  if (!timestamp || !/^[a-f0-9]{64}$/.test(signature)) return false;
+  const numeric = Number(timestamp);
+  const timestampMs = Number.isFinite(numeric) ? (numeric > 1e12 ? numeric : numeric * 1000) : Date.parse(timestamp);
+  if (!Number.isFinite(timestampMs) || Math.abs(Date.now() - timestampMs) > 300000) return false;
+  const expected = crypto.createHmac('sha256', secret).update(`${timestamp}.${requestRawBody(req)}`).digest();
+  const received = Buffer.from(signature, 'hex');
+  return received.length === expected.length && crypto.timingSafeEqual(received, expected);
+}
+
+async function ensurePagueiSystemIntegration(): Promise<IntegrationInternal> {
+  store.ensureIntegrationCollections();
+  const existing = (store.state.integrations ?? []).find((item) => item.slug === 'paguei-core' || item.id === 'int_paguei_core');
+  if (existing) {
+    if (existing.status !== 'active' || existing.category !== 'payments') {
+      throw new Error('PAGUEI_SYSTEM_INTEGRATION_SUSPENDED');
+    }
+    return existing;
+  }
+  const owner = store.state.users.find((user) => user.role === 'super_admin' && user.status === 'active');
+  if (!owner) throw new Error('APIGRADE_SUPER_ADMIN_NOT_PROVISIONED');
+  const now = new Date().toISOString();
+  const integration: IntegrationInternal = {
+    id: 'int_paguei_core',
+    ownerId: owner.id,
+    slug: 'paguei-core',
+    name: 'Paguei Payment Core',
+    color: '#059669',
+    logoUrl: null,
+    description: 'Ligação servidor-servidor provisionada automaticamente para o motor de pagamentos Paguei.',
+    category: 'payments',
+    environment: 'production',
+    environmentId: 'env_production_paguei_core',
+    mainUrl: '',
+    domain: '',
+    status: 'active',
+    tags: ['paguei', 'payment-gateway', 'system'],
+    apiKeyHash: '',
+    apiKeyPrefix: 'hmac-service',
+    inboundWebhookToken: '',
+    securityConfig: {
+      enforceHttps: true,
+      verifyHmacTimestamp: true,
+      timestampToleranceSec: 300,
+      allowExternalCredentials: false,
+      allowGeneratedCredentials: false,
+      idempotencyWindowHours: 24,
+      maxHops: 1,
+      rateLimitPerMin: 600,
+      ipAllowlist: [],
+    },
+    lastActivityAt: now,
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.state.integrations!.unshift(integration);
+  store.schedulePersist();
+  await store.flush();
+  return integration;
+}
+
+function requirePaymentServiceAuth(req: PublicApiRequest, res: Response, next: NextFunction): void {
+  const apiKey = headerText(req, 'x-apigrade-key') || headerText(req, 'x-api-key') ||
+    (/^Bearer\s+/i.test(headerText(req, 'authorization')) ? headerText(req, 'authorization').slice(7).trim() : '');
+  if (apiKey) {
+    requireIntegrationApiKey(req, res, next);
+    return;
+  }
+  if (!verifyPagueiServerRequest(req)) {
+    res.status(401).json({
+      ok: false,
+      error: 'PAYMENT_SERVICE_AUTH_FAILED',
+      message: 'Autenticação servidor-servidor inválida. Verifique a assinatura HMAC, a aplicação e a janela temporal.',
+    });
+    return;
+  }
+  void ensurePagueiSystemIntegration().then((integration) => {
+    req.integration = integration;
+    next();
+  }).catch(() => {
+    res.status(503).json({
+      ok: false,
+      error: 'PAGUEI_INTEGRATION_PROVISIONING_FAILED',
+      message: 'Não foi possível provisionar a integração Paguei. Confirme que existe um Super Admin activo no APIGrade.',
+    });
+  });
+}
+
 function sendPaymentError(res: Response, error: unknown): void {
   if (error instanceof PaymentGatewayError) {
     res.status(error.statusCode).json({ ok: false, error: error.code, message: error.message });
@@ -50,7 +155,7 @@ function sendPaymentError(res: Response, error: unknown): void {
 
 export function registerPaymentRoutes(app: Express): void {
   // Read-only health/authentication probe. Never sends a real payment or MCX push.
-  app.get('/api/v1/payments/health', requireIntegrationApiKey, async (req: PublicApiRequest, res: Response) => {
+  app.get('/api/v1/payments/health', requirePaymentServiceAuth, async (req: PublicApiRequest, res: Response) => {
     const integration = requirePaymentIntegration(req, res);
     if (!integration) return;
     try {
@@ -65,7 +170,7 @@ export function registerPaymentRoutes(app: Express): void {
   });
 
   // Normalized charge endpoint used by Paguei; provider-specific details never leak upstream.
-  app.post('/api/v1/payments/charges', requireIntegrationApiKey, async (req: PublicApiRequest, res: Response) => {
+  app.post('/api/v1/payments/charges', requirePaymentServiceAuth, async (req: PublicApiRequest, res: Response) => {
     const integration = requirePaymentIntegration(req, res);
     if (!integration) return;
     const body = jsonObject(req.body);
@@ -121,7 +226,7 @@ export function registerPaymentRoutes(app: Express): void {
     }
   });
 
-  app.get('/api/v1/payments/charges/:paymentId', requireIntegrationApiKey, async (req: PublicApiRequest, res: Response) => {
+  app.get('/api/v1/payments/charges/:paymentId', requirePaymentServiceAuth, async (req: PublicApiRequest, res: Response) => {
     const integration = requirePaymentIntegration(req, res);
     if (!integration) return;
     try {
