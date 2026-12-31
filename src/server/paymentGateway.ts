@@ -64,7 +64,7 @@ export interface PaymentProviderAdapter {
   isConfigured(): boolean;
   healthCheck(): Promise<{ ok: boolean; status: number | null; code: string; message: string }>;
   createPayment(input: CreatePaymentInput, reference: string): Promise<ProviderCreateResult>;
-  getPayment(providerTransactionId: string): Promise<ProviderStatusResult>;
+  getPayment(providerTransactionId: string, environment?: PaymentEnvironment): Promise<ProviderStatusResult>;
   verifyWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>): boolean;
 }
 
@@ -545,47 +545,37 @@ export class AppyPayPaymentProviderAdapter implements PaymentProviderAdapter {
     }
   }
 
-  async getPayment(providerTransactionId: string): Promise<ProviderStatusResult> {
-    const environments: PaymentEnvironment[] = ['production', 'test'];
-    let lastError: ProviderStatusResult = { ok: false, status: 'unknown', failureCode: 'APPYPAY_STATUS_UNAVAILABLE' };
-    for (const environment of environments) {
-      const config = this.config(environment);
-      if (!config.clientId || !config.clientSecret) continue;
-      try {
-        const token = await this.accessToken(config);
-        const response = await this.fetcher(`${config.baseUrl}/v2.0/charges/${encodeURIComponent(providerTransactionId)}`, {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-          signal: AbortSignal.timeout(10000),
-        });
-        if (response.status === 404) {
-          lastError = { ok: true, status: 'unknown', failureCode: 'PAYMENT_NOT_FOUND_IN_ENVIRONMENT' };
-          continue;
-        }
-        if (response.status === 401 || response.status === 403) {
-          lastError = { ok: false, status: 'unknown', failureCode: response.status === 401 ? 'INVALID_PROVIDER_TOKEN' : 'PROVIDER_PERMISSION_DENIED' };
-          continue;
-        }
-        if (!response.ok) {
-          lastError = { ok: false, status: 'unknown', failureCode: `HTTP_${response.status}` };
-          continue;
-        }
-        const body = asObject(await response.json().catch(() => ({})));
-        const responseStatus = asObject(body.responseStatus);
-        const status = appyPayResultStatus(responseStatus, responseStatus.successful);
-        const referenceInfo = asObject(responseStatus.reference || body.reference);
-        return {
-          ok: status !== 'unknown',
-          status,
-          invoiceUrl: asString(body.paymentUrl || body.invoiceUrl) || undefined,
-          entityCode: asString(referenceInfo.entity) || undefined,
-          referenceNumber: asString(referenceInfo.referenceNumber) || undefined,
-        };
-      } catch {
-        lastError = { ok: false, status: 'unknown', failureCode: 'APPYPAY_STATUS_UNAVAILABLE' };
-      }
+  async getPayment(providerTransactionId: string, environment: PaymentEnvironment = 'production'): Promise<ProviderStatusResult> {
+    const config = this.config(environment);
+    if (!config.clientId || !config.clientSecret) {
+      return { ok: false, status: 'unknown', failureCode: 'APPYPAY_CREDENTIALS_MISSING' };
     }
-    return lastError;
+    try {
+      const token = await this.accessToken(config);
+      const response = await this.fetcher(`${config.baseUrl}/v2.0/charges/${encodeURIComponent(providerTransactionId)}`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (response.status === 404) return { ok: true, status: 'unknown', failureCode: 'PAYMENT_NOT_FOUND' };
+      if (response.status === 401 || response.status === 403) {
+        return { ok: false, status: 'unknown', failureCode: response.status === 401 ? 'INVALID_PROVIDER_TOKEN' : 'PROVIDER_PERMISSION_DENIED' };
+      }
+      if (!response.ok) return { ok: false, status: 'unknown', failureCode: `HTTP_${response.status}` };
+      const body = asObject(await response.json().catch(() => ({})));
+      const responseStatus = asObject(body.responseStatus);
+      const status = appyPayResultStatus(responseStatus, responseStatus.successful);
+      const referenceInfo = asObject(responseStatus.reference || body.reference);
+      return {
+        ok: status !== 'unknown',
+        status,
+        invoiceUrl: asString(body.paymentUrl || body.invoiceUrl) || undefined,
+        entityCode: asString(referenceInfo.entity) || undefined,
+        referenceNumber: asString(referenceInfo.referenceNumber) || undefined,
+      };
+    } catch {
+      return { ok: false, status: 'unknown', failureCode: 'APPYPAY_STATUS_UNAVAILABLE' };
+    }
   }
 
   verifyWebhook(_rawBody: string, headers: Record<string, string | string[] | undefined>): boolean {
@@ -612,6 +602,7 @@ export function registerPaymentProvider(factory: () => PaymentProviderAdapter, c
 }
 export function resetPaymentProvidersForTests(): void {
   providerFactories.clear();
+  appyPayTokenCache.clear();
   memoryPayments.clear();
   memoryWebhookReceipts.clear();
 }
@@ -921,7 +912,7 @@ export async function processProviderWebhook(providerCode: string, headers: Reco
   try { payload = asObject(JSON.parse(rawBody)); } catch { throw new PaymentGatewayError(400, 'WEBHOOK_JSON_INVALID', 'O corpo do webhook não contém JSON válido.'); }
   const webhookId = headerValue(headers, 'x-webhook-id') || asString(payload.eventId || payload.notificationId || payload.id) || sha256(rawBody);
   const reference = asString(payload.merchantTransactionId || payload.externalReference || payload.reference);
-  const providerTransactionId = asString(payload.ekwanzaTransactionId || payload.providerTransactionId || payload.transactionId || payload.operationId);
+  const providerTransactionId = asString(providerCode === 'appypay' ? payload.merchantTransactionId || payload.id : payload.ekwanzaTransactionId || payload.providerTransactionId || payload.transactionId || payload.operationId);
   let payment: PaymentOperation | null = null;
   const db = getDb();
   if (db) {
@@ -950,9 +941,14 @@ export async function processProviderWebhook(providerCode: string, headers: Reco
   }
   const duplicate = await saveWebhookReceipt(providerCode, webhookId, sha256(rawBody), payment.id);
   if (!duplicate) return { received: true, duplicate: true, payment: paymentPublic(payment) };
-  const rawStatus = payload.operationStatus ?? payload.status ?? operationData.status;
-  let status = statusFromProvider(rawStatus);
-  status = moMenuOperationStatus(rawStatus) ?? status;
+  const responseStatus = asObject(payload.responseStatus);
+  const rawStatus = providerCode === 'appypay'
+    ? responseStatus
+    : payload.operationStatus ?? payload.status ?? operationData.status;
+  let status = providerCode === 'appypay'
+    ? appyPayResultStatus(responseStatus, responseStatus.successful)
+    : statusFromProvider(rawStatus);
+  status = providerCode === 'momenu' ? moMenuOperationStatus(rawStatus) ?? status : status;
   if (asString(payload.event) === 'payment.confirmed') status = 'succeeded';
   if (asString(payload.event) === 'invoice.created') status = 'pending';
   const updated = await updatePayment(payment.id, {
@@ -976,10 +972,10 @@ export async function processProviderWebhook(providerCode: string, headers: Reco
 export async function reconcileGatewayPayment(integrationId: string, paymentId: string) {
   let payment = await findPaymentById(integrationId, paymentId);
   if (!payment) throw new PaymentGatewayError(404, 'PAYMENT_NOT_FOUND', 'Pagamento não encontrado para esta integração.');
-  if (payment.status === 'pending' && payment.providerTransactionId) {
+  if (['pending', 'unknown'].includes(payment.status) && payment.providerTransactionId) {
     const adapter = getProvider(payment.providerCode);
     if (adapter) {
-      const result = await adapter.getPayment(payment.providerTransactionId);
+      const result = await adapter.getPayment(payment.providerTransactionId, payment.environment);
       if (result.ok && result.status !== 'unknown' && result.status !== payment.status) {
         payment = (await updatePayment(payment.id, {
           status: result.status,
