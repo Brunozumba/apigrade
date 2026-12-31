@@ -416,6 +416,9 @@ export function registerIntegrationsRoutes(app: Express): void {
     if (!integration || !verifyTokenHash(providedKey, integration.apiKeyHash)) {
       return res.status(401).json({ error: 'Credencial de integração inválida.' });
     }
+    const hopHeader = cleanText(req.headers['x-apigrade-hop'], 8);
+    const incomingHop = /^\\d+$/.test(hopHeader) ? Number(hopHeader) : 0;
+    if (incomingHop > 5) return res.status(508).json({ error: 'Limite de encaminhamento atingido; evento bloqueado para evitar ciclos.' });
     const eventType = cleanText(req.body?.type ?? req.body?.event ?? req.headers['x-event-type'], 160);
     const externalEventId = cleanText(req.headers['x-event-id'] ?? req.headers['idempotency-key'] ?? req.body?.id, 180)
       || `evt_${crypto.randomBytes(12).toString('hex')}`;
@@ -427,6 +430,7 @@ export function registerIntegrationsRoutes(app: Express): void {
       'content-type': cleanText(req.headers['content-type'], 100),
       'x-event-type': eventType,
       'user-agent': cleanText(req.headers['user-agent'], 180),
+      'x-apigrade-hop': String(incomingHop),
     };
     const inserted = await db.insert(schema.integrationEvents).values({
       id: eventId, ownerId: integration.ownerId, integrationId, externalEventId,
@@ -579,6 +583,12 @@ export async function processPendingIntegrationDeliveries(limit = 20): Promise<{
         continue;
       }
       const payloadString = JSON.stringify(transformed.payload);
+      const incomingHop = Number((item.event.safeHeaders as Record<string, string>)?.['x-apigrade-hop'] || '0');
+      if (incomingHop >= 5) {
+        await db.update(schema.integrationDeliveries).set({ status: 'dead_letter', errorMessage: 'Limite de encaminhamento atingido; possível ciclo detectado.', updatedAt: new Date() }).where(eq(schema.integrationDeliveries.id, item.delivery.id));
+        deadLetter += 1;
+        continue;
+      }
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
@@ -586,6 +596,7 @@ export async function processPendingIntegrationDeliveries(limit = 20): Promise<{
         'X-Event-Id': item.event.externalEventId,
         'X-Event-Type': item.event.eventType,
         'Idempotency-Key': item.event.externalEventId,
+        'X-ApiGrade-Hop': String(incomingHop + 1),
       };
       if (item.route.authType !== 'none' && item.route.authConfigEncrypted) {
         const authConfig = JSON.parse(decryptSecret(item.route.authConfigEncrypted)) as { value?: string; headerName?: string };
