@@ -347,6 +347,40 @@ test('HMAC verifier enforces explicit 5-minute replay window (300s) and supports
   );
   assert.equal(colonRes.valid, true);
   assert.equal(colonRes.digestKind, 'hex');
+
+  // Svix comma-delimited `v1,<base64>` and space-separated multi-signature rotation
+  const svixCommaRes = verifyHmacSignature(
+    `  ${secret}  `,
+    body,
+    `v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= v1,${svixSig}`,
+    DEFAULT_WEBHOOK_MAX_SKEW_SEC,
+    nowSec,
+    String(nowSec),
+    webhookId
+  );
+  assert.equal(svixCommaRes.valid, true);
+  assert.equal(svixCommaRes.digestKind, 'base64');
+
+  // Newline-separated `${ts}\n${body}` hex digest
+  const nlSig = createHmac('sha256', secret).update(`${nowSec}\n${body}`).digest('hex');
+  assert.equal(
+    verifyHmacSignature(secret, body, `sha256=${nlSig}`, DEFAULT_WEBHOOK_MAX_SKEW_SEC, nowSec, String(nowSec)).valid,
+    true
+  );
+
+  // Wrong secret must still be strictly rejected even with multi-signature header
+  assert.equal(
+    verifyHmacSignature(
+      'wrong_secret',
+      body,
+      `v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= v1,${svixSig}`,
+      DEFAULT_WEBHOOK_MAX_SKEW_SEC,
+      nowSec,
+      String(nowSec),
+      webhookId
+    ).valid,
+    false
+  );
 });
 
 test('safeExternalFetch returns a 3xx response without following it when maxRedirects is zero', async () => {

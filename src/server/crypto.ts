@@ -267,25 +267,54 @@ export function verifyHmacSignature(
   timestampHeader?: string,
   webhookIdHeader?: string
 ): { valid: boolean; reason?: string; digestKind?: 'hex' | 'base64' | 'invalid' } {
+  const cleanSecret = secret.trim();
+  if (!cleanSecret) return { valid: false, reason: 'Segredo HMAC não configurado.' };
   if (!signatureHeader) return { valid: false, reason: 'Assinatura HMAC ausente.' };
 
   const parts: Record<string, string> = {};
+  const digestCandidates: string[] = [];
+
   for (const segment of signatureHeader.split(',')) {
     const trimmed = segment.trim();
+    if (!trimmed) continue;
     const eqIdx = trimmed.indexOf('=');
-    if (eqIdx <= 0) continue;
-    const key = trimmed.slice(0, eqIdx).trim().toLowerCase();
-    const val = trimmed.slice(eqIdx + 1).trim();
-    if (key && val) parts[key] = val;
+    if (eqIdx > 0) {
+      const key = trimmed.slice(0, eqIdx).trim().toLowerCase();
+      const val = trimmed.slice(eqIdx + 1).trim();
+      if (key && val) {
+        parts[key] = val;
+        if (key === 'v1' || key === 'sha256' || key === 'hmac-sha256' || key === 'sig') {
+          digestCandidates.push(val);
+        }
+      }
+    }
+  }
+
+  // Support Svix / Standard Webhooks space-separated format: `v1,<base64> v1,<base64>`
+  for (const token of signatureHeader.trim().split(/\s+/)) {
+    const cleanTok = token.trim();
+    if (!cleanTok) continue;
+    const svixMatch = /^v1,([A-Za-z0-9+/=_-]{43,44})$/i.exec(cleanTok);
+    if (svixMatch) {
+      digestCandidates.push(svixMatch[1]);
+      continue;
+    }
+    const kvMatch = /^(?:v1|sha256|hmac-sha256|sig)=([A-Za-z0-9+/=_-]+)$/i.exec(cleanTok);
+    if (kvMatch) {
+      digestCandidates.push(kvMatch[1]);
+    }
+  }
+
+  if (digestCandidates.length === 0) {
+    const fallback = signatureHeader
+      .trim()
+      .replace(/^(?:hmac-)?sha256=/i, '')
+      .replace(/^v1,/i, '')
+      .trim();
+    if (fallback) digestCandidates.push(fallback);
   }
 
   const rawTimestampValue = parts['t'] || timestampHeader?.trim() || '';
-  const signatureValue =
-    parts['v1'] ||
-    parts['sha256'] ||
-    parts['hmac-sha256'] ||
-    signatureHeader.trim().replace(/^(?:hmac-)?sha256=/i, '').trim();
-
   const hasTimestamp = Boolean(rawTimestampValue);
   let parsedTimestamp: { valid: true; raw: string; sec: number } | null = null;
   if (hasTimestamp) {
@@ -305,8 +334,11 @@ export function verifyHmacSignature(
     parsedTimestamp = parsed;
   }
 
-  const decoded = decodeHmacDigest(signatureValue);
-  if (!decoded) {
+  const decodedDigests = Array.from(new Set(digestCandidates))
+    .map((candidate) => decodeHmacDigest(candidate))
+    .filter((d): d is { buf: Buffer; kind: 'hex' | 'base64' } => d !== null);
+
+  if (decodedDigests.length === 0) {
     return { valid: false, reason: 'Formato de assinatura HMAC inválido.', digestKind: 'invalid' };
   }
 
@@ -317,6 +349,11 @@ export function verifyHmacSignature(
     candidateSet.add(`${parsedTimestamp.sec}.${payloadString}`);
     candidateSet.add(`${parsedTimestamp.raw}:${payloadString}`);
     candidateSet.add(`${parsedTimestamp.sec}:${payloadString}`);
+    candidateSet.add(`${parsedTimestamp.raw}\n${payloadString}`);
+    candidateSet.add(`${parsedTimestamp.sec}\n${payloadString}`);
+    candidateSet.add(`${parsedTimestamp.raw}${payloadString}`);
+    candidateSet.add(`${payloadString}.${parsedTimestamp.raw}`);
+    candidateSet.add(`${payloadString}.${parsedTimestamp.sec}`);
     if (cleanWebhookId) {
       candidateSet.add(`${cleanWebhookId}.${parsedTimestamp.raw}.${payloadString}`);
       candidateSet.add(`${cleanWebhookId}.${parsedTimestamp.sec}.${payloadString}`);
@@ -325,13 +362,20 @@ export function verifyHmacSignature(
     candidateSet.add(`${cleanWebhookId}.${payloadString}`);
   }
 
-  const valid = Array.from(candidateSet).some((signedPayload) => {
-    const expectedBuf = crypto.createHmac('sha256', secret).update(signedPayload).digest();
-    return decoded.buf.length === expectedBuf.length && crypto.timingSafeEqual(decoded.buf, expectedBuf);
-  });
-  return valid
-    ? { valid: true, digestKind: decoded.kind }
-    : { valid: false, reason: 'Assinatura HMAC não corresponde.', digestKind: decoded.kind };
+  const signedPayloads = Array.from(candidateSet);
+  const expectedBuffers = signedPayloads.map((signedPayload) =>
+    crypto.createHmac('sha256', cleanSecret).update(signedPayload).digest()
+  );
+
+  for (const decoded of decodedDigests) {
+    const matched = expectedBuffers.some(
+      (expectedBuf) => decoded.buf.length === expectedBuf.length && crypto.timingSafeEqual(decoded.buf, expectedBuf)
+    );
+    if (matched) {
+      return { valid: true, digestKind: decoded.kind };
+    }
+  }
+  return { valid: false, reason: 'Assinatura HMAC não corresponde.', digestKind: decodedDigests[0].kind };
 }
 
 // RFC 6238 TOTP (Base32)

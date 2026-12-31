@@ -1745,6 +1745,9 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                           }
                           className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
                         />
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          Se receber webhooks de outro portal (ex.: MoMenu / paguei.ao), cole aqui o segredo exacto configurado nesse portal para evitar HTTP 401.
+                        </p>
                       </div>
                     </div>
 

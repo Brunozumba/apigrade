@@ -515,16 +515,32 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     const normalizedToken = token.toLowerCase();
     const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? JSON.stringify(req.body ?? {});
 
-    const primary = store.state.primaryApis.find((p) => p.inboundWebhookToken === token);
-    const secondary = store.state.secondaryApis.find(
+    let primary = store.state.primaryApis.find((p) => p.inboundWebhookToken === token);
+    let secondary = store.state.secondaryApis.find(
       (s) => s.webhookIngestToken === token || s.slug === normalizedToken
     );
-    const webhook = store.state.webhooks.find(
+    let webhook = store.state.webhooks.find(
       (w) =>
         w.slug === normalizedToken ||
         w.ingestToken === token ||
         w.ingestToken === normalizedToken
     );
+
+    if (!primary && !secondary && !webhook) {
+      const synced = await store.syncFromPostgresIfNewer(true);
+      if (synced) {
+        primary = store.state.primaryApis.find((p) => p.inboundWebhookToken === token);
+        secondary = store.state.secondaryApis.find(
+          (s) => s.webhookIngestToken === token || s.slug === normalizedToken
+        );
+        webhook = store.state.webhooks.find(
+          (w) =>
+            w.slug === normalizedToken ||
+            w.ingestToken === token ||
+            w.ingestToken === normalizedToken
+        );
+      }
+    }
 
     const ownerId = primary?.ownerId ?? secondary?.ownerId ?? webhook?.ownerId;
     if (!ownerId) {
@@ -544,9 +560,15 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       'x-apigrade-signature',
       'x-webhook-signature',
       'webhook-signature',
+      'svix-signature',
       'x-hub-signature-256',
+      'x-signature-256',
       'x-signature',
+      'x-hmac-signature',
+      'x-webhook-sig',
       'x-momenu-signature',
+      'x-paguei-signature',
+      'x-ekwanza-signature',
     ]);
     const tsMeta = getFirstHeaderWithName([
       'x-webhook-timestamp',
@@ -554,6 +576,8 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       'svix-timestamp',
       'x-apigrade-timestamp',
       'x-momenu-timestamp',
+      'x-paguei-timestamp',
+      'x-ekwanza-timestamp',
       'x-timestamp',
     ]);
     const webhookIdMeta = getFirstHeaderWithName([
@@ -655,6 +679,7 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     if (webhook && webhook.status !== 'active') {
       const msg = 'Este Webhook encontra-se desactivado.';
       recordAttempt('rejected', 403, { errorReason: msg });
+      await store.flush().catch(() => undefined);
       res.status(403).json({ error: msg });
       return;
     }
@@ -674,91 +699,113 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
 
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
 
-    if (primary?.webhookSigningSecretEncrypted) {
-      let secret: string;
-      try {
-        secret = decryptSecret(primary.webhookSigningSecretEncrypted);
-      } catch {
-        const msg =
-          'O segredo de assinatura HMAC deste endpoint precisa de ser reintroduzido no painel ApiGrade antes de receber webhooks assinados.';
-        recordAttempt('rejected', 503, { errorReason: msg });
-        res.status(503).json({ error: msg, code: 'WEBHOOK_SECRET_REENTRY_REQUIRED' });
-        return;
-      }
-      if (!sigHeader) {
-        const msg = 'Assinatura HMAC obrigatória em falta (cabeçalho X-ApiGrade-Signature).';
-        recordAttempt('rejected', 401, { errorReason: msg });
-        res.status(401).json({ error: msg });
-        return;
-      }
-      const check = verifyHmacSignature(
-        secret,
-        rawBody,
-        sigHeader,
-        DEFAULT_WEBHOOK_MAX_SKEW_SEC,
-        Math.floor(Date.now() / 1000),
-        timestampHeader || undefined,
-        webhookIdHeader || undefined
-      );
-      if (!check.valid) {
-        const msg = check.reason ?? 'Assinatura HMAC inválida.';
-        logger.warn('Inbound primary webhook HMAC verification failed', {
-          endpoint: `/webhooks/${normalizedToken}`,
-          meta: {
-            reason: msg,
+    const verifyWithFreshSync = async (
+      kind: 'primary' | 'webhook',
+      encrypted: string
+    ): Promise<{ ok: true } | { ok: false; status: number; code?: string; error: string; digestKind?: string }> => {
+      const attemptVerify = (enc: string) => {
+        let secret: string;
+        try {
+          secret = decryptSecret(enc).trim();
+        } catch {
+          return {
+            ok: false as const,
+            status: 503,
+            code: 'WEBHOOK_SECRET_REENTRY_REQUIRED',
+            error:
+              kind === 'primary'
+                ? 'O segredo de assinatura HMAC deste endpoint precisa de ser reintroduzido no painel ApiGrade antes de receber webhooks assinados.'
+                : 'O segredo de assinatura HMAC deste webhook precisa de ser reintroduzido no painel ApiGrade.',
+          };
+        }
+        if (!sigHeader) {
+          return {
+            ok: false as const,
+            status: 401,
+            error: 'Assinatura HMAC obrigatória em falta (cabeçalho X-ApiGrade-Signature).',
+          };
+        }
+        const check = verifyHmacSignature(
+          secret,
+          rawBody,
+          sigHeader,
+          DEFAULT_WEBHOOK_MAX_SKEW_SEC,
+          Math.floor(Date.now() / 1000),
+          timestampHeader || undefined,
+          webhookIdHeader || undefined
+        );
+        if (!check.valid) {
+          return {
+            ok: false as const,
+            status: 401,
+            error: check.reason ?? 'Assinatura HMAC inválida.',
             digestKind: check.digestKind ?? 'invalid',
-            signatureHeaderName: sigMeta.name,
-            hasTimestampHeader: Boolean(timestampHeader),
-            timestampKind,
-            hasWebhookId: Boolean(webhookIdHeader),
-            maxSkewSec: DEFAULT_WEBHOOK_MAX_SKEW_SEC,
-          },
-        });
-        recordAttempt('rejected', 401, { errorReason: msg });
-        res.status(401).json({ error: msg });
+          };
+        }
+        return { ok: true as const };
+      };
+
+      const first = attemptVerify(encrypted);
+      if (first.ok || !sigHeader) return first;
+
+      // Cross-instance resilience: reload latest secret from Neon PostgreSQL once on failure
+      const synced = await store.syncFromPostgresIfNewer(true);
+      if (synced) {
+        const freshEnc =
+          kind === 'primary'
+            ? store.state.primaryApis.find((p) => p.inboundWebhookToken === token)?.webhookSigningSecretEncrypted ?? ''
+            : store.state.webhooks.find(
+                (w) => w.slug === normalizedToken || w.ingestToken === token || w.ingestToken === normalizedToken
+              )?.signingSecretEncrypted ?? '';
+        if (freshEnc && freshEnc !== encrypted) {
+          return attemptVerify(freshEnc);
+        }
+      }
+      return first;
+    };
+
+    if (primary?.webhookSigningSecretEncrypted) {
+      const check = await verifyWithFreshSync('primary', primary.webhookSigningSecretEncrypted);
+      if (!check.ok) {
+        if (check.status === 401) {
+          logger.warn('Inbound primary webhook HMAC verification failed', {
+            endpoint: `/webhooks/${normalizedToken}`,
+            meta: {
+              reason: check.error,
+              digestKind: check.digestKind ?? 'invalid',
+              signatureHeaderName: sigMeta.name,
+              hasTimestampHeader: Boolean(timestampHeader),
+              timestampKind,
+              hasWebhookId: Boolean(webhookIdHeader),
+              maxSkewSec: DEFAULT_WEBHOOK_MAX_SKEW_SEC,
+            },
+          });
+        }
+        recordAttempt('rejected', check.status, { errorReason: check.error });
+        await store.flush().catch(() => undefined);
+        res.status(check.status).json(check.code ? { error: check.error, code: check.code } : { error: check.error });
         return;
       }
     } else if (webhook && webhook.signingSecretEncrypted && webhook.authType === 'hmac') {
-      let secret: string;
-      try {
-        secret = decryptSecret(webhook.signingSecretEncrypted);
-      } catch {
-        const msg = 'O segredo de assinatura HMAC deste webhook precisa de ser reintroduzido no painel ApiGrade.';
-        recordAttempt('rejected', 503, { errorReason: msg });
-        res.status(503).json({ error: msg, code: 'WEBHOOK_SECRET_REENTRY_REQUIRED' });
-        return;
-      }
-      if (!sigHeader) {
-        const msg = 'Assinatura HMAC obrigatória em falta (cabeçalho X-ApiGrade-Signature).';
-        recordAttempt('rejected', 401, { errorReason: msg });
-        res.status(401).json({ error: msg });
-        return;
-      }
-      const check = verifyHmacSignature(
-        secret,
-        rawBody,
-        sigHeader,
-        DEFAULT_WEBHOOK_MAX_SKEW_SEC,
-        Math.floor(Date.now() / 1000),
-        timestampHeader || undefined,
-        webhookIdHeader || undefined
-      );
-      if (!check.valid) {
-        const msg = check.reason ?? 'Assinatura HMAC inválida.';
-        logger.warn('Inbound webhook HMAC verification failed', {
-          endpoint: `/webhooks/${webhook.slug || normalizedToken}`,
-          meta: {
-            reason: msg,
-            digestKind: check.digestKind ?? 'invalid',
-            signatureHeaderName: sigMeta.name,
-            hasTimestampHeader: Boolean(timestampHeader),
-            timestampKind,
-            hasWebhookId: Boolean(webhookIdHeader),
-            maxSkewSec: DEFAULT_WEBHOOK_MAX_SKEW_SEC,
-          },
-        });
-        recordAttempt('rejected', 401, { errorReason: msg });
-        res.status(401).json({ error: msg });
+      const check = await verifyWithFreshSync('webhook', webhook.signingSecretEncrypted);
+      if (!check.ok) {
+        if (check.status === 401) {
+          logger.warn('Inbound webhook HMAC verification failed', {
+            endpoint: `/webhooks/${webhook.slug || normalizedToken}`,
+            meta: {
+              reason: check.error,
+              digestKind: check.digestKind ?? 'invalid',
+              signatureHeaderName: sigMeta.name,
+              hasTimestampHeader: Boolean(timestampHeader),
+              timestampKind,
+              hasWebhookId: Boolean(webhookIdHeader),
+              maxSkewSec: DEFAULT_WEBHOOK_MAX_SKEW_SEC,
+            },
+          });
+        }
+        recordAttempt('rejected', check.status, { errorReason: check.error });
+        await store.flush().catch(() => undefined);
+        res.status(check.status).json(check.code ? { error: check.error, code: check.code } : { error: check.error });
         return;
       }
     } else if (webhook && webhook.signingSecretEncrypted && webhook.authType === 'basic') {
