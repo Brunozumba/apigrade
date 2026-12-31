@@ -1,0 +1,156 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Activity, ArrowRightLeft, Check, Copy, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
+import { apiRequest, ApiError } from '../lib/apiClient';
+
+type Integration = {
+  id: string; name: string; identifier: string; category: string; customCategory?: string | null;
+  accentColor: string; description: string; environment: string; baseUrl?: string | null;
+  apiKeyPrefix: string; status: string; createdAt: string;
+};
+type Route = {
+  id: string; name: string; targetUrl?: string | null; destinationIntegrationId?: string | null;
+  eventTypes: string[]; method: string; status: string;
+};
+type EventItem = { id: string; externalEventId: string; eventType: string; status: string; receivedAt: string };
+
+const categories = [
+  ['ecommerce', 'Comércio electrónico'], ['payments', 'Pagamentos e Finanças'],
+  ['crm', 'CRM e Vendas'], ['erp', 'ERP e Gestão'], ['web', 'Aplicação Web'],
+  ['mobile', 'Aplicação Mobile'], ['ai', 'Inteligência Artificial'],
+  ['marketing', 'Marketing'], ['communications', 'Comunicação'],
+  ['automation', 'Automação'], ['internal', 'Sistemas internos'], ['other', 'Outros'],
+];
+
+export const IntegrationsView: React.FC = () => {
+  const [items, setItems] = useState<Integration[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [showCreate, setShowCreate] = useState(false);
+  const [name, setName] = useState('');
+  const [category, setCategory] = useState('web');
+  const [environment, setEnvironment] = useState('development');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [description, setDescription] = useState('');
+  const [issued, setIssued] = useState<{apiKey:string;webhookSigningSecret:string;receiveUrl:string}|null>(null);
+  const [expanded, setExpanded] = useState<string|null>(null);
+  const [routes, setRoutes] = useState<Record<string, Route[]>>({});
+  const [events, setEvents] = useState<Record<string, EventItem[]>>({});
+  const [routeName, setRouteName] = useState('');
+  const [routeTarget, setRouteTarget] = useState('');
+  const [routeEvent, setRouteEvent] = useState('*');
+  const [copied, setCopied] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true); setError('');
+    try {
+      const result = await apiRequest<{integrations:Integration[]}>('/api/integrations');
+      setItems(result.integrations || []);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Não foi possível carregar as integrações.');
+    } finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const openDetails = async (id: string) => {
+    if (expanded === id) { setExpanded(null); return; }
+    setExpanded(id);
+    try {
+      const [r,e] = await Promise.all([
+        apiRequest<{routes:Route[]}>(`/api/integrations/${id}/routes`),
+        apiRequest<{events:EventItem[]}>(`/api/integrations/${id}/events`),
+      ]);
+      setRoutes(v => ({...v,[id]:r.routes||[]}));
+      setEvents(v => ({...v,[id]:e.events||[]}));
+    } catch (err) { setError(err instanceof ApiError ? err.message : 'Falha ao carregar os detalhes.'); }
+  };
+
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault(); setSaving(true); setError('');
+    try {
+      const result = await apiRequest<{integration:Integration;credentials:{apiKey:string;webhookSigningSecret:string;receiveUrl:string}}>('/api/integrations', {
+        method:'POST', body:{name,category,environment,baseUrl,description},
+      });
+      setItems(v => [result.integration,...v]);
+      setIssued(result.credentials);
+      setShowCreate(false); setName(''); setBaseUrl(''); setDescription('');
+    } catch (e) { setError(e instanceof ApiError ? e.message : 'Não foi possível criar a integração.'); }
+    finally { setSaving(false); }
+  };
+
+  const toggle = async (item: Integration) => {
+    try {
+      await apiRequest(`/api/integrations/${item.id}`, {method:'PATCH',body:{status:item.status==='active'?'suspended':'active'}});
+      await load();
+    } catch (e) { setError(e instanceof ApiError ? e.message : 'Não foi possível alterar o estado.'); }
+  };
+
+  const rotate = async (id: string) => {
+    if (!window.confirm('A rotação revoga imediatamente as credenciais anteriores. Continuar?')) return;
+    try {
+      const result = await apiRequest<{apiKey:string;webhookSigningSecret:string}>(`/api/integrations/${id}/rotate-credentials`,{method:'POST',body:{}});
+      setIssued({...result,receiveUrl:window.location.origin+`/api/integrations/${id}/events`});
+    } catch (e) { setError(e instanceof ApiError ? e.message : 'Não foi possível renovar as credenciais.'); }
+  };
+
+  const remove = async (item: Integration) => {
+    if (!window.confirm(`Suspender e arquivar a integração "${item.name}"? Os dados não serão apagados.`)) return;
+    try { await apiRequest(`/api/integrations/${item.id}`,{method:'DELETE'}); await load(); }
+    catch (e) { setError(e instanceof ApiError ? e.message : 'Não foi possível arquivar a integração.'); }
+  };
+
+  const addRoute = async (id: string, event: React.FormEvent) => {
+    event.preventDefault(); setError('');
+    try {
+      await apiRequest(`/api/integrations/${id}/routes`,{method:'POST',body:{name:routeName,targetUrl:routeTarget,eventTypes:[routeEvent],method:'POST'}});
+      setRouteName(''); setRouteTarget('');
+      const r=await apiRequest<{routes:Route[]}>(`/api/integrations/${id}/routes`);
+      setRoutes(v=>({...v,[id]:r.routes||[]}));
+    } catch (e) { setError(e instanceof ApiError ? e.message : 'Não foi possível criar a ligação.'); }
+  };
+
+  const copy = async (label:string,value:string) => {
+    try { await navigator.clipboard.writeText(value); setCopied(label); window.setTimeout(()=>setCopied(''),1800); }
+    catch { setError('Não foi possível copiar automaticamente. Seleccione e copie o valor.'); }
+  };
+
+  return <div className="space-y-6">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div><h2 className="text-2xl font-bold text-slate-900">Integrações</h2><p className="mt-1 text-sm text-slate-500">Organize aplicações, credenciais, eventos e ligações num único lugar.</p></div>
+      <button onClick={()=>setShowCreate(v=>!v)} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"><Plus size={16}/> Criar integração</button>
+    </div>
+    {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}<button className="float-right" onClick={()=>setError('')} aria-label="Fechar"><X size={16}/></button></div>}
+    {showCreate && <form onSubmit={create} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+      <div className="flex items-center justify-between"><h3 className="font-semibold text-slate-900">Nova aplicação</h3><button type="button" onClick={()=>setShowCreate(false)}><X size={18}/></button></div>
+      <div className="grid gap-4 md:grid-cols-2">
+        <label className="text-sm font-medium text-slate-700">Nome da aplicação *<input required minLength={2} maxLength={100} value={name} onChange={e=>setName(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" placeholder="Ex.: Loja Online"/></label>
+        <label className="text-sm font-medium text-slate-700">Categoria<select value={category} onChange={e=>setCategory(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2">{categories.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
+        <label className="text-sm font-medium text-slate-700">Ambiente<select value={environment} onChange={e=>setEnvironment(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"><option value="development">Desenvolvimento</option><option value="testing">Testes</option><option value="production">Produção</option></select></label>
+        <label className="text-sm font-medium text-slate-700">URL principal<input type="url" value={baseUrl} onChange={e=>setBaseUrl(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" placeholder="https://app.exemplo.com"/></label>
+      </div>
+      <label className="block text-sm font-medium text-slate-700">Descrição<textarea value={description} onChange={e=>setDescription(e.target.value)} maxLength={1000} rows={2} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" placeholder="Para que serve esta aplicação?"/></label>
+      <div className="flex justify-end"><button disabled={saving} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{saving?'A criar…':'Criar aplicação e gerar credenciais'}</button></div>
+    </form>}
+    {issued && <div className="rounded-xl border border-amber-300 bg-amber-50 p-5 space-y-3">
+      <div className="flex items-center gap-2 font-semibold text-amber-900"><ShieldCheck size={18}/> Credenciais geradas — guarde-as agora</div>
+      <p className="text-sm text-amber-800">Por segurança, os valores completos só são apresentados nesta janela. A chave anterior é revogada quando faz a rotação.</p>
+      {[['API Key',issued.apiKey],['Webhook Signing Secret',issued.webhookSigningSecret],['URL para receber eventos',issued.receiveUrl]].map(([label,value])=><div key={label} className="rounded-lg border border-amber-200 bg-white p-3"><div className="mb-1 flex justify-between gap-2 text-xs font-semibold text-slate-500"><span>{label}</span><button type="button" onClick={()=>copy(label,value)} className="inline-flex items-center gap-1 text-blue-700">{copied===label?<Check size={13}/>:<Copy size={13}/>} {copied===label?'Copiado':'Copiar'}</button></div><code className="block break-all text-xs text-slate-800">{value}</code></div>)}
+      <button onClick={()=>setIssued(null)} className="rounded-lg bg-amber-800 px-4 py-2 text-sm font-semibold text-white">Já guardei as credenciais</button>
+    </div>}
+    {loading ? <div className="py-12 text-center text-sm text-slate-500">A carregar integrações…</div> : items.length===0 ? <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center"><ArrowRightLeft className="mx-auto mb-3 text-slate-400" size={30}/><h3 className="font-semibold text-slate-800">Ainda não existem integrações</h3><p className="mt-1 text-sm text-slate-500">Crie a primeira aplicação para começar a receber e organizar eventos.</p></div> :
+      <div className="grid gap-4">{items.map(item=><article key={item.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+          <div className="flex min-w-0 items-center gap-3"><span className="h-11 w-2 rounded-full" style={{backgroundColor:item.accentColor}}/><div className="min-w-0"><h3 className="truncate font-semibold text-slate-900">{item.name}</h3><p className="text-xs text-slate-500">{item.category} · {item.environment} · <code>{item.identifier}</code></p></div></div>
+          <div className="flex flex-wrap items-center gap-2"><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${item.status==='active'?'bg-emerald-50 text-emerald-700':'bg-slate-100 text-slate-600'}`}>{item.status==='active'?'Activa':'Suspensa'}</span><button onClick={()=>void openDetails(item.id)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700">Detalhes</button><button onClick={()=>void toggle(item)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700">{item.status==='active'?'Suspender':'Activar'}</button><button onClick={()=>void rotate(item.id)} title="Renovar credenciais" className="rounded-lg border border-slate-300 p-2 text-slate-600"><RefreshCw size={15}/></button><button onClick={()=>void remove(item)} title="Arquivar" className="rounded-lg border border-slate-300 p-2 text-slate-600"><Trash2 size={15}/></button></div>
+        </div>
+        {expanded===item.id && <div className="border-t border-slate-100 bg-slate-50 p-4 space-y-4">
+          <div className="grid gap-3 md:grid-cols-3"><div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">API Key</p><code className="text-sm">{item.apiKeyPrefix}</code></div><div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">URL principal</p><p className="break-all text-sm">{item.baseUrl||'Não configurada'}</p></div><div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">Actividade registada</p><p className="text-sm">{events[item.id]?.length||0} eventos recentes</p></div></div>
+          <form onSubmit={e=>void addRoute(item.id,e)} className="rounded-lg border border-slate-200 bg-white p-4 space-y-3"><h4 className="text-sm font-semibold text-slate-800">Criar ligação de saída</h4><div className="grid gap-3 md:grid-cols-3"><input required value={routeName} onChange={e=>setRouteName(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="Nome da ligação"/><input required type="url" value={routeTarget} onChange={e=>setRouteTarget(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="https://destino.exemplo/webhook"/><input value={routeEvent} onChange={e=>setRouteEvent(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="Evento (ou *)"/></div><button className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white">Guardar ligação</button></form>
+          <div><h4 className="mb-2 text-sm font-semibold text-slate-800">Ligações configuradas ({routes[item.id]?.length||0})</h4>{(routes[item.id]||[]).map(r=><div key={r.id} className="mb-2 rounded-lg bg-white p-3 text-sm"><strong>{r.name}</strong><p className="break-all text-xs text-slate-500">{r.targetUrl} · {r.eventTypes.join(', ')}</p></div>)}</div>
+          <div><h4 className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-800"><Activity size={15}/> Eventos recentes ({events[item.id]?.length||0})</h4>{(events[item.id]||[]).slice(0,10).map(ev=><div key={ev.id} className="mb-1 flex flex-wrap justify-between gap-2 rounded-lg bg-white p-2 text-xs"><span>{ev.eventType} · {ev.externalEventId}</span><span className="text-slate-500">{ev.status} · {new Date(ev.receivedAt).toLocaleString()}</span></div>)}</div>
+        </div>}
+      </article>)}</div>}
+    <p className="text-xs text-slate-400">As integrações, credenciais encriptadas, regras de encaminhamento e eventos são guardados no Neon PostgreSQL. A entrega efectiva dos eventos e os retries ainda dependem da implementação do worker de processamento.</p>
+  </div>;
+};
