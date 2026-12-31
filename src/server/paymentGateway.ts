@@ -980,7 +980,8 @@ export async function reconcileGatewayPayment(integrationId: string, paymentId: 
   if (['pending', 'unknown'].includes(payment.status) && payment.providerTransactionId) {
     const adapter = getProvider(payment.providerCode);
     if (adapter) {
-      const result = await adapter.getPayment(payment.providerTransactionId, payment.environment);
+      const paymentEnvironment: PaymentEnvironment = payment.environment === 'test' ? 'test' : 'production';
+      const result = await adapter.getPayment(payment.providerTransactionId, paymentEnvironment);
       if (result.ok && result.status !== 'unknown' && result.status !== payment.status) {
         payment = (await updatePayment(payment.id, {
           status: result.status,
