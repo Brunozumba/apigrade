@@ -1111,8 +1111,14 @@ async function startServer() {
         continue;
       }
       const lastMs = primary.lastPolledAt ? Date.parse(primary.lastPolledAt) : 0;
-      if (now - lastMs >= primary.pollingIntervalSec * 1000) {
-        void runPollingForPrimaryApi(primary);
+      const backoffUntil = primary.pollingBackoffUntil ? Date.parse(primary.pollingBackoffUntil) : 0;
+      if (now - lastMs >= primary.pollingIntervalSec * 1000 && backoffUntil <= now) {
+        void runPollingForPrimaryApi(primary).catch((error) => {
+          logger.error('Automatic API polling failed', {
+            errorCategory: 'polling_worker_failed',
+            meta: { primaryApiId: primary.id, error: error instanceof Error ? error.message : 'unknown' },
+          });
+        });
       }
     }
   }, 30_000).unref();
