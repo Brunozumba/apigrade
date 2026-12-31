@@ -38,7 +38,7 @@ test('Paguei server-to-server HMAC accepts the exact raw body and rejects stale 
         'Content-Type': 'application/json',
       },
       body: rawBody,
-    }) as Request & { rawBody?: string };
+    }) as unknown as Request & { rawBody?: string };
     tampered.rawBody = rawBody + ' ';
     assert.equal(verifyPagueiServerRequest(tampered), false);
 
@@ -51,7 +51,7 @@ test('Paguei server-to-server HMAC accepts the exact raw body and rejects stale 
         'X-ApiGrade-Signature': `sha256=${signature}`,
       },
       body: rawBody,
-    }) as Request & { rawBody?: string };
+    }) as unknown as Request & { rawBody?: string };
     wrongApp.rawBody = rawBody;
     assert.equal(verifyPagueiServerRequest(wrongApp), false);
   } finally {
