@@ -1251,7 +1251,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     };
 
     const endpoints = Array.isArray(req.body?.endpoints)
-      ? req.body.endpoints.slice(0, 20).map((e: Record<string, unknown>, idx: number) => ({
+      ? req.body.endpoints.slice(0, 100).map((e: Record<string, unknown>, idx: number) => ({
           id: `ep_${idx + 1}_${crypto.randomBytes(3).toString('hex')}`,
           path: String(e?.path ?? '/').trim() || '/',
           method: (VALID_METHODS.includes(e?.method as HttpMethod) ? e.method : 'GET') as HttpMethod,
@@ -1281,6 +1281,10 @@ export function registerWorkspaceRoutes(app: Express): void {
       pollingEnabled,
       pollingIntervalSec,
       pollingEventName,
+      pollingUrl: typeof req.body?.pollingUrl === 'string' && req.body.pollingUrl.trim() ? req.body.pollingUrl.trim() : null,
+      pollingFailureCount: 0,
+      pollingBackoffUntil: null,
+      lastPollingError: null,
       lastPolledAt: null,
       lastPollHash: null,
       status: 'active',
