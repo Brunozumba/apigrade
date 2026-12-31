@@ -54,7 +54,8 @@ test('config validation fails closed when production database or persistent encr
     })
   );
   assert.equal(prodLocalJsonBlocked.ok, false);
-  assert.ok(prodLocalJsonBlocked.errors.some((e) => e.includes('local_json')));
+  assert.ok(prodLocalJsonBlocked.errors.some((e) => e.includes('Neon/PostgreSQL')));
+  assert.ok(prodLocalJsonBlocked.errors.some((e) => e.includes('DATABASE_URL')));
 
   const prodOptInLocal = validateConfig(
     loadConfig({
