@@ -15,6 +15,7 @@ import {
   verifyTokenHash,
 } from './crypto.ts';
 import { dispatchEvent, proxySecondaryApiRequest } from './dispatcher.ts';
+import { parseOpenApiDocument, type DiscoveredOpenApiEndpoint } from './openApi.ts';
 import { store, type PrimaryApiInternal, type SecondaryApiInternal, type WebhookInternal } from './store.ts';
 
 const VALID_METHODS: HttpMethod[] = [
@@ -188,6 +189,50 @@ function detectSignatureAndAuth(
   };
 }
 
+async function discoverOpenApi(rawUrl: string, requireHttps: boolean): Promise<{
+  specUrl: string;
+  title: string;
+  version: string;
+  endpoints: DiscoveredOpenApiEndpoint[];
+  pollingUrl: string | null;
+} | null> {
+  const source = new URL(rawUrl);
+  const basePath = source.pathname.replace(/\\/+$/, '');
+  const candidates = [
+    `${source.origin}${basePath}/openapi.json`,
+    `${source.origin}${basePath}/swagger.json`,
+    `${source.origin}${basePath}/api-docs`,
+    `${source.origin}${basePath}/v3/api-docs`,
+    `${source.origin}/openapi.json`,
+    `${source.origin}/swagger.json`,
+    `${source.origin}/api-docs`,
+    `${source.origin}/v3/api-docs`,
+    `${source.origin}/api/openapi.json`,
+  ];
+  for (const candidate of [...new Set(candidates)].slice(0, 9)) {
+    try {
+      const response = await safeExternalFetch(candidate, {
+        method: 'GET',
+        headers: { Accept: 'application/json', 'User-Agent': 'ApiGrade-OpenAPI-Discovery/1.0' },
+        signal: AbortSignal.timeout(2500),
+      }, { requireHttps, maxRedirects: 2 });
+      if (!response.ok) continue;
+      const contentLength = Number(response.headers.get('content-length') || 0);
+      if (contentLength > 1_000_000) continue;
+      const raw = await response.text();
+      if (raw.length > 1_000_000) continue;
+      let document: unknown;
+      try { document = JSON.parse(raw); } catch { continue; }
+      const parsed = parseOpenApiDocument(document, response.url || candidate);
+      if (!parsed || parsed.endpoints.length === 0) continue;
+      return { specUrl: response.url || candidate, ...parsed };
+    } catch {
+      // Discovery is opportunistic: an unavailable docs route must not break URL detection.
+    }
+  }
+  return null;
+}
+
 export async function inspectExternalEndpoint(
   rawUrl: string,
   options?: { requireHttps?: boolean }
@@ -336,6 +381,10 @@ export async function inspectExternalEndpoint(
   }
 
   const security = detectSignatureAndAuth(headers, httpStatus, bodySample);
+  const openApi = await discoverOpenApi(urlCheck.url.toString(), requireHttps);
+  if (openApi) {
+    for (const endpoint of openApi.endpoints) collectedMethods.add(endpoint.method);
+  }
   const methodsDetected = collectedMethods.size > 0;
   const methods: HttpMethod[] = methodsDetected
     ? Array.from(collectedMethods)
@@ -407,6 +456,9 @@ export async function inspectExternalEndpoint(
   ];
 
   const suggestedName = inferNameFromUrl(finalUrl);
+  const discoveredFields = openApi
+    ? Array.from(new Set(openApi.endpoints.map((endpoint) => endpoint.path.split('/').filter(Boolean).pop() || 'root'))).slice(0, 20)
+    : detectedFields;
   const suggestedEvents = inferSuggestedEvents(finalUrl, detectedFields);
 
   const result: EndpointInspectionResult = {
@@ -430,7 +482,7 @@ export async function inspectExternalEndpoint(
     signatureHeaderName: security.signatureHeaderName,
     contentType,
     responseFormat,
-    detectedFields,
+    detectedFields: discoveredFields,
     rateLimit:
       rateLimitLimit || rateLimitRemaining
         ? { limit: rateLimitLimit, remaining: rateLimitRemaining }
@@ -441,7 +493,7 @@ export async function inspectExternalEndpoint(
       server: headers.get('server'),
     },
     suggestedName,
-    suggestedEvents,
+    suggestedEvents,\n    discoveredEndpoints: openApi?.endpoints ?? [],\n    openApiFound: Boolean(openApi),\n    openApiUrl: openApi?.specUrl ?? null,\n    pollingUrl: openApi?.pollingUrl ?? null,
     conformityChecks,
     server: headers.get('server') || null,
     allowHeader: allowHeaderCombined || null,
@@ -452,7 +504,7 @@ export async function inspectExternalEndpoint(
         : !methodsDetected
           ? 'O servidor não publicou o cabeçalho Allow; definimos métodos padrão compatíveis.'
           : null),
-    note: 'Detecção automática concluída sem enviar credenciais nem alterar dados no servidor remoto.',
+    note: openApi\n      ? `OpenAPI ${openApi.version || 'detectado'} encontrado: ${openApi.endpoints.length} operações analisadas.`\n      : 'Detecção automática concluída. Não foi encontrado documento OpenAPI; foram usados os métodos e dados observáveis no endpoint.',
   };
 
   return { ok: true, result };
