@@ -19,6 +19,17 @@ import {
 import { logger } from './logger.ts';
 import { claimDueRetryJobsInPostgres, isDatabaseConfigured } from '../db/index.ts';
 
+const pollingInFlight = new Set<string>();
+
+function markPollingFailure(primary: PrimaryApiInternal, error: string, now = new Date()): void {
+  primary.pollingFailureCount = (primary.pollingFailureCount ?? 0) + 1;
+  const baseSeconds = Math.max(15, primary.pollingIntervalSec || 60);
+  const backoffSeconds = Math.min(3600, baseSeconds * (2 ** Math.min(primary.pollingFailureCount, 6)));
+  primary.pollingBackoffUntil = new Date(now.getTime() + backoffSeconds * 1000).toISOString();
+  primary.lastPollingError = error.slice(0, 500);
+  primary.lastPolledAt = now.toISOString();
+}
+
 export interface HttpProbeParams {
   url: string;
   method: HttpMethod;
@@ -779,7 +790,7 @@ export async function retryDeliveryManually(
   return { ok: true, delivery };
 }
 
-export async function runPollingForPrimaryApi(primary: PrimaryApiInternal): Promise<{
+async function runPollingForPrimaryApiUnlocked(primary: PrimaryApiInternal): Promise<{
   ok: boolean;
   changed: boolean;
   httpStatus: number;
@@ -810,19 +821,15 @@ export async function runPollingForPrimaryApi(primary: PrimaryApiInternal): Prom
       try {
         rawSecret = decryptSecret(primary.secretEncrypted);
       } catch {
-        return {
-          ok: false,
-          changed: false,
-          httpStatus: 0,
-          latencyMs: 0,
-          dispatchedCount: 0,
-          error: 'Erro ao desencriptar credenciais da API principal.',
-        };
+        const error = 'Erro ao desencriptar credenciais da API principal.';
+        markPollingFailure(primary, error);
+        store.save();
+        return { ok: false, changed: false, httpStatus: 0, latencyMs: 0, dispatchedCount: 0, error };
       }
     }
 
     probe = await executeHttpProbe({
-      url: primary.baseUrl,
+      url: primary.pollingUrl || primary.baseUrl,
       method: 'GET',
       authType: primary.authType,
       authHeaderName: primary.authHeaderName,
@@ -837,16 +844,15 @@ export async function runPollingForPrimaryApi(primary: PrimaryApiInternal): Prom
   primary.lastPolledAt = now;
 
   if (!probe.ok) {
+    const error = probe.error ?? `HTTP ${probe.httpStatus}`;
+    markPollingFailure(primary, error, new Date(now));
     store.save();
-    return {
-      ok: false,
-      changed: false,
-      httpStatus: probe.httpStatus,
-      latencyMs: probe.latencyMs,
-      dispatchedCount: 0,
-      error: probe.error ?? `HTTP ${probe.httpStatus}`,
-    };
+    return { ok: false, changed: false, httpStatus: probe.httpStatus, latencyMs: probe.latencyMs, dispatchedCount: 0, error };
   }
+
+  primary.pollingFailureCount = 0;
+  primary.pollingBackoffUntil = null;
+  primary.lastPollingError = null;
 
   const contentHash = crypto.createHash('sha256').update(probe.bodyPreview).digest('hex');
   const changed = primary.lastPollHash !== contentHash;
@@ -885,6 +891,20 @@ export async function runPollingForPrimaryApi(primary: PrimaryApiInternal): Prom
     latencyMs: probe.latencyMs,
     dispatchedCount,
   };
+}
+
+export async function runPollingForPrimaryApi(primary: PrimaryApiInternal): Promise<{
+  ok: boolean; changed: boolean; httpStatus: number; latencyMs: number; dispatchedCount: number; error?: string;
+}> {
+  if (pollingInFlight.has(primary.id)) {
+    return { ok: false, changed: false, httpStatus: 0, latencyMs: 0, dispatchedCount: 0, error: 'Consulta desta origem já está em execução.' };
+  }
+  pollingInFlight.add(primary.id);
+  try {
+    return await runPollingForPrimaryApiUnlocked(primary);
+  } finally {
+    pollingInFlight.delete(primary.id);
+  }
 }
 
 export interface CronTickSummary {
@@ -954,7 +974,8 @@ export async function processCronTick(nowMs = Date.now()): Promise<CronTickSumma
     .filter((p) => {
       if (!p.pollingEnabled || p.status !== 'active' || p.pollingIntervalSec <= 0) return false;
       const lastMs = p.lastPolledAt ? Date.parse(p.lastPolledAt) : 0;
-      return nowMs - lastMs >= p.pollingIntervalSec * 1000;
+      const backoffUntil = p.pollingBackoffUntil ? Date.parse(p.pollingBackoffUntil) : 0;
+      return nowMs - lastMs >= p.pollingIntervalSec * 1000 && backoffUntil <= nowMs;
     })
     .slice(0, 10);
 
