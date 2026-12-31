@@ -13,7 +13,9 @@ type Route = {
 };
 type EventItem = { id: string; externalEventId: string; eventType: string; status: string; receivedAt: string };
 type DeliveryItem = { id: string; status: string; attempts: number; maxAttempts: number; httpStatus: number; latencyMs: number; errorMessage?: string | null; eventType: string; eventId: string; routeName: string; targetUrl?: string | null; createdAt: string };
-type CredentialItem = { id: string; name: string; type: string; origin: string; direction: string; environment: string; valueHint: string; status: string; createdAt: string };\ntype LinkedResource = { id: string; resourceType: string; resourceId: string; resourceName: string; createdAt: string };\ntype AvailableResource = { id: string; name: string; resourceType: string; status: string; detail?: string | null };
+type CredentialItem = { id: string; name: string; type: string; origin: string; direction: string; environment: string; valueHint: string; status: string; createdAt: string };
+type LinkedResource = { id: string; resourceType: string; resourceId: string; resourceName: string; createdAt: string };
+type AvailableResource = { id: string; name: string; resourceType: string; status: string; detail?: string | null };
 
 const categories = [
   ['ecommerce', 'Comércio electrónico'], ['payments', 'Pagamentos e Finanças'],
@@ -39,7 +41,9 @@ export const IntegrationsView: React.FC = () => {
   const [routes, setRoutes] = useState<Record<string, Route[]>>({});
   const [events, setEvents] = useState<Record<string, EventItem[]>>({});
   const [deliveries, setDeliveries] = useState<Record<string, DeliveryItem[]>>({});
-  const [credentials, setCredentials] = useState<Record<string, CredentialItem[]>>({});\n  const [resourceLinks, setResourceLinks] = useState<Record<string, LinkedResource[]>>({});\n  const [availableResources, setAvailableResources] = useState<Record<string, AvailableResource[]>>({});
+  const [credentials, setCredentials] = useState<Record<string, CredentialItem[]>>({});
+  const [resourceLinks, setResourceLinks] = useState<Record<string, LinkedResource[]>>({});
+  const [availableResources, setAvailableResources] = useState<Record<string, AvailableResource[]>>({});
   const [credentialName, setCredentialName] = useState('');
   const [credentialType, setCredentialType] = useState('api_key');
   const [credentialValue, setCredentialValue] = useState('');
@@ -72,12 +76,15 @@ export const IntegrationsView: React.FC = () => {
         apiRequest<{routes:Route[]}>(`/api/integrations/${id}/routes`),
         apiRequest<{events:EventItem[]}>(`/api/integrations/${id}/events`),
         apiRequest<{deliveries:DeliveryItem[]}>(`/api/integrations/${id}/deliveries`),
-        apiRequest<{credentials:CredentialItem[]}>(`/api/integrations/${id}/credentials`),\n        apiRequest<{resources:AvailableResource[];links:LinkedResource[]}>(`/api/integrations/${id}/resources`),
+        apiRequest<{credentials:CredentialItem[]}>(`/api/integrations/${id}/credentials`),
+        apiRequest<{resources:AvailableResource[];links:LinkedResource[]}>(`/api/integrations/${id}/resources`),
       ]);
       setRoutes(v => ({...v,[id]:r.routes||[]}));
       setEvents(v => ({...v,[id]:e.events||[]}));
       setDeliveries(v => ({...v,[id]:d.deliveries||[]}));
-      setCredentials(v => ({...v,[id]:k.credentials||[]}));\n      setAvailableResources(v => ({...v,[id]:a.resources||[]}));\n      setResourceLinks(v => ({...v,[id]:a.links||[]}));
+      setCredentials(v => ({...v,[id]:k.credentials||[]}));
+      setAvailableResources(v => ({...v,[id]:a.resources||[]}));
+      setResourceLinks(v => ({...v,[id]:a.links||[]}));
     } catch (err) { setError(err instanceof ApiError ? err.message : 'Falha ao carregar os detalhes.'); }
   };
 
