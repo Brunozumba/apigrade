@@ -756,6 +756,7 @@ export const REQUIRED_POSTGRES_TABLES = [
   'integration_routes',
   'integration_events',
   'integration_deliveries',
+  'integration_resource_links',
 ] as const;
 
 export async function verifyPostgresSchema(): Promise<{
