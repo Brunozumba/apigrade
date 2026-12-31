@@ -37,6 +37,9 @@ jobs:
           test -s drizzle/0000_initial.sql
           grep -q "CREATE TABLE IF NOT EXISTS \"apigrade_users\"" drizzle/0000_initial.sql
           grep -q "CREATE TABLE IF NOT EXISTS \"retry_jobs\"" drizzle/0000_initial.sql
+          test -s drizzle/0002_payment_gateway.sql
+          grep -q "CREATE TABLE IF NOT EXISTS \"payment_operations\"" drizzle/0002_payment_gateway.sql
+          grep -q "CREATE TABLE IF NOT EXISTS \"payment_webhook_receipts\"" drizzle/0002_payment_gateway.sql
 
       - name: Security check (ensure no committed .env files)
         run: |
