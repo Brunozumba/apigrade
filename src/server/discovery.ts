@@ -470,7 +470,8 @@ export async function inspectExternalEndpoint(
   const discoveredFields = openApi
     ? Array.from(new Set(openApi.endpoints.map((endpoint) => endpoint.path.split('/').filter(Boolean).pop() || 'root'))).slice(0, 20)
     : detectedFields;
-  const suggestedEvents = inferSuggestedEvents(finalUrl, detectedFields);
+  const eventHints = openApi ? openApi.endpoints.flatMap((endpoint) => [endpoint.path, endpoint.description]) : detectedFields;
+  const suggestedEvents = inferSuggestedEvents(finalUrl, [...detectedFields, ...eventHints]);
 
   const result: EndpointInspectionResult = {
     reachable,
