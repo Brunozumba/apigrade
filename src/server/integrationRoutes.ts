@@ -356,7 +356,7 @@ export function registerIntegrationRoutes(app: Express): void {
     if (mainUrl) {
       const check = validateExternalUrl(mainUrl, { requireHttps: false });
       if (!check.ok) {
-        res.status(400).json({ error: check.reason ?? 'URL principal inválido.' });
+        res.status(400).json({ error: check.error || 'URL principal inválido.' });
         return;
       }
     }
