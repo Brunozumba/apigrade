@@ -876,7 +876,7 @@ export async function createGatewayPayment(input: CreatePaymentInput) {
   if (!result.ok && result.safeToFallback) {
     const fallbackCode = process.env.PAYMENT_PROVIDER_FALLBACK_CODE?.trim() || '';
     const fallback = fallbackCode && fallbackCode !== primaryCode ? getProvider(fallbackCode) : null;
-    if (fallback?.isConfigured(environment)) {
+    if (fallback?.isConfigured(input.environment)) {
       result = await fallback.createPayment({ ...input, customerPhone: phone, settlement, callbackUrl: callbackUrl || undefined }, reference);
       activeCode = fallbackCode;
     }
