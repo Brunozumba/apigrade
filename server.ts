@@ -342,6 +342,18 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     });
   });
 
+  // Build identity is safe operational metadata; no environment values or secrets are exposed.
+  app.get('/api/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.json({
+      service: 'ApiGrade',
+      version: process.env['GIT_SHA'] || process.env['VITE_BUILD_ID'] || 'unversioned',
+      revision: process.env['K_REVISION'] || null,
+      builtAt: process.env['BUILD_TIMESTAMP'] || null,
+    });
+  });
+
   // Healthchecks: /api/health (summary), /api/health/live (liveness), /api/health/ready (readiness)
   app.get('/api/health/live', (_req, res) => {
     res.json({
@@ -357,8 +369,11 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     const persistence = store.getPersistenceStatus();
     const encryption = getEncryptionKeyStatus();
     const dbHealth = await checkDatabaseHealth();
-    const encryptionReady = !cfg.requireEncryptionKey || cfg.allowEphemeralKey || encryption.configured;
-    const ready = dbHealth.reachable && encryptionReady;
+    const encryptionReady = cfg.isProduction
+      ? encryption.configured
+      : (!cfg.requireEncryptionKey || encryption.configured);
+    const persistenceReady = !cfg.isProduction || persistence.mode !== 'local_json';
+    const ready = dbHealth.reachable && encryptionReady && persistenceReady;
 
     res.status(ready ? 200 : 503).json({
       status: ready ? 'ready' : 'not_ready',
@@ -370,6 +385,8 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       database: dbHealth,
       encryptionConfigured: encryption.configured,
       encryptionReady,
+      persistenceReady,
+      buildSha: process.env['GIT_SHA'] || 'unversioned',
       betterAuthConfigured: isBetterAuthConfigured(),
       openCircuits: outboundCircuitBreaker.listOpenCircuits().length,
       timestamp: new Date().toISOString(),
@@ -391,6 +408,7 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       betterAuthConfigured: isBetterAuthConfigured(),
       encryption: encryption.mode,
       storageProvider: cfg.storageProvider,
+      buildSha: process.env['GIT_SHA'] || 'unversioned',
       openCircuits: outboundCircuitBreaker.listOpenCircuits().length,
       timestamp: new Date().toISOString(),
     });
@@ -1048,9 +1066,21 @@ async function startServer() {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     const indexHtml = path.join(distDir, 'index.html');
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, {
+      setHeaders(res, filePath) {
+        const fileName = path.basename(filePath);
+        if (fileName === 'index.html' || fileName === 'sw.js' || fileName === 'build-version.json') {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          res.setHeader('Pragma', 'no-cache');
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    }));
     app.get(/^\/(?!api\/|v1\/|webhooks\/|managed\/|robots\.txt$|sitemap\.xml$|llms\.txt$).*/, (_req, res) => {
       if (fs.existsSync(indexHtml)) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
         res.sendFile(indexHtml);
       } else {
         res.status(503).send('ApiGrade frontend build não encontrado. Execute npm run build.');
