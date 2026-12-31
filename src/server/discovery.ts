@@ -206,6 +206,7 @@ async function fetchDiscoveryProbe(url: string, init: RequestInit, requireHttps:
 
 async function discoverOpenApi(rawUrl: string, requireHttps: boolean): Promise<{
   specUrl: string;
+  apiBaseUrl: string;
   title: string;
   version: string;
   endpoints: DiscoveredOpenApiEndpoint[];
