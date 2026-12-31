@@ -9,8 +9,9 @@ import type { HttpMethod } from './src/shared/types.ts';
 import { registerAuthRoutes, getClientIp, getBaseOrigin } from './src/server/authRoutes.ts';
 import { registerBetterAuthRoutes, isBetterAuthConfigured } from './src/server/betterAuth.ts';
 import { registerWorkspaceRoutes } from './src/server/workspaceRoutes.ts';
+import { registerIntegrationsRoutes, processPendingIntegrationDeliveries } from './src/server/integrationsRoutes.ts';
 import { registerAdminRoutes } from './src/server/adminRoutes.ts';
-import { checkDatabaseHealth, recordConsentInNeon } from './src/db/index.ts';
+import { checkDatabaseHealth, isDatabaseConfigured, recordConsentInNeon } from './src/db/index.ts';
 import {
   assertEncryptionKeyReady,
   decryptSecret,
@@ -394,20 +395,20 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     });
   });
 
-  // Authenticated Cron Tick Endpoint (Cloud Scheduler / Vercel Cron / Cloudflare Cron / cron-job.org)
+  // Authenticated Cron Tick Endpoint. Supports Vercel Cron GET + Bearer and external POST + X-Cron-Secret.
   let cronInFlight = false;
-  app.post('/api/internal/cron-tick', async (req, res) => {
+  const cronTickHandler: express.RequestHandler = async (req, res) => {
     const expectedSecret = process.env['CRON_SECRET']?.trim() ?? '';
     if (!expectedSecret || expectedSecret.length < 16) {
-      res.status(503).json({
-        error: 'CRON_SECRET não configurado no servidor (mínimo 16 caracteres).',
-      });
+      res.status(503).json({ error: 'CRON_SECRET não configurado no servidor (mínimo 16 caracteres).' });
       return;
     }
-    const provided =
-      typeof req.headers['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'] : undefined;
+    const authorization = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const bearer = authorization.match(/^Bearer\s+(.+)$/i)?.[1];
+    const customHeader = typeof req.headers['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'] : undefined;
+    const provided = customHeader || bearer;
     if (!verifyCronSecret(provided, expectedSecret)) {
-      res.status(401).json({ error: 'Cabeçalho X-Cron-Secret ausente ou inválido.' });
+      res.status(401).json({ error: 'Credencial de execução agendada ausente ou inválida.' });
       return;
     }
     if (cronInFlight) {
@@ -417,12 +418,23 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     cronInFlight = true;
     try {
       const summary = await processCronTick();
+      const integrationDeliveries = isDatabaseConfigured()
+        ? await processPendingIntegrationDeliveries(20)
+        : { claimed: 0, delivered: 0, retrying: 0, deadLetter: 0 };
       await store.flush();
-      res.json({ ok: true, summary });
+      res.json({ ok: true, summary, integrationDeliveries });
+    } catch (error) {
+      logger.error('Cron tick failed', {
+        errorCategory: 'cron_tick_failed',
+        meta: { error: error instanceof Error ? error.message : 'unknown' },
+      });
+      res.status(500).json({ ok: false, error: 'Falha ao processar tarefas agendadas.' });
     } finally {
       cronInFlight = false;
     }
-  });
+  };
+  app.get('/api/internal/cron-tick', cronTickHandler);
+  app.post('/api/internal/cron-tick', cronTickHandler);
 
   // LIVE MANAGED PRIMARY API RUNTIME: /managed/:slug and /managed/:slug/*
   app.all(/^\/managed\/([a-z0-9-]+)(\/.*)?$/i, handleManagedApiHttpRequest);
@@ -987,6 +999,7 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
   registerBetterAuthRoutes(app);
   registerAuthRoutes(app);
   registerWorkspaceRoutes(app);
+  registerIntegrationsRoutes(app);
   registerAdminRoutes(app);
 
   // Safe global error handler (never leaks internal stack traces in production)
@@ -1030,6 +1043,27 @@ async function startServer() {
       }
     }
   }, 30_000).unref();
+
+  // Durable integration delivery worker for persistent Node runtimes.
+  // Vercel serverless uses the authenticated Cron endpoint instead.
+  let integrationWorkerWarningLogged = false;
+  setInterval(() => {
+    if (!isDatabaseConfigured()) return;
+    void processPendingIntegrationDeliveries(20).then((summary) => {
+      if (summary.claimed > 0) {
+        logger.info('Integration delivery batch processed', { meta: summary });
+      }
+      integrationWorkerWarningLogged = false;
+    }).catch((error) => {
+      if (!integrationWorkerWarningLogged) {
+        logger.warn('Integration delivery worker is waiting for a healthy database/schema', {
+          errorCategory: 'integration_worker_unavailable',
+          meta: { error: error instanceof Error ? error.message : 'unknown' },
+        });
+        integrationWorkerWarningLogged = true;
+      }
+    });
+  }, 10_000).unref();
 
   // Frontend Serving (Vite middleware in dev, dist/ in production)
   if (process.env['NODE_ENV'] !== 'production') {

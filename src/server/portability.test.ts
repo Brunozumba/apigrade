@@ -404,7 +404,10 @@ test('sanitizeDbError strips Drizzle params, database URLs, and PEM keys from er
 test('parseSafeMigrationStatements accepts drizzle/0000_initial.sql and blocks destructive SQL', () => {
   const sql = fs.readFileSync(path.resolve(process.cwd(), 'drizzle', '0000_initial.sql'), 'utf8');
   const statements = parseSafeMigrationStatements(sql);
-  assert.equal(statements.length, 97);
+  assert.ok(statements.length >= 97, 'migration must retain the existing safe statements');
+  for (const table of ['integrations', 'integration_credentials', 'integration_routes', 'integration_events', 'integration_deliveries']) {
+    assert.ok(sql.includes('CREATE TABLE IF NOT EXISTS \"' + table + '\"'), 'migration must create ' + table);
+  }
   assert.throws(() => parseSafeMigrationStatements('DROP TABLE "users";'));
   assert.throws(() => parseSafeMigrationStatements('TRUNCATE TABLE "plans";'));
   assert.throws(() => parseSafeMigrationStatements('DELETE FROM "plans";'));

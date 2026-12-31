@@ -40,6 +40,7 @@ import { apiRequest, ApiError } from '../lib/apiClient';
 import { DashboardOverview } from './OverviewAndAnalytics';
 import { AnalyticsView } from './AnalyticsView';
 import { PrimaryApisView } from './PrimaryApisView';
+import { IntegrationsView } from './IntegrationsView';
 import { SecondaryApisView } from './SecondaryApisView';
 import { EventsView, LogsAndDlqView, WebhooksView } from './WebhooksAndEventsView';
 import {
@@ -112,11 +113,22 @@ const NAV_GROUPS: Array<{
     titleEn: 'My connections',
     items: [
       {
+        id: 'integrations',
+        labelPt: 'Integrações',
+        labelEn: 'Integrations',
+        hintPt: 'Aplicações, credenciais e ligações',
+        hintEn: 'Apps, credentials & connections',
+        icon: Layers,
+        iconBoxClass: 'bg-slate-800 text-slate-300',
+        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
+        headerIconClass: 'bg-slate-100 text-slate-700',
+      },
+      {
         id: 'primary-apis',
-        labelPt: 'APIs & Integrações',
-        labelEn: 'APIs & Integrations',
-        hintPt: 'REST, MCP e outros apps',
-        hintEn: 'REST, MCP & other apps',
+        labelPt: 'APIs principais',
+        labelEn: 'Primary APIs',
+        hintPt: 'REST, MCP e endpoints geridos',
+        hintEn: 'REST, MCP & managed endpoints',
         icon: Server,
         iconBoxClass: 'bg-slate-800 text-slate-300',
         activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
@@ -670,7 +682,9 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
 
           {activeTab === 'stats' && <AnalyticsView />}
 
-          {(activeTab === 'primary-apis' || activeTab === 'integrations') && (
+          {activeTab === 'integrations' && <IntegrationsView />}
+
+          {activeTab === 'primary-apis' && (
             <PrimaryApisView
               primaryApis={primaryApis}
               baseUrls={baseUrls}
