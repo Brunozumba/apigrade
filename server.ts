@@ -1020,7 +1020,9 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
 
     // Reuse the exact same handler as the slug route: HMAC, replay protection,
     // deduplication, audit logging and routing are not bypassed.
-    req.params = { ...req.params, ingestToken: resolution.webhook.slug || resolution.webhook.ingestToken };
+    const defaultToken = resolution.webhook.slug || resolution.webhook.ingestToken;
+    if (!defaultToken) return res.status(404).json({ ok: false, error: 'O webhook de entrada não tem um identificador válido.' });
+    req.params = { ...req.params, ingestToken: defaultToken };
     return handleWebhookIngest(req, res);
   });
 
