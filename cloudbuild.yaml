@@ -5,11 +5,14 @@ substitutions:
   _REGION: europe-west2
   _SERVICE: apigrade
   _REPOSITORY: apigrade
+  _BUILD_SHA: manual
 
 steps:
   - name: 'gcr.io/cloud-builders/docker'
     args:
       - 'build'
+      - '--build-arg'
+      - 'VITE_BUILD_ID=${_BUILD_SHA}'
       - '-t'
       - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}'
       - '-t'
@@ -33,8 +36,8 @@ steps:
       - '--platform=managed'
       - '--allow-unauthenticated'
       - '--port=3000'
-      - '--set-env-vars=NODE_ENV=production,APP_ENV=production,PERSISTENCE_MODE=postgres,APIGRADE_REQUIRE_ENCRYPTION_KEY=true,LOG_LEVEL=info'
-      - '--set-secrets=DATABASE_URL=apigrade-database-url:latest,APIGRADE_ENCRYPTION_KEY=apigrade-encryption-key:latest,BETTER_AUTH_SECRET=apigrade-better-auth-secret:latest,CRON_SECRET=apigrade-cron-secret:latest'
+      - '--update-env-vars=NODE_ENV=production,APP_ENV=production,PERSISTENCE_MODE=postgres,APIGRADE_REQUIRE_ENCRYPTION_KEY=true,LOG_LEVEL=info,GIT_SHA=${_BUILD_SHA}'
+      - '--update-secrets=DATABASE_URL=apigrade-database-url:latest,APIGRADE_ENCRYPTION_KEY=apigrade-encryption-key:latest,BETTER_AUTH_SECRET=apigrade-better-auth-secret:latest,CRON_SECRET=apigrade-cron-secret:latest'
 
 images:
   - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}'
