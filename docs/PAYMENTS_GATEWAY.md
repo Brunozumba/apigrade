@@ -114,12 +114,74 @@ The callback receipt is deduplicated in PostgreSQL. Only after the operation is 
 
 ## Reliability and failover
 
+Available production adapter codes are `momenu` and `appypay`. Select one with `PAYMENT_PROVIDER_CODE`; configure a second with `PAYMENT_PROVIDER_FALLBACK_CODE` only after its credentials and webhook are validated in Sandbox.
+
 - Every charge requires an idempotency key. PostgreSQL enforces uniqueness by integration + key, including across multiple ApiGrade instances.
 - A repeated request with the same key and same payload returns the existing operation. A different payload with the same key returns `409 IDEMPOTENCY_CONFLICT`.
 - A definitive authentication/configuration rejection before a provider creates a charge may use an explicitly configured fallback adapter.
 - HTTP 5xx, throttling, timeouts, malformed responses and other ambiguous outcomes are recorded as `unknown`. ApiGrade **does not** send the charge to a second provider in those cases, because the first processor may already have created it.
 - An accepted Multicaixa Express request remains `pending` unless the processor explicitly confirms it as paid. A newly issued bank reference is always `pending`. Only a verified webhook or successful status reconciliation confirms settlement.
 - No provider fallback is considered production-ready merely because its code exists. Its credentials, request mapping, status mapping, webhook verification and sandbox tests must pass before it is enabled.
+
+## AppyPay — segundo adaptador de produção
+
+O adaptador AppyPay utiliza a API v2.0, OAuth 2.0 Client Credentials e os métodos GPO e REF.
+
+### Configuração
+
+As credenciais Sandbox e Produção são independentes. Configure-as no runtime do ApiGrade:
+
+Produção:
+- `APPYPAY_BASE_URL=https://gwy-api.appypay.co.ao`
+- `APPYPAY_TOKEN_URL=https://login.microsoftonline.com/appypay.co.ao/oauth2/token`
+- `APPYPAY_RESOURCE_ID=bee57785-7a19-4f1c-9c8d-aa03f2f0e333`
+- `APPYPAY_CLIENT_ID`
+- `APPYPAY_CLIENT_SECRET`
+- `APPYPAY_GPO_API_KEY`
+- `APPYPAY_REF_API_KEY`
+- `APPYPAY_WEBHOOK_USERNAME`
+- `APPYPAY_WEBHOOK_PASSWORD`
+
+Sandbox:
+- `APPYPAY_SANDBOX_BASE_URL=https://gwy-api-tst.appypay.co.ao`
+- `APPYPAY_SANDBOX_TOKEN_URL=https://login.microsoftonline.com/appypaydev.onmicrosoft.com/oauth2/token`
+- `APPYPAY_SANDBOX_RESOURCE_ID=2aed7612-de64-46b5-9e59-1f48f8902d14`
+- `APPYPAY_SANDBOX_CLIENT_ID`
+- `APPYPAY_SANDBOX_CLIENT_SECRET`
+- `APPYPAY_SANDBOX_GPO_API_KEY`
+- `APPYPAY_SANDBOX_REF_API_KEY`
+- `APPYPAY_SANDBOX_WEBHOOK_USERNAME`
+- `APPYPAY_SANDBOX_WEBHOOK_PASSWORD`
+
+A documentação AppyPay apresenta o URL OAuth de Produção na tabela de endpoints como `https://login.microsoftonline.com/appypay.co.ao/oauth2/token`, mas há exemplos mais antigos com outro host. Por isso, `APPYPAY_TOKEN_URL` é configurável: confirme o endpoint indicado no portal/conta de Produção antes de activar o fornecedor. O URL OAuth Sandbox publicado é `https://login.microsoftonline.com/appypaydev.onmicrosoft.com/oauth2/token`.
+
+### Operação
+
+- OAuth Client Credentials gera um Bearer Token, guardado em cache no servidor e renovado antes da expiração.
+- GPO envia `paymentMethod=GPO_{API_KEY}` e `paymentInfo.phoneNumber` com 9 dígitos.
+- REF envia `paymentMethod=REF_{API_KEY}`, referência numérica de 9 dígitos e vencimento.
+- `merchantTransactionId` é determinístico por integração + Idempotency-Key, alfanumérico e limitado a 15 caracteres. Repetir o mesmo pedido reutiliza o mesmo identificador.
+- O estado de uma cobrança é consultado por `GET /v2.0/charges/{merchantTransactionId}`.
+- A resposta de criação com código `101` significa aceite para processamento, não pagamento liquidado. Apenas o estado final de sucesso (código `100`) permite marcar como pago.
+- O adaptador não envia instruções de split bancário à AppyPay porque o contrato público de charge consultado não documenta esses campos. `splitConfirmed` permanece falso; o Paguei não deve anunciar repasse directo AppyPay como activo até esse fluxo estar contratualmente disponível e testado.
+
+### Webhook AppyPay
+
+Configure no Portal AppyPay o URL público:
+
+`https://<APIGRADE_PUBLIC_HOST>/api/webhooks/providers/appy_pay`
+
+Proteja o endpoint com HTTP Basic Authentication e configure o mesmo utilizador e palavra-passe nas variáveis `APPYPAY_WEBHOOK_USERNAME` e `APPYPAY_WEBHOOK_PASSWORD` (ou nas variáveis Sandbox correspondentes). O endpoint valida Basic Auth em tempo constante, deduplica pelo identificador do evento, associa `merchantTransactionId` à operação original, valida o montante e só considera o pagamento liquidado quando `responseStatus.code=100`. A mesma notificação pode chegar mais de uma vez; consulte o estado com GET antes de alterar o registo.
+
+### Testes Sandbox publicados pela AppyPay
+
+- GPO `900000000`: sucesso simulado.
+- GPO `900000001`: saldo insuficiente.
+- GPO `900000002`: timeout.
+- GPO `900000003`: rejeitado pelo cliente.
+- Para Referência, criar primeiro a cobrança e depois executar o endpoint Sandbox `/v2.0/mocks/referenceProcessing` com a entidade e o número de referência retornados.
+
+Os testes devem ocorrer apenas no Sandbox. Um timeout não autoriza fallback automático para outro fornecedor: primeiro deve ser consultado o mesmo `merchantTransactionId` para excluir uma cobrança já criada.
 
 ## Important separation of responsibilities
 
