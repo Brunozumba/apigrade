@@ -13,6 +13,7 @@ type Route = {
 };
 type EventItem = { id: string; externalEventId: string; eventType: string; status: string; receivedAt: string };
 type DeliveryItem = { id: string; status: string; attempts: number; maxAttempts: number; httpStatus: number; latencyMs: number; errorMessage?: string | null; eventType: string; eventId: string; routeName: string; targetUrl?: string | null; createdAt: string };
+type CredentialItem = { id: string; name: string; type: string; origin: string; direction: string; environment: string; valueHint: string; status: string; createdAt: string };
 
 const categories = [
   ['ecommerce', 'Comércio electrónico'], ['payments', 'Pagamentos e Finanças'],
@@ -38,6 +39,10 @@ export const IntegrationsView: React.FC = () => {
   const [routes, setRoutes] = useState<Record<string, Route[]>>({});
   const [events, setEvents] = useState<Record<string, EventItem[]>>({});
   const [deliveries, setDeliveries] = useState<Record<string, DeliveryItem[]>>({});
+  const [credentials, setCredentials] = useState<Record<string, CredentialItem[]>>({});
+  const [credentialName, setCredentialName] = useState('');
+  const [credentialType, setCredentialType] = useState('api_key');
+  const [credentialValue, setCredentialValue] = useState('');
   const [routeName, setRouteName] = useState('');
   const [routeTarget, setRouteTarget] = useState('');
   const [routeEvent, setRouteEvent] = useState('*');
@@ -61,14 +66,16 @@ export const IntegrationsView: React.FC = () => {
     if (expanded === id) { setExpanded(null); return; }
     setExpanded(id);
     try {
-      const [r,e,d] = await Promise.all([
+      const [r,e,d,k] = await Promise.all([
         apiRequest<{routes:Route[]}>(`/api/integrations/${id}/routes`),
         apiRequest<{events:EventItem[]}>(`/api/integrations/${id}/events`),
         apiRequest<{deliveries:DeliveryItem[]}>(`/api/integrations/${id}/deliveries`),
+        apiRequest<{credentials:CredentialItem[]}>(`/api/integrations/${id}/credentials`),
       ]);
       setRoutes(v => ({...v,[id]:r.routes||[]}));
       setEvents(v => ({...v,[id]:e.events||[]}));
       setDeliveries(v => ({...v,[id]:d.deliveries||[]}));
+      setCredentials(v => ({...v,[id]:k.credentials||[]}));
     } catch (err) { setError(err instanceof ApiError ? err.message : 'Falha ao carregar os detalhes.'); }
   };
 
@@ -104,6 +111,27 @@ export const IntegrationsView: React.FC = () => {
     if (!window.confirm(`Suspender e arquivar a integração "${item.name}"? Os dados não serão apagados.`)) return;
     try { await apiRequest(`/api/integrations/${item.id}`,{method:'DELETE'}); await load(); }
     catch (e) { setError(e instanceof ApiError ? e.message : 'Não foi possível arquivar a integração.'); }
+  };
+
+  const addCredential = async (integrationId: string, event: React.FormEvent) => {
+    event.preventDefault();
+    try {
+      await apiRequest(`/api/integrations/${integrationId}/credentials`, {
+        method:'POST', body:{name:credentialName,type:credentialType,value:credentialValue,origin:'external',direction:'both'},
+      });
+      setCredentialName(''); setCredentialValue('');
+      const result=await apiRequest<{credentials:CredentialItem[]}>(`/api/integrations/${integrationId}/credentials`);
+      setCredentials(v=>({...v,[integrationId]:result.credentials||[]}));
+    } catch (e) { setError(e instanceof ApiError ? e.message : 'Não foi possível guardar a credencial.'); }
+  };
+
+  const revokeCredential = async (integrationId: string, credentialId: string) => {
+    if (!window.confirm('Revogar esta credencial?')) return;
+    try {
+      await apiRequest(`/api/integrations/${integrationId}/credentials/${credentialId}`,{method:'DELETE',body:{}});
+      const result=await apiRequest<{credentials:CredentialItem[]}>(`/api/integrations/${integrationId}/credentials`);
+      setCredentials(v=>({...v,[integrationId]:result.credentials||[]}));
+    } catch (e) { setError(e instanceof ApiError ? e.message : 'Não foi possível revogar a credencial.'); }
   };
 
   const retryDelivery = async (integrationId: string, deliveryId: string) => {
@@ -160,6 +188,7 @@ export const IntegrationsView: React.FC = () => {
         </div>
         {expanded===item.id && <div className="border-t border-slate-100 bg-slate-50 p-4 space-y-4">
           <div className="grid gap-3 md:grid-cols-3"><div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">API Key</p><code className="text-sm">{item.apiKeyPrefix}</code></div><div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">URL principal</p><p className="break-all text-sm">{item.baseUrl||'Não configurada'}</p></div><div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">Actividade registada</p><p className="text-sm">{events[item.id]?.length||0} eventos recentes</p></div></div>
+          <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3"><h4 className="text-sm font-semibold text-slate-800">Credenciais externas</h4><form onSubmit={e=>void addCredential(item.id,e)} className="grid gap-2 md:grid-cols-3"><input required value={credentialName} onChange={e=>setCredentialName(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="Nome da credencial"/><select value={credentialType} onChange={e=>setCredentialType(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm"><option value="api_key">API Key</option><option value="api_secret">API Secret</option><option value="bearer_token">Bearer Token</option><option value="oauth_client_id">OAuth Client ID</option><option value="oauth_client_secret">OAuth Client Secret</option><option value="webhook_secret">Webhook Secret</option><option value="hmac_secret">HMAC Secret</option><option value="basic_auth">Basic Auth</option><option value="custom_header">Custom Header</option><option value="custom_token">Token personalizado</option></select><input required type="password" minLength={8} value={credentialValue} onChange={e=>setCredentialValue(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="Valor secreto"/><div className="md:col-span-3"><button className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white">Guardar credencial en segurança</button></div></form><div className="space-y-1">{(credentials[item.id]||[]).map(credential=><div key={credential.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-2 text-xs"><span><strong>{credential.name}</strong> · {credential.type} · {credential.valueHint} · {credential.status}</span>{credential.status==='active'&&<button onClick={()=>void revokeCredential(item.id,credential.id)} className="text-red-600">Revogar</button>}</div>)}</div></div>
           <form onSubmit={e=>void addRoute(item.id,e)} className="rounded-lg border border-slate-200 bg-white p-4 space-y-3"><h4 className="text-sm font-semibold text-slate-800">Criar ligação de saída</h4><div className="grid gap-3 md:grid-cols-2"><input required value={routeName} onChange={e=>setRouteName(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="Nome da ligação"/><input required type="url" value={routeTarget} onChange={e=>setRouteTarget(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="https://destino.exemplo/webhook"/><input value={routeEvent} onChange={e=>setRouteEvent(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="Evento (ou *)"/><select value={routeAuthType} onChange={e=>setRouteAuthType(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm"><option value="none">Sem autenticação</option><option value="hmac">HMAC-SHA256</option><option value="bearer">Bearer Token</option><option value="api_key">API Key</option><option value="basic">Basic Auth</option><option value="custom_header">Cabeçalho personalizado</option></select>{routeAuthType!=='none'&&<input required type="password" value={routeAuthValue} onChange={e=>setRouteAuthValue(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="Segredo / token de destino"/>}</div><button className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white">Guardar ligação</button></form>
           <div><h4 className="mb-2 text-sm font-semibold text-slate-800">Ligações configuradas ({routes[item.id]?.length||0})</h4>{(routes[item.id]||[]).map(r=><div key={r.id} className="mb-2 rounded-lg bg-white p-3 text-sm"><strong>{r.name}</strong><p className="break-all text-xs text-slate-500">{r.targetUrl} · {r.eventTypes.join(', ')}</p></div>)}</div>
           <div><h4 className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-800"><Activity size={15}/> Eventos recentes ({events[item.id]?.length||0})</h4>{(events[item.id]||[]).slice(0,10).map(ev=><div key={ev.id} className="mb-1 flex flex-wrap justify-between gap-2 rounded-lg bg-white p-2 text-xs"><span>{ev.eventType} · {ev.externalEventId}</span><span className="text-slate-500">{ev.status} · {new Date(ev.receivedAt).toLocaleString()}</span></div>)}</div>
