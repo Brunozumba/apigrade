@@ -247,7 +247,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
       // Detect is a one-click provisioning action: create the source, polling fallback,
       // one gateway API and its inbound webhook. Reuse an existing source to avoid duplicates.
       const existing = primaryApis.find((api) => {
-        try { return !api.isManaged && new URL(api.baseUrl).toString().replace(/\\/$/, '') === new URL(normalizedUrl).toString().replace(/\\/$/, ''); }
+        try { return !api.isManaged && new URL(api.baseUrl).toString().replace(/\/$/, '') === new URL(normalizedUrl).toString().replace(/\/$/, ''); }
         catch { return false; }
       });
       let primary = existing;
