@@ -477,7 +477,7 @@ export function registerIntegrationRoutes(app: Express): void {
       headers: {},
       authCredentialId: null,
       signingCredentialId: whSecretCred.id,
-      requireHmac: false,
+      requireHmac: true,
       verifyTimestamp: true,
       timestampToleranceSec: 300,
       timeoutMs: 8000,
