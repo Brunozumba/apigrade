@@ -72,7 +72,7 @@ test('SEO and AI Search endpoints (/robots.txt, /sitemap.xml, /llms.txt) serve v
   });
 });
 
-test('Cookie consent endpoint records minimal choices and bare /webhooks returns clear diagnostics', async () => {
+test('Cookie consent endpoint records minimal choices and bare /webhooks reports missing default receiver safely', async () => {
   await withTestServer(async (baseUrl) => {
     const beforeAuditLen = store.state.auditLogs.length;
     try {
@@ -108,7 +108,7 @@ test('Cookie consent endpoint records minimal choices and bare /webhooks returns
       headers: { 'Content-Type': 'application/json', 'x-webhook-id': 'test-evt-1' },
       body: JSON.stringify({ event: 'webhook.test', test: true }),
     });
-    assert.equal(whPost.status, 400);
+    assert.equal(whPost.status, 404);
     const whPostJson = (await whPost.json()) as { ok: boolean; expectedPath: string };
     assert.equal(whPostJson.ok, false);
     assert.equal(whPostJson.expectedPath, '/webhooks/:slug');
