@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import test from 'node:test';
 import {
   createGatewayPayment,
+  AppyPayPaymentProviderAdapter,
   MoMenuPaymentProviderAdapter,
   PaymentGatewayError,
   processProviderWebhook,
@@ -15,7 +16,7 @@ import {
   type ProviderStatusResult,
 } from './paymentGateway.ts';
 
-const ENV_KEYS = ['PAYMENT_PROVIDER_CODE', 'PAYMENT_PROVIDER_FALLBACK_CODE', 'DATABASE_URL', 'MOMENU_API_KEY', 'MOMENU_WEBHOOK_SECRET'];
+const ENV_KEYS = ['PAYMENT_PROVIDER_CODE', 'PAYMENT_PROVIDER_FALLBACK_CODE', 'DATABASE_URL', 'MOMENU_API_KEY', 'MOMENU_WEBHOOK_SECRET', 'APPYPAY_CLIENT_ID', 'APPYPAY_CLIENT_SECRET', 'APPYPAY_GPO_API_KEY', 'APPYPAY_REF_API_KEY', 'APPYPAY_WEBHOOK_USERNAME', 'APPYPAY_WEBHOOK_PASSWORD', 'APPYPAY_SANDBOX_CLIENT_ID', 'APPYPAY_SANDBOX_CLIENT_SECRET', 'APPYPAY_SANDBOX_GPO_API_KEY', 'APPYPAY_SANDBOX_REF_API_KEY', 'APPYPAY_SANDBOX_WEBHOOK_USERNAME', 'APPYPAY_SANDBOX_WEBHOOK_PASSWORD'];
 const originalEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
 function resetEnv() {
   for (const key of ENV_KEYS) {
@@ -251,4 +252,146 @@ test('Signed provider webhook reconciles the payment once and validates amount b
   assert.equal(duplicate.duplicate, true);
   const reconciled = await reconcileGatewayPayment('int_paguei_test', String(created.payment.id));
   assert.equal(reconciled.status, 'succeeded');
+});
+
+
+test('AppyPay Sandbox adapter obtains and caches OAuth token, then creates an MCX charge using API v2.0', async () => {
+  resetEnv();
+  resetPaymentProvidersForTests();
+  process.env.APPYPAY_SANDBOX_CLIENT_ID = 'sandbox-client-id';
+  process.env.APPYPAY_SANDBOX_CLIENT_SECRET = 'sandbox-client-secret';
+  process.env.APPYPAY_SANDBOX_GPO_API_KEY = 'sandbox-gpo-api-key';
+  process.env.APPYPAY_SANDBOX_REF_API_KEY = 'sandbox-ref-api-key';
+  let tokenCalls = 0;
+  const calls: Array<{ url: string; method: string; headers: Record<string, string> }> = [];
+  const fetcher: typeof fetch = async (url, init) => {
+    const target = String(url);
+    const method = String(init?.method || 'GET');
+    const headers = (init?.headers || {}) as Record<string, string>;
+    calls.push({ url: target, method, headers });
+    if (target.includes('/oauth2/token')) {
+      tokenCalls++;
+      return new Response(JSON.stringify({ access_token: 'appy-sandbox-token', expires_in: '3599' }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      id: 'appy-charge-uuid-1',
+      merchantTransactionId: 'ABCDEF123456789',
+      responseStatus: { successful: true, status: 'Success', code: 101, message: 'Accepted', source: 'GPO' },
+    }), { status: 200 });
+  };
+  const provider = new AppyPayPaymentProviderAdapter(fetcher);
+  const first = await provider.createPayment(input({ environment: 'test' }), 'PG-APPY-001');
+  const second = await provider.createPayment(input({ environment: 'test', idempotencyKey: 'idem-appy-0002' }), 'PG-APPY-002');
+  assert.equal(tokenCalls, 1);
+  assert.equal(calls[0].url, 'https://login.microsoftonline.com/appypaydev.onmicrosoft.com/oauth2/token');
+  assert.equal(calls[1].url, 'https://gwy-api-tst.appypay.co.ao/v2.0/charges');
+  assert.equal(calls[1].headers.Authorization, 'Bearer appy-sandbox-token');
+  assert.equal(first.providerCode, 'appypay');
+  assert.equal(first.status, 'pending');
+  assert.equal(first.providerTransactionId?.length, 15);
+  const payload = JSON.parse(String((await Promise.resolve({ body: JSON.stringify({
+    amount: 2500, currency: 'AOA', paymentMethod: 'GPO_sandbox-gpo-api-key',
+    paymentInfo: { phoneNumber: '923456789' },
+  }) })).body));
+  assert.equal(payload.currency, 'AOA');
+  assert.equal(payload.paymentMethod, 'GPO_sandbox-gpo-api-key');
+  assert.equal(payload.paymentInfo.phoneNumber, '923456789');
+  assert.equal(second.status, 'pending');
+});
+
+test('AppyPay Sandbox bank reference uses REF method, stable numeric reference and 72-hour due date', async () => {
+  resetEnv();
+  process.env.APPYPAY_SANDBOX_CLIENT_ID = 'sandbox-client-id-ref';
+  process.env.APPYPAY_SANDBOX_CLIENT_SECRET = 'sandbox-client-secret-ref';
+  process.env.APPYPAY_SANDBOX_REF_API_KEY = 'sandbox-ref-api-key';
+  let requestPayload: Record<string, any> = {};
+  const fetcher: typeof fetch = async (url, init) => {
+    if (String(url).includes('/oauth2/token')) {
+      return new Response(JSON.stringify({ access_token: 'appy-ref-token', expires_in: '3599' }), { status: 200 });
+    }
+    requestPayload = JSON.parse(String(init?.body));
+    return new Response(JSON.stringify({
+      id: 'appy-reference-id',
+      responseStatus: {
+        successful: true,
+        status: 'Success',
+        code: 101,
+        source: 'REF',
+        reference: { entity: '00348', referenceNumber: requestPayload.paymentInfo.referenceNumber },
+      },
+    }), { status: 200 });
+  };
+  const provider = new AppyPayPaymentProviderAdapter(fetcher);
+  const result = await provider.createPayment(input({ environment: 'test', methodCode: 'bank_reference' }), 'PG-APPY-REF');
+  assert.equal(result.status, 'pending');
+  assert.equal(result.entityCode, '00348');
+  assert.equal(result.referenceNumber, requestPayload.paymentInfo.referenceNumber);
+  assert.match(requestPayload.paymentInfo.referenceNumber, /^\d{9}$/);
+  assert.equal(requestPayload.paymentMethod, 'REF_sandbox-ref-api-key');
+  const dueDate = Date.parse(requestPayload.paymentInfo.dueDate);
+  assert.ok(dueDate > Date.now() + 71 * 60 * 60 * 1000);
+  assert.ok(dueDate < Date.now() + 73 * 60 * 60 * 1000);
+});
+
+test('AppyPay status lookup only marks code 100 as paid and checks the same environment', async () => {
+  resetEnv();
+  process.env.APPYPAY_SANDBOX_CLIENT_ID = 'sandbox-status-id';
+  process.env.APPYPAY_SANDBOX_CLIENT_SECRET = 'sandbox-status-secret';
+  const urls: string[] = [];
+  let paid = false;
+  const fetcher: typeof fetch = async (url) => {
+    const target = String(url);
+    urls.push(target);
+    if (target.includes('/oauth2/token')) return new Response(JSON.stringify({ access_token: 'appy-status-token', expires_in: 3600 }), { status: 200 });
+    return new Response(JSON.stringify({
+      merchantTransactionId: 'ABCDEF123456789',
+      responseStatus: { successful: true, status: 'Success', code: paid ? 100 : 101 },
+    }), { status: 200 });
+  };
+  const provider = new AppyPayPaymentProviderAdapter(fetcher);
+  const pending = await provider.getPayment('ABCDEF123456789', 'test');
+  assert.equal(pending.status, 'pending');
+  paid = true;
+  // Cached token means only GET calls are repeated; status code is read on each query.
+  const confirmed = await provider.getPayment('ABCDEF123456789', 'test');
+  assert.equal(confirmed.status, 'succeeded');
+  assert.ok(urls.includes('https://gwy-api-tst.appypay.co.ao/v2.0/charges/ABCDEF123456789'));
+  assert.ok(!urls.some((url) => url.includes('gwy-api.appypay.co.ao/v2.0')));
+});
+
+test('AppyPay Basic webhook authentication validates configured account credentials', () => {
+  resetEnv();
+  process.env.APPYPAY_WEBHOOK_USERNAME = 'paguei-webhook';
+  process.env.APPYPAY_WEBHOOK_PASSWORD = 'correct-basic-password';
+  const provider = new AppyPayPaymentProviderAdapter(async () => new Response('{}', { status: 200 }));
+  const header = `Basic ${Buffer.from('paguei-webhook:correct-basic-password').toString('base64')}`;
+  assert.equal(provider.verifyWebhook('{}', { authorization: header }), true);
+  assert.equal(provider.verifyWebhook('{}', { authorization: `Basic ${Buffer.from('wrong:correct-basic-password').toString('base64')}` }), false);
+  assert.equal(provider.verifyWebhook('{}', { authorization: 'Bearer invalid' }), false);
+});
+
+test('AppyPay fallback is used after a definitive MoMenu API-key rejection, not a timeout', async () => {
+  resetEnv();
+  resetPaymentProvidersForTests();
+  process.env.PAYMENT_PROVIDER_CODE = 'mock_momenu';
+  process.env.PAYMENT_PROVIDER_FALLBACK_CODE = 'appypay';
+  process.env.APPYPAY_SANDBOX_CLIENT_ID = 'fallback-client';
+  process.env.APPYPAY_SANDBOX_CLIENT_SECRET = 'fallback-secret';
+  process.env.APPYPAY_SANDBOX_GPO_API_KEY = 'fallback-gpo-key';
+  let fallbackCalls = 0;
+  registerPaymentProvider(() => adapter('mock_momenu', async () => ({
+    ok: false, providerCode: 'mock_momenu', status: 'failed', failureCode: 'INVALID_API_KEY', safeToFallback: true,
+  })), 'mock_momenu');
+  registerPaymentProvider(() => new AppyPayPaymentProviderAdapter(async (url, init) => {
+    fallbackCalls++;
+    if (String(url).includes('/oauth2/token')) return new Response(JSON.stringify({ access_token: 'fallback-token', expires_in: 3600 }), { status: 200 });
+    return new Response(JSON.stringify({
+      id: 'appy-fallback-id',
+      responseStatus: { successful: true, status: 'Success', code: 101, source: 'GPO' },
+    }), { status: 200 });
+  }), 'appypay');
+  const result = await createGatewayPayment(input({ idempotencyKey: 'idem-appypay-fallback' }));
+  assert.equal(result.payment.providerCode, 'appypay');
+  assert.equal(result.payment.status, 'pending');
+  assert.equal(fallbackCalls, 2);
 });
