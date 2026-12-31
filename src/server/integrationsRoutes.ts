@@ -139,6 +139,47 @@ export function applyIntegrationRouteRules(
 }
 
 export function registerIntegrationsRoutes(app: Express): void {
+  // Resolve a registered application from its public URL. Only non-sensitive metadata is exposed.
+  app.get('/connect/v1/apps/resolve', async (req: Request, res: Response) => {
+    const db = getDb();
+    if (!db) return res.status(503).json({ error: 'Base de dados indisponível.' });
+    const rawUrl = cleanText(req.query.url, 2048);
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('invalid');
+    } catch {
+      return res.status(400).json({ error: 'Indique um URL HTTP/HTTPS válido da aplicação.' });
+    }
+    const canonicalUrl = parsed.origin;
+    const rows = await db.select().from(schema.integrations).where(and(
+      eq(schema.integrations.baseUrl, canonicalUrl),
+      eq(schema.integrations.status, 'active'),
+      isNull(schema.integrations.deletedAt)
+    )).limit(1);
+    const integration = rows[0];
+    if (!integration) return res.status(404).json({ found: false, message: 'Aplicação não registada no ApiGrade.' });
+    return res.json({
+      found: true,
+      protocol: 'apigrade-connect',
+      protocolVersion: '1.0',
+      application: {
+        id: integration.id,
+        identifier: integration.identifier,
+        name: integration.name,
+        category: integration.category,
+        description: integration.description,
+        environment: integration.environment,
+        baseUrl: integration.baseUrl,
+      },
+      endpoints: {
+        events: `${getBaseOrigin(req)}/connect/v1/events/${integration.id}`,
+        discovery: `${getBaseOrigin(req)}/connect/v1/discovery`,
+      },
+      authentication: { type: 'integration_api_key', header: 'X-ApiGrade-Key' },
+      requiresAuthorization: true,
+    });
+  });
   app.get('/api/integrations', requireUserAuth, async (req: AuthedRequest, res: Response) => {
     const db = getDb();
     if (!db) return res.status(503).json({ error: 'Base de dados indisponível.' });
