@@ -78,6 +78,28 @@ As entregas falhadas são reagendadas com backoff exponencial até ao limite def
 
 O worker é executado pelo endpoint autenticado /api/internal/cron-tick. No Vercel Hobby, a configuração incluída agenda uma execução diária; por isso, não é adequada para retries de baixa latência. Para processamento frequente, configurar um scheduler externo gratuito que chame o endpoint com X-Cron-Secret, ou usar um runtime persistente com worker contínuo. Não é necessário contratar um plano pago para testar o módulo.
 
+## Variáveis e segredos: o que pertence a cada sistema
+
+A descoberta pública do ApiGrade não substitui as credenciais privadas dos fornecedores ou os dados comerciais da aplicação ligada.
+
+| Elemento | Onde é gerido | Deve ser colocado no AI Studio de cada app? |
+|---|---|---|
+| URL/base do ApiGrade | Descoberta pública `/.well-known/apigrade.json` | Não é segredo; basta o URL |
+| API Key da integração ApiGrade | ApiGrade → Integrações → credenciais da aplicação | Só quando a aplicação envia eventos por backend; deve ser provisionada por autorização segura |
+| Segredo HMAC de webhook | ApiGrade gera por integração; destino usa-o para validar assinaturas | Não deve ser público nem partilhado entre aplicações |
+| APIGRADE_SERVER_SECRET | Não é uma variável obrigatória do protocolo público implementado | Não inventar nem reutilizar como chave global |
+| Comerciante / IBAN no Neon | Base de dados do Paguei | Não é fornecido pelo ApiGrade |
+| MOMENU_API_KEY | Conta/ambiente de pagamentos MoMenu, gerido pelo Paguei | Continua a ser segredo exclusivo do Paguei |
+| Pagamentos reais | Paguei + MoMenu + webhook + conta do comerciante | Exigem testes reais controlados; a descoberta ApiGrade não os valida |
+
+**Importante:** HTTP 401 da MoMenu não é corrigido pelo ApiGrade. Significa que a chamada à MoMenu não foi autenticada com uma chave válida para esse ambiente/conta, ou que o formato/cabeçalho não corresponde ao contrato MoMenu. Nunca enviar a chave MoMenu para o ApiGrade.
+
+## Estado real da ligação automática
+
+O ApiGrade publica agora descoberta pública e um endpoint compatível de recepção de eventos. Isto permite que uma aplicação detecte capacidades e endpoints sem credenciais. O endpoint de eventos continua protegido por API Key.
+
+A ligação sem copiar credenciais exige um fluxo de autorização de utilizador (OAuth 2.1/PKCE ou pairing de utilização única) e um pequeno adaptador em cada aplicação. Esse fluxo ainda não está implementado nesta versão. Portanto, não considerar o onboarding "colar apenas o URL e fica tudo ligado" como concluído.
+
 ## Segurança
 
 - A API Key não é guardada em texto simples.
