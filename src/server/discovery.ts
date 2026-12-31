@@ -188,6 +188,51 @@ function detectSignatureAndAuth(
   };
 }
 
+
+async function discoverOpenApiEndpoints(baseUrl: URL, requireHttps: boolean): Promise<Array<{ path: string; method: HttpMethod; description: string }>> {
+  const basePath = baseUrl.pathname.replace(/\/+$/, '');
+  const candidates = Array.from(new Set([
+    new URL(`${basePath}/openapi.json`, baseUrl.origin).toString(),
+    new URL(`${basePath}/swagger.json`, baseUrl.origin).toString(),
+    new URL('/openapi.json', baseUrl.origin).toString(),
+    new URL('/swagger.json', baseUrl.origin).toString(),
+    new URL('/api-docs', baseUrl.origin).toString(),
+  ]));
+  const methods: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+  const results = await Promise.allSettled(candidates.map(async (candidate) => {
+    const response = await safeExternalFetch(candidate, {
+      method: 'GET',
+      headers: { Accept: 'application/json', 'User-Agent': 'ApiGrade-AutoDiscovery/2.0' },
+      signal: AbortSignal.timeout(2500),
+    }, { requireHttps });
+    if (!response.ok) return [] as Array<{ path: string; method: HttpMethod; description: string }>;
+    const length = Number(response.headers.get('content-length') || 0);
+    if (length > 1_000_000) return [];
+    const raw = await response.text();
+    if (raw.length > 1_000_000) return [];
+    const spec = JSON.parse(raw) as { paths?: Record<string, Record<string, unknown>> };
+    if (!spec.paths || typeof spec.paths !== 'object') return [];
+    const found: Array<{ path: string; method: HttpMethod; description: string }> = [];
+    for (const [path, operations] of Object.entries(spec.paths)) {
+      if (!path.startsWith('/') || path.startsWith('//') || path.includes('..') || path.length > 240) continue;
+      for (const [method, operation] of Object.entries(operations || {})) {
+        const normalizedMethod = method.toUpperCase() as HttpMethod;
+        if (!methods.includes(normalizedMethod)) continue;
+        const detail = operation && typeof operation === 'object' ? operation as Record<string, unknown> : {};
+        found.push({ path, method: normalizedMethod, description: String(detail.summary || detail.operationId || detail.description || '').slice(0, 140) });
+        if (found.length >= 100) return found;
+      }
+    }
+    return found;
+  }));
+  const unique = new Map<string, { path: string; method: HttpMethod; description: string }>();
+  for (const result of results) {
+    if (result.status !== 'fulfilled') continue;
+    for (const endpoint of result.value) unique.set(`${endpoint.method} ${endpoint.path}`, endpoint);
+  }
+  return Array.from(unique.values()).slice(0, 100);
+}
+
 export async function inspectExternalEndpoint(
   rawUrl: string,
   options?: { requireHttps?: boolean }
@@ -406,8 +451,11 @@ export async function inspectExternalEndpoint(
     },
   ];
 
+  const detectedEndpoints = await discoverOpenApiEndpoints(urlCheck.url, requireHttps);
+  for (const endpoint of detectedEndpoints) collectedMethods.add(endpoint.method);
+  const finalMethods: HttpMethod[] = collectedMethods.size > 0 ? Array.from(collectedMethods) : methods;
   const suggestedName = inferNameFromUrl(finalUrl);
-  const suggestedEvents = inferSuggestedEvents(finalUrl, detectedFields);
+  const suggestedEvents = inferSuggestedEvents(finalUrl, [...detectedFields, ...detectedEndpoints.map((endpoint) => endpoint.path)]);
 
   const result: EndpointInspectionResult = {
     reachable,
@@ -420,8 +468,9 @@ export async function inspectExternalEndpoint(
     path: finalUrl.pathname || '/',
     isHttps: finalUrl.protocol === 'https:',
     redirectUrl,
-    methods,
-    methodsDetected,
+    methods: finalMethods,
+    methodsDetected: methodsDetected || detectedEndpoints.length > 0,
+    detectedEndpoints,
     auth: security.auth,
     authHeaderName: security.authHeaderName,
     authRequired: security.authRequired,
