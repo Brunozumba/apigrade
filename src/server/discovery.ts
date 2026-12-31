@@ -189,11 +189,11 @@ function detectSignatureAndAuth(
   };
 }
 
-async function fetchDiscoveryProbe(url: string, init: RequestInit, requireHttps: boolean, maxAttempts = 2): Promise<Response> {
+async function fetchDiscoveryProbe(url: string, init: RequestInit, requireHttps: boolean, maxAttempts = 2, timeoutMs = 3500): Promise<Response> {
   let lastError: unknown;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
-      const response = await safeExternalFetch(url, init, { requireHttps, maxRedirects: 2 });
+      const response = await safeExternalFetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) }, { requireHttps, maxRedirects: 2 });
       if (![429, 500, 502, 503, 504].includes(response.status) || attempt === maxAttempts - 1) return response;
       await new Promise((resolve) => setTimeout(resolve, 200 * (2 ** attempt)));
     } catch (error) {
@@ -225,8 +225,7 @@ async function discoverOpenApi(rawUrl: string, requireHttps: boolean): Promise<{
       const response = await fetchDiscoveryProbe(candidate, {
         method: 'GET',
         headers: { Accept: 'application/json', 'User-Agent': 'ApiGrade-OpenAPI-Discovery/1.0' },
-        signal: AbortSignal.timeout(1200),
-      }, requireHttps, 1);
+      }, requireHttps, 1, 1200);
       if (!response.ok) continue;
       const contentLength = Number(response.headers.get('content-length') || 0);
       if (contentLength > 1_000_000) continue;
@@ -293,9 +292,8 @@ export async function inspectExternalEndpoint(
       {
         method: 'OPTIONS',
         headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-AutoDiscovery/2.0' },
-        signal: AbortSignal.timeout(4000),
       },
-      requireHttps
+      requireHttps, 2, 2500
     );
     bestResponse = optRes;
     captureMethods(optRes);
@@ -311,9 +309,8 @@ export async function inspectExternalEndpoint(
       {
         method: 'GET',
         headers: { Accept: 'application/json, text/plain;q=0.9, */*;q=0.8', 'User-Agent': 'ApiGrade-AutoDiscovery/2.0' },
-        signal: AbortSignal.timeout(4500),
       },
-      requireHttps
+      requireHttps, 2, 3500
     );
     captureMethods(getRes);
     if (getRes.status >= 200 && getRes.status < 400) {
@@ -345,9 +342,8 @@ export async function inspectExternalEndpoint(
         {
           method: 'HEAD',
           headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-AutoDiscovery/2.0' },
-          signal: AbortSignal.timeout(3500),
         },
-        requireHttps
+        requireHttps, 2, 2500
       );
       captureMethods(headRes);
       if (!bestResponse) {
