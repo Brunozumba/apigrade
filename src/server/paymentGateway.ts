@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { and, desc, eq, isNull, lte, or, sql } from 'drizzle-orm';
 import { getDb } from '../db/index.ts';
 import * as schema from '../db/schema.ts';
-import { decryptSecret, encryptSecret, validateExternalUrl } from './crypto.ts';
+import { assertEncryptionKeyReady, decryptSecret, encryptSecret, getEncryptionKeyStatus, validateExternalUrl } from './crypto.ts';
 
 export type PaymentMethodCode = 'mcx_express' | 'bank_reference';
 export type PaymentEnvironment = 'production' | 'test';
@@ -676,6 +676,7 @@ export function getPaymentProviderDiagnostics(environment: PaymentEnvironment = 
   const fallback = process.env.PAYMENT_PROVIDER_FALLBACK_CODE?.trim() || '';
   const a = getProvider(primary);
   const b = fallback ? getProvider(fallback) : null;
+  const encryptionConfigured = getEncryptionKeyStatus().configured;
   const webhookConfigured = primary === 'momenu'
     ? Boolean(environment === 'test'
         ? process.env.MOMENU_SANDBOX_WEBHOOK_SECRET
@@ -693,6 +694,7 @@ export function getPaymentProviderDiagnostics(environment: PaymentEnvironment = 
     fallbackConfigured: Boolean(b?.isConfigured(environment)),
     fallbackAvailable: Boolean(b?.isConfigured(environment)),
     webhookConfigured,
+    encryptionConfigured,
     environment,
   };
 }
@@ -716,9 +718,10 @@ export async function probePaymentGatewayHealth(environment: PaymentEnvironment 
     }
   }
   const activeProvider = primaryProbe.ok ? diagnostics.primaryProvider : fallbackProbe?.ok ? diagnostics.fallbackProvider : null;
+  const encryptionReady = environment !== 'production' || process.env.NODE_ENV !== 'production' || diagnostics.encryptionConfigured;
   return {
-    ok: Boolean(activeProvider && databaseConnected),
-    ready: Boolean(activeProvider && databaseConnected),
+    ok: Boolean(activeProvider && databaseConnected && encryptionReady),
+    ready: Boolean(activeProvider && databaseConnected && encryptionReady),
     environment,
     databaseConfigured: Boolean(db),
     databaseConnected,
@@ -807,6 +810,10 @@ export async function createGatewayPayment(input: CreatePaymentInput) {
   if (!input.productName.trim() || input.productName.length > 120) throw new PaymentGatewayError(400, 'INVALID_PRODUCT', 'Nome do produto inválido.');
   const phone = safePhone(input.customerPhone);
   const callbackUrl = safeCallbackUrl(input.callbackUrl);
+  if (callbackUrl && process.env.NODE_ENV === 'production') {
+    try { assertEncryptionKeyReady({ strict: true }); }
+    catch { throw new PaymentGatewayError(503, 'CALLBACK_ENCRYPTION_NOT_CONFIGURED', 'O APIGrade tem de ter APIGRADE_ENCRYPTION_KEY persistente (mínimo 32 caracteres) antes de aceitar callbacks de pagamento em Produção.'); }
+  }
   if (callbackUrl && (!input.callbackSecret || input.callbackSecret.trim().length < 32)) throw new PaymentGatewayError(400, 'CALLBACK_SECRET_REQUIRED', 'O callback HTTPS requer um segredo HMAC com pelo menos 32 caracteres.');
   const settlement = validateSettlement(input.settlement);
   const requestHash = canonicalRequestHash({ ...input, customerPhone: phone, settlement, callbackUrl: callbackUrl || undefined });
