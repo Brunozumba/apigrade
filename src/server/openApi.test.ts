@@ -77,3 +77,31 @@ test('does not choose a parameterized GET endpoint for automatic polling', () =>
   assert.ok(parsed);
   assert.equal(parsed.pollingUrl, null);
 });
+
+test('detects bearer authentication from OpenAPI security requirements', () => {
+  const parsed = parseOpenApiDocument({
+    openapi: '3.0.3',
+    info: { title: 'Secured API' },
+    components: { securitySchemes: { accessToken: { type: 'http', scheme: 'bearer' } } },
+    security: [{ accessToken: [] }],
+    paths: { '/orders': { get: {} } },
+  }, 'https://api.example.com/openapi.json');
+  assert.ok(parsed);
+  assert.equal(parsed.authType, 'bearer');
+  assert.equal(parsed.authHeaderName, 'Authorization');
+  assert.equal(parsed.authRequired, true);
+});
+
+test('detects API key header name from OpenAPI security requirements', () => {
+  const parsed = parseOpenApiDocument({
+    openapi: '3.0.3',
+    info: { title: 'Key API' },
+    components: { securitySchemes: { apiKey: { type: 'apiKey', in: 'header', name: 'X-Partner-Key' } } },
+    security: [{ apiKey: [] }],
+    paths: { '/items': { get: {} } },
+  }, 'https://api.example.com/openapi.json');
+  assert.ok(parsed);
+  assert.equal(parsed.authType, 'api_key');
+  assert.equal(parsed.authHeaderName, 'X-Partner-Key');
+  assert.equal(parsed.authRequired, true);
+});
