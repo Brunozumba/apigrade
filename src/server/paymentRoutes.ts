@@ -159,7 +159,9 @@ export function registerPaymentRoutes(app: Express): void {
     const integration = requirePaymentIntegration(req, res);
     if (!integration) return;
     try {
-      const health = await probePaymentGatewayHealth();
+      const requestedEnvironment = String(req.query.environment || 'production');
+      const environment = requestedEnvironment === 'test' ? 'test' : 'production';
+      const health = await probePaymentGatewayHealth(environment);
       res.status(health.ready ? 200 : 503).json({
         ...health,
         integration: { id: integration.id, slug: integration.slug, category: integration.category },
@@ -184,6 +186,21 @@ export function registerPaymentRoutes(app: Express): void {
     const key = idempotencyKey(req) || text(body.idempotencyKey);
     const callback = jsonObject(body.callback);
     const settlement = jsonObject(body.settlement);
+    const requestedEnvironment = body.environment === undefined
+      ? (integration.environment === 'test' ? 'test' : 'production')
+      : body.environment === 'test'
+        ? 'test'
+        : body.environment === 'production'
+          ? 'production'
+          : null;
+    if (!requestedEnvironment) {
+      res.status(400).json({ ok: false, error: 'INVALID_ENVIRONMENT', message: 'environment deve ser production ou test.' });
+      return;
+    }
+    if (integration.environment === 'test' && requestedEnvironment === 'production') {
+      res.status(403).json({ ok: false, error: 'PRODUCTION_ENVIRONMENT_NOT_ALLOWED', message: 'Uma integração Sandbox não pode iniciar pagamentos em Produção.' });
+      return;
+    }
     if (!Number.isSafeInteger(Math.round(amountAoa)) || !Number.isFinite(amountAoa) || amountAoa < 100) {
       res.status(400).json({ ok: false, error: 'INVALID_AMOUNT', message: 'O montante AOA deve ser um número inteiro superior a zero.' });
       return;
@@ -200,7 +217,7 @@ export function registerPaymentRoutes(app: Express): void {
       const result = await createGatewayPayment({
         integrationId: integration.id,
         ownerId: integration.ownerId,
-        environment: integration.environment === 'production' ? 'production' : 'test',
+        environment: requestedEnvironment,
         idempotencyKey: key,
         merchantReferenceId: text(body.merchantReferenceId || body.merchantId),
         reference: text(body.reference || body.externalReference) || undefined,
