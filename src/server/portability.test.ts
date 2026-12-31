@@ -305,11 +305,11 @@ test('all numbered Drizzle migrations define every required normalized PostgreSQ
   const migrationsDir = path.resolve(process.cwd(), 'drizzle');
   const migrationFiles = fs
     .readdirSync(migrationsDir)
-    .filter((file) => /^\d+.*\.sql$/i.test(file))
+    .filter((file) => /^\\d+.*\\.sql$/i.test(file))
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const sql = migrationFiles
     .map((file) => fs.readFileSync(path.join(migrationsDir, file), 'utf8'))
-    .join('\n');
+    .join('\\n');
 
   for (const table of REQUIRED_POSTGRES_TABLES) {
     assert.ok(
@@ -412,6 +412,10 @@ test('sanitizeDbError strips Drizzle params, database URLs, and PEM keys from er
 test('parseSafeMigrationStatements accepts drizzle/0000_initial.sql and blocks destructive SQL', () => {
   const sql = fs.readFileSync(path.resolve(process.cwd(), 'drizzle', '0000_initial.sql'), 'utf8');
   const statements = parseSafeMigrationStatements(sql);
-  assert.ok(statements.length > 0);
-  assert.ok(statements.every((statement) => !/\b(DROP|TRUNCATE)\b/i.test(statement)));
+  assert.equal(statements.length, 97);
+  assert.throws(() => parseSafeMigrationStatements('DROP TABLE "users";'));
+  assert.throws(() => parseSafeMigrationStatements('TRUNCATE TABLE "plans";'));
+  assert.throws(() => parseSafeMigrationStatements('DELETE FROM "plans";'));
+  assert.throws(() => parseSafeMigrationStatements('INSERT INTO "plans" VALUES (1);'));
 });
+
