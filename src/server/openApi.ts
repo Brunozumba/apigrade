@@ -20,7 +20,7 @@ export interface ParsedOpenApiDocument {
 }
 
 function resolveServerUrl(serverUrl: unknown, specUrl: URL): URL | null {
-  if (typeof serverUrl !== 'string' || !serverUrl.trim()) return null;
+  if (typeof serverUrl !== 'string' || !serverUrl.trim() || /[{}]/.test(serverUrl)) return null;
   try {
     const resolved = new URL(serverUrl, specUrl);
     // Never let a third-party OpenAPI document redirect polling to an unrelated host.
