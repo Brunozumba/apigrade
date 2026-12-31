@@ -9,6 +9,7 @@ import type { HttpMethod } from './src/shared/types.ts';
 import { registerAuthRoutes, getClientIp, getBaseOrigin } from './src/server/authRoutes.ts';
 import { registerBetterAuthRoutes, isBetterAuthConfigured } from './src/server/betterAuth.ts';
 import { registerWorkspaceRoutes } from './src/server/workspaceRoutes.ts';
+import { registerIntegrationsRoutes } from './src/server/integrationsRoutes.ts';
 import { registerAdminRoutes } from './src/server/adminRoutes.ts';
 import { checkDatabaseHealth, recordConsentInNeon } from './src/db/index.ts';
 import {
@@ -987,6 +988,7 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
   registerBetterAuthRoutes(app);
   registerAuthRoutes(app);
   registerWorkspaceRoutes(app);
+  registerIntegrationsRoutes(app);
   registerAdminRoutes(app);
 
   // Safe global error handler (never leaks internal stack traces in production)
