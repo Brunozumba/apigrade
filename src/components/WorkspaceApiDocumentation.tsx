@@ -130,7 +130,7 @@ export const WorkspaceApiDocumentation: React.FC<{
             const method = inbound ? 'POST' : (webhook.method || 'POST');
             const eventList = webhook.subscribedEvents.length ? webhook.subscribedEvents.join(', ') : 'Todos os eventos';
             const headers = Object.keys(webhook.customHeaders || {});
-            const signatureExample = `const timestamp = Math.floor(Date.now() / 1000);\nconst rawBody = JSON.stringify(payload);\nconst digest = createHmac('sha256', process.env.APIGRADE_WEBHOOK_SECRET)\n  .update(timestamp + "." + rawBody)\n  .digest('hex');\nconst signature = \`t=\${timestamp},v1=\${digest}\`;`;
+            const signatureExample = `import { createHmac } from 'node:crypto';\n\nconst timestamp = Math.floor(Date.now() / 1000);\nconst rawBody = JSON.stringify(payload);\nconst digest = createHmac('sha256', process.env.APIGRADE_WEBHOOK_SECRET)\n  .update(timestamp + "." + rawBody)\n  .digest('hex');\nconst signature = \`t=\${timestamp},v1=\${digest}\`;`;
             return (
               <details key={webhook.id} className="rounded-xl border border-slate-200 bg-white p-4">
                 <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2">
