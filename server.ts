@@ -418,7 +418,7 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       await store.flush();
       res.json({ ok: true, summary });
     } catch (error) {
-      logger.error('Cron tick failed', { error: error instanceof Error ? error.message : 'unknown' });
+      logger.error('Cron tick failed', { errorCategory: 'cron_tick_failed', meta: { error: error instanceof Error ? error.message : 'unknown' } });
       res.status(500).json({ ok: false, error: 'Falha ao processar tarefas agendadas.' });
     } finally {
       cronInFlight = false;
