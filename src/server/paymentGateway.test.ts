@@ -392,3 +392,65 @@ test('AppyPay fallback is used after a definitive MoMenu API-key rejection, not 
   assert.equal(result.payment.status, 'pending');
   assert.equal(fallbackCalls, 2);
 });
+
+
+test('AppyPay webhook is deduplicated and final status is confirmed by a second GET request', async () => {
+  resetEnv();
+  resetPaymentProvidersForTests();
+  process.env.PAYMENT_PROVIDER_CODE = 'appypay';
+  process.env.APPYPAY_CLIENT_ID = 'appy-webhook-client';
+  process.env.APPYPAY_CLIENT_SECRET = 'appy-webhook-secret';
+  process.env.APPYPAY_GPO_API_KEY = 'appy-webhook-gpo-key';
+  process.env.APPYPAY_WEBHOOK_USERNAME = 'paguei-webhook';
+  process.env.APPYPAY_WEBHOOK_PASSWORD = 'paguei-webhook-password';
+  const urls: string[] = [];
+  const fetcher: typeof fetch = async (url, init) => {
+    const target = String(url);
+    urls.push(target);
+    if (target.includes('/oauth2/token')) {
+      return new Response(JSON.stringify({ access_token: 'appy-webhook-token', expires_in: 3600 }), { status: 200 });
+    }
+    if (target.endsWith('/v2.0/charges')) {
+      return new Response(JSON.stringify({
+        id: 'appy-webhook-charge-id',
+        responseStatus: { successful: true, status: 'Success', code: 101, source: 'GPO' },
+      }), { status: 200 });
+    }
+    if (target.includes('/v2.0/charges/')) {
+      return new Response(JSON.stringify({
+        merchantTransactionId: target.split('/').pop(),
+        amount: 2500,
+        responseStatus: {
+          successful: true,
+          status: 'Success',
+          code: 100,
+          source: 'GPO',
+          message: 'Payment completed',
+        },
+      }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  registerPaymentProvider(() => new AppyPayPaymentProviderAdapter(fetcher), 'appypay');
+  const created = await createGatewayPayment(input({ idempotencyKey: 'idem-appy-webhook' }));
+  assert.equal(created.payment.status, 'pending');
+  const merchantTransactionId = String(created.payment.providerTransactionId);
+  const rawBody = JSON.stringify({
+    id: 'appy-event-001',
+    merchantTransactionId,
+    amount: 2500,
+    reference: { entity: '00348', referenceNumber: '123456789' },
+    responseStatus: { successful: true, status: 'Success', code: 100, source: 'GPO' },
+  });
+  const authorization = `Basic ${Buffer.from('paguei-webhook:paguei-webhook-password').toString('base64')}`;
+  const accepted = await processProviderWebhook('appypay', { authorization, 'x-webhook-id': 'appy-event-001' }, rawBody);
+  assert.equal(accepted.received, true);
+  assert.equal(accepted.matched, true);
+  const duplicate = await processProviderWebhook('appypay', { authorization, 'x-webhook-id': 'appy-event-001' }, rawBody);
+  assert.equal(duplicate.duplicate, true);
+  const reconciled = await reconcileGatewayPayment('int_paguei_test', String(created.payment.id));
+  assert.equal(reconciled.status, 'succeeded');
+  assert.equal(reconciled.entityCode, '00348');
+  assert.equal(reconciled.referenceNumber, '123456789');
+  assert.ok(urls.some(url => url.endsWith(`/v2.0/charges/${merchantTransactionId}`)));
+});
