@@ -250,6 +250,15 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
       if (result.suggestedEvents.length > 0) setPollingEventName(result.suggestedEvents[0]);
 
       if (!editingId && createMode === 'external') {
+        const normalizedSource = new URL(detectedUrl).toString().replace(/\\/+$/, '');
+        const duplicate = primaryApis.find((api) => {
+          try { return new URL(api.baseUrl).toString().replace(/\\/+$/, '') === normalizedSource; }
+          catch { return false; }
+        });
+        if (duplicate) {
+          setFormError(`Esta origem já está ligada ao ApiGrade através de "${duplicate.name}". Abra essa API para gerir os endpoints e webhooks existentes.`);
+          return;
+        }
         if (result.authRequired || result.auth === 'unknown') {
           setFormError('A origem exige autenticação ou não foi possível identificá-la. Introduza a credencial verdadeira e guarde a API; o ApiGrade não inventa credenciais.');
           return;
