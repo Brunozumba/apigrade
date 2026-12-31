@@ -189,6 +189,21 @@ function detectSignatureAndAuth(
   };
 }
 
+async function fetchDiscoveryProbe(url: string, init: RequestInit, requireHttps: boolean): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await safeExternalFetch(url, init, { requireHttps, maxRedirects: 2 });
+      if (![429, 500, 502, 503, 504].includes(response.status) || attempt === 2) return response;
+      await new Promise((resolve) => setTimeout(resolve, 200 * (2 ** attempt)));
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 200 * (2 ** attempt)));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Falha de rede após tentativas automáticas.');
+}
+
 async function discoverOpenApi(rawUrl: string, requireHttps: boolean): Promise<{
   specUrl: string;
   title: string;
@@ -200,22 +215,18 @@ async function discoverOpenApi(rawUrl: string, requireHttps: boolean): Promise<{
   const basePath = source.pathname.replace(/\\/+$/, '');
   const candidates = [
     `${source.origin}${basePath}/openapi.json`,
-    `${source.origin}${basePath}/swagger.json`,
-    `${source.origin}${basePath}/api-docs`,
-    `${source.origin}${basePath}/v3/api-docs`,
     `${source.origin}/openapi.json`,
     `${source.origin}/swagger.json`,
-    `${source.origin}/api-docs`,
     `${source.origin}/v3/api-docs`,
-    `${source.origin}/api/openapi.json`,
+    `${source.origin}/api-docs`,
   ];
-  for (const candidate of [...new Set(candidates)].slice(0, 9)) {
+  for (const candidate of [...new Set(candidates)].slice(0, 5)) {
     try {
-      const response = await safeExternalFetch(candidate, {
+      const response = await fetchDiscoveryProbe(candidate, {
         method: 'GET',
         headers: { Accept: 'application/json', 'User-Agent': 'ApiGrade-OpenAPI-Discovery/1.0' },
-        signal: AbortSignal.timeout(2500),
-      }, { requireHttps, maxRedirects: 2 });
+        signal: AbortSignal.timeout(1800),
+      }, requireHttps);
       if (!response.ok) continue;
       const contentLength = Number(response.headers.get('content-length') || 0);
       if (contentLength > 1_000_000) continue;
@@ -277,14 +288,14 @@ export async function inspectExternalEndpoint(
   // Step 1: Fast passive OPTIONS probe to read Allow / CORS headers
   try {
     probeMethodsTried.push('OPTIONS');
-    const optRes = await safeExternalFetch(
+    const optRes = await fetchDiscoveryProbe(
       urlCheck.url.toString(),
       {
         method: 'OPTIONS',
         headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-AutoDiscovery/2.0' },
         signal: AbortSignal.timeout(4000),
       },
-      { requireHttps }
+      requireHttps
     );
     bestResponse = optRes;
     captureMethods(optRes);
@@ -295,7 +306,7 @@ export async function inspectExternalEndpoint(
   // Step 2: Fast GET probe to detect real Content-Type, JSON shape, Auth challenge (401/403), and Rate Limits
   try {
     probeMethodsTried.push('GET');
-    const getRes = await safeExternalFetch(
+    const getRes = await fetchDiscoveryProbe(
       urlCheck.url.toString(),
       {
         method: 'GET',
@@ -329,14 +340,14 @@ export async function inspectExternalEndpoint(
   if (!bestResponse || bestResponse.status === 405) {
     try {
       probeMethodsTried.push('HEAD');
-      const headRes = await safeExternalFetch(
+      const headRes = await fetchDiscoveryProbe(
         urlCheck.url.toString(),
         {
           method: 'HEAD',
           headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-AutoDiscovery/2.0' },
           signal: AbortSignal.timeout(3500),
         },
-        { requireHttps }
+        requireHttps
       );
       captureMethods(headRes);
       if (!bestResponse) {
