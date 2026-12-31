@@ -212,7 +212,7 @@ async function discoverOpenApi(rawUrl: string, requireHttps: boolean): Promise<{
   pollingUrl: string | null;
 } | null> {
   const source = new URL(rawUrl);
-  const basePath = source.pathname.replace(/\\/+$/, '');
+  const basePath = source.pathname.replace(/\/+$/, '');
   const candidates = [
     `${source.origin}${basePath}/openapi.json`,
     `${source.origin}/openapi.json`,
