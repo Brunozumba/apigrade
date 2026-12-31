@@ -336,6 +336,10 @@ export function registerIntegrationsRoutes(app: Express): void {
     if (!current || current.status !== 'active') return res.status(404).json({ error: 'Integração activa não encontrada.' });
 
     const now = new Date();
+    await db.update(schema.integrationPairingCodes).set({ status: 'expired' }).where(and(
+      eq(schema.integrationPairingCodes.status, 'pending'),
+      lte(schema.integrationPairingCodes.expiresAt, now)
+    ));
     await db.update(schema.integrationPairingCodes).set({ status: 'revoked' }).where(and(
       eq(schema.integrationPairingCodes.integrationId, current.id),
       eq(schema.integrationPairingCodes.status, 'pending')
