@@ -902,6 +902,11 @@ export async function runPollingForPrimaryApi(primary: PrimaryApiInternal): Prom
   pollingInFlight.add(primary.id);
   try {
     return await runPollingForPrimaryApiUnlocked(primary);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Falha inesperada durante a consulta automática.';
+    markPollingFailure(primary, message);
+    store.save();
+    return { ok: false, changed: false, httpStatus: 0, latencyMs: 0, dispatchedCount: 0, error: message };
   } finally {
     pollingInFlight.delete(primary.id);
   }
