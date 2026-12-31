@@ -1276,5 +1276,95 @@ test('POST /api/primary-apis/:id/generate-secondary and DELETE flush state immed
   await Promise.all([store.flush(), store.flush(), store.flush()]);
 });
 
+test('GET /api/analytics returns real tenant-scoped statistics, 24h hourly distribution, status breakdown, and timestamped activity', async () => {
+  // Unauthenticated rejected
+  const unauth = await reqJson('/api/analytics?range=7d');
+  assert.equal(unauth.status, 401);
+
+  const login = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'apitest-owner@test.apigrade.local', password: 'TestPassword!2026' },
+  });
+  assert.equal(login.status, 200);
+  const cookie = cookiePair(login.setCookies, 'apigrade_session');
+
+  const res = await reqJson('/api/analytics?range=24h', { cookie });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.range, '24h');
+  assert.ok(res.data.generatedAt);
+  assert.ok(res.data.summary.totalOps >= 1);
+  assert.equal(res.data.hourlyDistribution.length, 24);
+  assert.equal(Array.isArray(res.data.timeline), true);
+  assert.equal(res.data.statusBreakdown.length, 5);
+  assert.equal(Array.isArray(res.data.byApi), true);
+  assert.equal(Array.isArray(res.data.byWebhook), true);
+  assert.equal(Array.isArray(res.data.byEvent), true);
+  assert.ok(Array.isArray(res.data.recentActivity) && res.data.recentActivity.length >= 1);
+  assert.ok(typeof res.data.recentActivity[0].timestamp === 'string');
+
+  // Another user must NOT see apitest-owner's records
+  const otherLogin = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'apitest-other@test.apigrade.local', password: 'TestPassword!2026' },
+  });
+  const otherCookie = cookiePair(otherLogin.setCookies, 'apigrade_session');
+  const otherRes = await reqJson('/api/analytics?range=all', { cookie: otherCookie });
+  assert.equal(otherRes.status, 200);
+  assert.equal(otherRes.data.summary.totalOps, 0);
+  assert.equal(otherRes.data.recentActivity.length, 0);
+});
+
+test('PATCH /api/auth/profile persists basic profile and contact fields and validates website URLs', async () => {
+  const login = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'apitest-owner@test.apigrade.local', password: 'TestPassword!2026' },
+  });
+  assert.equal(login.status, 200);
+  const cookie = cookiePair(login.setCookies, 'apigrade_session');
+
+  // Reject invalid website protocol
+  const badUrl = await reqJson('/api/auth/profile', {
+    method: 'PATCH',
+    cookie,
+    body: { website: 'javascript:alert(1)' },
+  });
+  assert.equal(badUrl.status, 400);
+
+  // Save full basic profile & contacts
+  const save = await reqJson('/api/auth/profile', {
+    method: 'PATCH',
+    cookie,
+    body: {
+      fullName: 'Bruno Contacto',
+      phone: '+351 912 345 678',
+      company: 'ApiGrade Labs',
+      jobTitle: 'Fundador',
+      website: 'https://apigrade.example.com',
+      city: 'Lisboa',
+      country: 'Portugal',
+      bio: 'Integração de pagamentos e webhooks.',
+      preferences: { timezone: 'Africa/Luanda' },
+    },
+  });
+  assert.equal(save.status, 200);
+  assert.equal(save.data.user.fullName, 'Bruno Contacto');
+  assert.equal(save.data.user.phone, '+351 912 345 678');
+  assert.equal(save.data.user.company, 'ApiGrade Labs');
+  assert.equal(save.data.user.jobTitle, 'Fundador');
+  assert.equal(save.data.user.website, 'https://apigrade.example.com/');
+  assert.equal(save.data.user.city, 'Lisboa');
+  assert.equal(save.data.user.country, 'Portugal');
+  assert.equal(save.data.user.bio, 'Integração de pagamentos e webhooks.');
+  assert.equal(save.data.user.preferences.timezone, 'Africa/Luanda');
+
+  // Verify persisted across GET /api/auth/me
+  const me = await reqJson('/api/auth/me', { cookie });
+  assert.equal(me.status, 200);
+  assert.equal(me.data.user.phone, '+351 912 345 678');
+  assert.equal(me.data.user.company, 'ApiGrade Labs');
+});
+
+
+
 
 

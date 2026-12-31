@@ -410,7 +410,7 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleCopy(item.plainApiKey)}
-                      className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 rounded text-white flex items-center gap-1"
+                      className="px-2.5 py-1 bg-slate-700 hover:bg-slate-600 rounded text-white flex items-center gap-1"
                     >
                       {copiedValue === item.plainApiKey ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                       <span>{copiedValue === item.plainApiKey ? 'Copiado' : 'Copiar Key'}</span>
@@ -419,7 +419,7 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleCopy(item.plainWebhookSecret!)}
-                        className="px-2.5 py-1 bg-indigo-700 hover:bg-indigo-600 rounded text-white flex items-center gap-1"
+                        className="px-2.5 py-1 bg-slate-700 hover:bg-slate-600 rounded text-white flex items-center gap-1"
                       >
                         {copiedValue === item.plainWebhookSecret ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                         <span>{copiedValue === item.plainWebhookSecret ? 'Copiado' : 'Segredo WH'}</span>

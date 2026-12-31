@@ -600,18 +600,18 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
           <button
             type="button"
             onClick={() => openCreateModal('managed')}
-            className="px-4 py-2 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="px-4 py-2 text-xs font-medium text-white bg-[#0F172A] hover:bg-slate-800 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>Criar API aqui (Verde)</span>
+            <span>Criar API aqui</span>
           </button>
           <button
             type="button"
             onClick={() => openCreateModal('external')}
-            className="px-4 py-2 text-xs font-medium text-white bg-violet-600 hover:bg-violet-700 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="px-4 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Globe className="w-4 h-4" />
-            <span>Ligar API de outro app (Roxa)</span>
+            <span>Ligar API de outro app</span>
           </button>
         </div>
       </div>
@@ -934,7 +934,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('webhooks')}
-                className="px-3.5 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg cursor-pointer"
+                className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#0F172A] hover:bg-slate-800 rounded-lg cursor-pointer"
               >
                 Abrir Webhooks
               </button>
@@ -948,7 +948,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
             <button
               type="button"
               onClick={() => openCreateModal('external')}
-              className="px-3.5 py-1.5 text-xs font-medium text-white bg-violet-600 hover:bg-violet-700 rounded-lg cursor-pointer"
+              className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#0F172A] hover:bg-slate-800 rounded-lg cursor-pointer"
             >
               Ligar App Externo
             </button>
@@ -961,7 +961,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
             <button
               type="button"
               onClick={() => setIntegrationTab('apis')}
-              className="px-3.5 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
+              className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#0F172A] hover:bg-slate-800 rounded-lg cursor-pointer"
             >
               Configurar nas APIs
             </button>
@@ -975,7 +975,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('docs')}
-                className="px-3.5 py-1.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-lg cursor-pointer"
+                className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#0F172A] hover:bg-slate-800 rounded-lg cursor-pointer"
               >
                 Abrir Guia &amp; Exemplos
               </button>
@@ -1254,7 +1254,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                   <button
                     type="button"
                     onClick={() => openEditModal(api)}
-                    className="px-3 py-1.5 text-xs font-medium bg-amber-700 hover:bg-amber-800 text-white rounded-md shrink-0"
+                    className="px-3 py-1.5 text-xs font-medium bg-[#0F172A] hover:bg-slate-800 text-white rounded-md shrink-0 cursor-pointer"
                   >
                     Actualizar Credenciais
                   </button>

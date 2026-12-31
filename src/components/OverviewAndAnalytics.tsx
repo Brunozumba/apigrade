@@ -178,8 +178,8 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
       number: '1',
       title: t('Criar ou ligar a primeira API', 'Create or connect your first API'),
       desc: t(
-        'Escolha entre criar uma API nova aqui no ApiGrade (verde) ou ligar uma API de outro site/app (roxo).',
-        'Choose between creating an API inside ApiGrade (green) or connecting one from another app (purple).'
+        'Escolha entre criar uma API nova aqui no ApiGrade ou ligar uma API de outro site/app.',
+        'Choose between creating an API inside ApiGrade or connecting one from another app.'
       ),
       actionLabel: hasPrimary ? t('Ver Minhas APIs', 'View My APIs') : t('Começar agora', 'Get started'),
       target: 'primary-apis',
@@ -243,7 +243,7 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
             type="button"
             onClick={handleQuickTest}
             disabled={quickTesting}
-            className="px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-xl transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5" />
             <span>{quickTesting ? t('A verificar...', 'Checking...') : t('Testar se está tudo OK', 'Run health check')}</span>
@@ -454,14 +454,14 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('secondary-apis')}
-              className="px-3 py-1.5 font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
+              className="px-3 py-1.5 font-medium text-white bg-[#0F172A] hover:bg-slate-800 rounded-lg cursor-pointer"
             >
               Gerar mais APIs aqui
             </button>
             <button
               type="button"
               onClick={() => onNavigate('primary-apis')}
-              className="px-3 py-1.5 font-medium text-violet-800 bg-violet-50 border border-violet-200 hover:bg-violet-100 rounded-lg cursor-pointer"
+              className="px-3 py-1.5 font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
             >
               Ligar API de outro app
             </button>
@@ -904,7 +904,7 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('primary-apis')}
-                className="px-4 py-2 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
+                className="px-4 py-2 text-xs font-medium text-white bg-[#0F172A] hover:bg-slate-800 rounded-lg cursor-pointer"
               >
                 {t('Ir para APIs Principais', 'Go to Primary APIs')}
               </button>

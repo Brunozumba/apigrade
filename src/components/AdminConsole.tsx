@@ -13,8 +13,11 @@ import {
   Megaphone,
   FileText,
   Eye,
+  Menu,
+  RefreshCw,
   Trash2,
   MessageSquare,
+  X,
 } from 'lucide-react';
 import type {
   AccountStatus,
@@ -646,6 +649,8 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
 
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [confirmAction, setConfirmAction] = useState<{ title: string; run: () => Promise<void> } | null>(null);
 
   const can = (permission: string): boolean => {
@@ -741,61 +746,136 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
     { id: 'settings', label: 'Configurações Gerais', icon: <Settings className="w-4 h-4" />, permission: 'admin:manage_settings' },
   ];
 
-  return (
-    <div className="min-h-screen bg-[#F8FAFC] flex">
-      {/* Admin Sidebar */}
-      <aside className="w-60 bg-[#0F172A] text-slate-200 flex flex-col justify-between shrink-0 border-r border-slate-800">
-        <div className="p-4 space-y-6">
-          <div className="px-2 pt-1">
-            <div className="font-display text-base font-bold text-white">ApiGrade Admin</div>
-            <div className="text-[11px] text-slate-400 mt-0.5 font-mono uppercase">{admin.role}</div>
-          </div>
-          <nav className="space-y-1">
-            {navItems.filter((item) => can(item.permission)).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg transition-colors text-left ${
-                  tab === item.id
-                    ? 'bg-[#1D4ED8] text-white'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </nav>
-        </div>
+  const activeNav = navItems.find((item) => item.id === tab) ?? navItems[0];
 
-        <div className="p-4 border-t border-slate-800 space-y-2.5 text-xs">
-          <div className="px-1">
-            <LanguageSwitcher variant="dark" compact />
+  const sidebarInner = (
+    <div className="flex flex-col h-full justify-between">
+      <div className="p-4 space-y-5 overflow-y-auto">
+        <div className="flex items-center justify-between px-2 pt-1">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img src="/icon.svg" alt="" className="w-8 h-8 rounded-lg shrink-0" />
+            <div className="min-w-0">
+              <div className="font-display text-base font-bold text-white leading-tight truncate">ApiGrade</div>
+              <div className="text-[11px] text-slate-400 font-mono uppercase truncate">{admin.role}</div>
+            </div>
           </div>
-          <div className="px-2 text-slate-400 truncate">{admin.email}</div>
           <button
             type="button"
-            onClick={onBackToApp}
-            className="w-full px-3 py-1.5 text-left text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg cursor-pointer"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label={t('Fechar menu', 'Close menu')}
+            className="lg:hidden p-1 text-slate-400 hover:text-white cursor-pointer"
           >
-            {t('Ir para Área de Cliente', 'Go to User Workspace')}
-          </button>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="w-full px-3 py-1.5 text-left text-red-300 hover:text-red-200 hover:bg-slate-800 rounded-lg flex items-center gap-2 cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>{t('Terminar Sessão Admin', 'Sign Out Admin')}</span>
+            <X className="w-5 h-5" />
           </button>
         </div>
+        <nav className="space-y-1">
+          {navItems.filter((item) => can(item.permission)).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setTab(item.id);
+                setMobileNavOpen(false);
+              }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-xs font-semibold rounded-xl transition-colors text-left cursor-pointer ${
+                tab === item.id
+                  ? 'bg-[#1D4ED8] text-white shadow-sm'
+                  : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+              }`}
+            >
+              {item.icon}
+              <span className="truncate">{item.label}</span>
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      <div className="p-4 border-t border-slate-800 space-y-2 text-xs bg-slate-950/40">
+        <div className="px-2 text-slate-400 truncate font-medium">{admin.email}</div>
+        <button
+          type="button"
+          onClick={onBackToApp}
+          className="w-full px-3 py-2 text-left text-slate-200 hover:text-white hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+        >
+          {t('Ir para Área de Cliente', 'Go to User Workspace')}
+        </button>
+        <button
+          type="button"
+          onClick={onLogout}
+          className="w-full px-3 py-2 text-left text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 rounded-xl flex items-center gap-2 transition-colors cursor-pointer"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          <span>{t('Terminar Sessão Admin', 'Sign Out Admin')}</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#F5F7FB] flex">
+      {/* Desktop Admin Sidebar */}
+      <aside className="hidden lg:block w-[264px] bg-[#0F172A] text-slate-200 shrink-0 sticky top-0 h-screen border-r border-slate-800">
+        {sidebarInner}
       </aside>
 
-      {/* Main Admin Content */}
-      <main className="flex-1 min-w-0 p-6 lg:p-8 space-y-6">
+      {/* Mobile Admin Drawer */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="w-[272px] bg-[#0F172A] text-slate-200 h-full shadow-2xl">{sidebarInner}</div>
+          <div
+            className="flex-1 bg-slate-900/50 backdrop-blur-[1px]"
+            onClick={() => setMobileNavOpen(false)}
+            aria-hidden="true"
+          />
+        </div>
+      )}
+
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200/90 px-4 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label={t('Abrir menu admin', 'Open admin menu')}
+              className="lg:hidden p-2 text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+              {activeNav.icon}
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-slate-900 truncate leading-tight">
+                {activeNav.label}
+              </div>
+              <div className="text-[11px] text-slate-500 truncate hidden sm:block">
+                {t('Consola Administrativa · Acesso restrito', 'Admin Console · Restricted access')}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => {
+                setRefreshing(true);
+                void loadAll().finally(() => setRefreshing(false));
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-60 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{refreshing ? t('A actualizar...', 'Refreshing...') : t('Actualizar', 'Refresh')}</span>
+            </button>
+            <LanguageSwitcher compact />
+          </div>
+        </header>
+
+        {/* Main Admin Content */}
+        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-[1360px] w-full mx-auto space-y-6">
         {error && (
-          <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+          <div role="alert" className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800">
             {error}
           </div>
         )}
@@ -1771,6 +1851,7 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
           </div>
         )}
       </main>
+      </div>
     </div>
   );
 };

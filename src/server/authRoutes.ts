@@ -778,7 +778,7 @@ export function registerAuthRoutes(app: Express): void {
     res.json({ message: 'Palavra-passe redefinida com sucesso. Todas as sessões anteriores foram terminadas.' });
   });
 
-  // Update profile (strict allowlist: fullName and preferences only)
+  // Update profile (strict allowlist: basic profile, contacts, and preferences only)
   app.patch('/api/auth/profile', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     if (typeof req.body?.fullName === 'string') {
@@ -789,14 +789,53 @@ export function registerAuthRoutes(app: Express): void {
       }
       user.fullName = cleaned;
     }
+    const readText = (val: unknown, maxLen: number): string | undefined => {
+      if (typeof val !== 'string') return undefined;
+      return val.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, maxLen);
+    };
+    const phone = readText(req.body?.phone, 40);
+    if (phone !== undefined) user.phone = phone;
+    const company = readText(req.body?.company, 120);
+    if (company !== undefined) user.company = company;
+    const jobTitle = readText(req.body?.jobTitle, 100);
+    if (jobTitle !== undefined) user.jobTitle = jobTitle;
+    const city = readText(req.body?.city, 80);
+    if (city !== undefined) user.city = city;
+    const country = readText(req.body?.country, 80);
+    if (country !== undefined) user.country = country;
+    const bio = readText(req.body?.bio, 400);
+    if (bio !== undefined) user.bio = bio;
+    if (typeof req.body?.website === 'string') {
+      const rawUrl = req.body.website.trim();
+      if (!rawUrl) {
+        user.website = '';
+      } else {
+        if (rawUrl.length > 200) {
+          res.status(400).json({ error: 'O website não pode ultrapassar 200 caracteres.' });
+          return;
+        }
+        let parsed: URL;
+        try {
+          parsed = new URL(rawUrl);
+        } catch {
+          res.status(400).json({ error: 'Introduza um endereço de website válido (ex.: https://empresa.com).' });
+          return;
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          res.status(400).json({ error: 'O website deve começar por https:// ou http://.' });
+          return;
+        }
+        user.website = parsed.toString();
+      }
+    }
     if (req.body?.preferences && typeof req.body.preferences === 'object') {
       const p = req.body.preferences as Record<string, unknown>;
       if (typeof p.emailAlerts === 'boolean') user.preferences.emailAlerts = p.emailAlerts;
       if (typeof p.webhookFailureAlerts === 'boolean') {
         user.preferences.webhookFailureAlerts = p.webhookFailureAlerts;
       }
-      if (typeof p.timezone === 'string' && p.timezone.length <= 64) {
-        user.preferences.timezone = p.timezone;
+      if (typeof p.timezone === 'string' && p.timezone.trim().length > 0 && p.timezone.length <= 64) {
+        user.preferences.timezone = p.timezone.trim();
       }
     }
     store.save();

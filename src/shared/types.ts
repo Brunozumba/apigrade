@@ -50,6 +50,13 @@ export interface UserPublic {
   fullName: string;
   email: string;
   avatarUrl: string | null;
+  phone?: string;
+  company?: string;
+  jobTitle?: string;
+  website?: string;
+  city?: string;
+  country?: string;
+  bio?: string;
   role: RoleName;
   adminPermissions?: string[];
   isStaff?: boolean;

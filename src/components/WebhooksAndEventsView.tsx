@@ -729,18 +729,18 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
           <button
             type="button"
             onClick={() => openCreateModal('outbound')}
-            className="px-4 py-2 text-xs font-medium text-white bg-violet-600 hover:bg-violet-700 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="px-4 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Globe className="w-4 h-4" />
-            <span>Ligar Webhook de outro app (Roxo)</span>
+            <span>Ligar Webhook de outro app</span>
           </button>
           <button
             type="button"
             onClick={() => openCreateModal('inbound')}
-            className="px-4 py-2 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="px-4 py-2 text-xs font-medium text-white bg-[#0F172A] hover:bg-slate-800 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Sparkles className="w-4 h-4" />
-            <span>Criar Webhook aqui (Verde)</span>
+            <span>Criar Webhook aqui</span>
           </button>
         </div>
       </div>
@@ -2920,7 +2920,7 @@ export const LogsAndDlqView: React.FC<
               type="button"
               disabled={replayingAttemptId === confirmRejectedAttempt.id}
               onClick={() => void handleReplayInbound(confirmRejectedAttempt, true)}
-              className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-medium cursor-pointer"
+              className="px-3 py-1.5 bg-[#0F172A] hover:bg-slate-800 text-white rounded-lg font-medium cursor-pointer"
             >
               {t('Confirmar Reenvio', 'Confirm Replay')}
             </button>

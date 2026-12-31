@@ -351,7 +351,7 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
 
         {/* Right Auth Panel */}
         <section className="lg:col-span-5">
-          <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-sm shadow-slate-900/5">
             {/* Mode Switcher */}
             <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg mb-6" role="tablist">
               <button

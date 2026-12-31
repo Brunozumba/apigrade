@@ -15,7 +15,7 @@ import {
   Radio,
   RefreshCw,
   Server,
-  Shield,
+  User,
   Webhook,
   X,
   Zap,
@@ -38,6 +38,7 @@ import type {
 } from '../shared/types';
 import { apiRequest, ApiError } from '../lib/apiClient';
 import { DashboardOverview } from './OverviewAndAnalytics';
+import { AnalyticsView } from './AnalyticsView';
 import { PrimaryApisView } from './PrimaryApisView';
 import { SecondaryApisView } from './SecondaryApisView';
 import { EventsView, LogsAndDlqView, WebhooksView } from './WebhooksAndEventsView';
@@ -100,9 +101,9 @@ const NAV_GROUPS: Array<{
         hintPt: 'Resumo e atalhos',
         hintEn: 'Summary & shortcuts',
         icon: LayoutDashboard,
-        iconBoxClass: 'bg-blue-500/20 text-blue-300',
-        activeClass: 'bg-blue-600/90 text-white shadow-sm',
-        headerIconClass: 'bg-blue-100 text-blue-700',
+        iconBoxClass: 'bg-slate-800 text-slate-300',
+        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
+        headerIconClass: 'bg-slate-100 text-slate-700',
       },
     ],
   },
@@ -117,9 +118,9 @@ const NAV_GROUPS: Array<{
         hintPt: 'REST, MCP e outros apps',
         hintEn: 'REST, MCP & other apps',
         icon: Server,
-        iconBoxClass: 'bg-emerald-500/20 text-emerald-300',
-        activeClass: 'bg-emerald-600/90 text-white shadow-sm',
-        headerIconClass: 'bg-emerald-100 text-emerald-700',
+        iconBoxClass: 'bg-slate-800 text-slate-300',
+        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
+        headerIconClass: 'bg-slate-100 text-slate-700',
       },
       {
         id: 'secondary-apis',
@@ -128,9 +129,9 @@ const NAV_GROUPS: Array<{
         hintPt: 'Cópias seguras (1–10)',
         hintEn: 'Safe copies (1–10)',
         icon: Layers,
-        iconBoxClass: 'bg-violet-500/20 text-violet-300',
-        activeClass: 'bg-violet-600/90 text-white shadow-sm',
-        headerIconClass: 'bg-violet-100 text-violet-700',
+        iconBoxClass: 'bg-slate-800 text-slate-300',
+        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
+        headerIconClass: 'bg-slate-100 text-slate-700',
       },
       {
         id: 'webhooks',
@@ -139,9 +140,9 @@ const NAV_GROUPS: Array<{
         hintPt: 'Avisos automáticos',
         hintEn: 'Automatic alerts',
         icon: Webhook,
-        iconBoxClass: 'bg-sky-500/20 text-sky-300',
-        activeClass: 'bg-sky-600/90 text-white shadow-sm',
-        headerIconClass: 'bg-sky-100 text-sky-700',
+        iconBoxClass: 'bg-slate-800 text-slate-300',
+        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
+        headerIconClass: 'bg-slate-100 text-slate-700',
       },
       {
         id: 'events',
@@ -150,9 +151,9 @@ const NAV_GROUPS: Array<{
         hintPt: 'Tipos de aviso',
         hintEn: 'Alert types',
         icon: Zap,
-        iconBoxClass: 'bg-amber-500/20 text-amber-300',
-        activeClass: 'bg-amber-600/90 text-white shadow-sm',
-        headerIconClass: 'bg-amber-100 text-amber-700',
+        iconBoxClass: 'bg-slate-800 text-slate-300',
+        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
+        headerIconClass: 'bg-slate-100 text-slate-700',
       },
       {
         id: 'api-keys',
@@ -161,9 +162,9 @@ const NAV_GROUPS: Array<{
         hintPt: 'Senhas das suas APIs',
         hintEn: 'Passwords for APIs',
         icon: KeyRound,
-        iconBoxClass: 'bg-rose-500/20 text-rose-300',
-        activeClass: 'bg-rose-600/90 text-white shadow-sm',
-        headerIconClass: 'bg-rose-100 text-rose-700',
+        iconBoxClass: 'bg-slate-800 text-slate-300',
+        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
+        headerIconClass: 'bg-slate-100 text-slate-700',
       },
     ],
   },
@@ -178,9 +179,9 @@ const NAV_GROUPS: Array<{
         hintPt: 'Ver o que chegou',
         hintEn: 'Inspect activity',
         icon: FileText,
-        iconBoxClass: 'bg-orange-500/20 text-orange-300',
-        activeClass: 'bg-orange-600/90 text-white shadow-sm',
-        headerIconClass: 'bg-orange-100 text-orange-700',
+        iconBoxClass: 'bg-slate-800 text-slate-300',
+        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
+        headerIconClass: 'bg-slate-100 text-slate-700',
       },
       {
         id: 'stats',
@@ -189,9 +190,9 @@ const NAV_GROUPS: Array<{
         hintPt: 'Gráficos e rapidez',
         hintEn: 'Charts & speed',
         icon: BarChart3,
-        iconBoxClass: 'bg-teal-500/20 text-teal-300',
-        activeClass: 'bg-teal-600/90 text-white shadow-sm',
-        headerIconClass: 'bg-teal-100 text-teal-700',
+        iconBoxClass: 'bg-slate-800 text-slate-300',
+        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
+        headerIconClass: 'bg-slate-100 text-slate-700',
       },
     ],
   },
@@ -206,9 +207,9 @@ const NAV_GROUPS: Array<{
         hintPt: 'Como usar passo a passo',
         hintEn: 'Step-by-step guide',
         icon: BookOpen,
-        iconBoxClass: 'bg-lime-500/20 text-lime-300',
-        activeClass: 'bg-lime-600/90 text-white shadow-sm',
-        headerIconClass: 'bg-lime-100 text-lime-700',
+        iconBoxClass: 'bg-slate-800 text-slate-300',
+        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
+        headerIconClass: 'bg-slate-100 text-slate-700',
       },
       {
         id: 'billing',
@@ -217,20 +218,20 @@ const NAV_GROUPS: Array<{
         hintPt: 'O que está incluído',
         hintEn: 'What is included',
         icon: CreditCard,
-        iconBoxClass: 'bg-yellow-500/20 text-yellow-300',
-        activeClass: 'bg-yellow-600/90 text-white shadow-sm',
-        headerIconClass: 'bg-yellow-100 text-yellow-700',
+        iconBoxClass: 'bg-slate-800 text-slate-300',
+        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
+        headerIconClass: 'bg-slate-100 text-slate-700',
       },
       {
         id: 'profile',
-        labelPt: 'Perfil e Segurança',
-        labelEn: 'Profile & Security',
-        hintPt: 'Dados e palavra-passe',
-        hintEn: 'Account & password',
-        icon: Shield,
-        iconBoxClass: 'bg-slate-500/30 text-slate-200',
-        activeClass: 'bg-slate-700 text-white shadow-sm',
-        headerIconClass: 'bg-slate-200 text-slate-700',
+        labelPt: 'Meu Perfil',
+        labelEn: 'My Profile',
+        hintPt: 'Dados básicos e contactos',
+        hintEn: 'Basic info & contacts',
+        icon: User,
+        iconBoxClass: 'bg-slate-800 text-slate-300',
+        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
+        headerIconClass: 'bg-slate-100 text-slate-700',
       },
       {
         id: 'support',
@@ -239,9 +240,9 @@ const NAV_GROUPS: Array<{
         hintPt: 'Falar connosco',
         hintEn: 'Contact our team',
         icon: HelpCircle,
-        iconBoxClass: 'bg-fuchsia-500/20 text-fuchsia-300',
-        activeClass: 'bg-fuchsia-600/90 text-white shadow-sm',
-        headerIconClass: 'bg-fuchsia-100 text-fuchsia-700',
+        iconBoxClass: 'bg-slate-800 text-slate-300',
+        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
+        headerIconClass: 'bg-slate-100 text-slate-700',
       },
     ],
   },
@@ -398,9 +399,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
       <div className="p-4 space-y-5 overflow-y-auto">
         <div className="flex items-center justify-between px-1">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-500 to-blue-600 flex items-center justify-center text-white font-display font-bold text-sm shrink-0">
-              A
-            </div>
+            <img src="/icon.svg" alt="" className="w-8 h-8 rounded-lg shrink-0" />
             <div className="min-w-0">
               <span className="font-display text-base font-bold tracking-tight text-white block leading-tight">
                 ApiGrade
@@ -545,7 +544,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
       {/* Main Viewport */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Contextual Header */}
-        <header className="h-16 bg-white border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
+        <header className="h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200/90 px-4 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -607,7 +606,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1320px] w-full mx-auto">
           {refreshError && (
             <div className="mb-5 p-3.5 bg-red-50 border border-red-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs text-red-900">
               <span>{refreshError}</span>
@@ -647,14 +646,14 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
                   setLogsInitialSubTab('alerts');
                   setActiveTab('logs');
                 }}
-                className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-medium rounded-lg whitespace-nowrap cursor-pointer"
+                className="px-3.5 py-1.5 bg-[#0F172A] hover:bg-slate-800 text-white font-medium rounded-lg whitespace-nowrap cursor-pointer"
               >
                 {t('Ver o que aconteceu', 'Open alerts')}
               </button>
             </div>
           )}
 
-          {(activeTab === 'dashboard' || activeTab === 'stats') && (
+          {activeTab === 'dashboard' && (
             <DashboardOverview
               metrics={metrics}
               primaryApis={primaryApis}
@@ -668,6 +667,8 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
               onNavigate={(tab) => setActiveTab(tab as NavTab)}
             />
           )}
+
+          {activeTab === 'stats' && <AnalyticsView />}
 
           {(activeTab === 'primary-apis' || activeTab === 'integrations') && (
             <PrimaryApisView

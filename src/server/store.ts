@@ -43,6 +43,13 @@ export interface UserInternal {
   email: string;
   passwordHash: string;
   avatarUrl: string | null;
+  phone?: string;
+  company?: string;
+  jobTitle?: string;
+  website?: string;
+  city?: string;
+  country?: string;
+  bio?: string;
   role: RoleName;
   adminPermissions?: string[];
   isStaff?: boolean;
@@ -1250,6 +1257,13 @@ class ApiGradeStore {
       fullName: u.fullName,
       email: u.email,
       avatarUrl: u.avatarUrl,
+      phone: u.phone ?? '',
+      company: u.company ?? '',
+      jobTitle: u.jobTitle ?? '',
+      website: u.website ?? '',
+      city: u.city ?? '',
+      country: u.country ?? '',
+      bio: u.bio ?? '',
       role: u.role,
       adminPermissions: u.adminPermissions ? [...u.adminPermissions] : undefined,
       isStaff: Boolean(u.isStaff),

@@ -324,6 +324,460 @@ export function registerWorkspaceRoutes(app: Express): void {
     res.json({ metrics });
   });
 
+  // Real, tenant-scoped Analytics & Statistics endpoint with exact date/hour breakdowns
+  app.get('/api/analytics', requireUserAuth, (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    const rawRange = String(req.query.range ?? '7d').trim();
+    const range: '24h' | '7d' | '30d' | 'all' =
+      rawRange === '24h' || rawRange === '7d' || rawRange === '30d' || rawRange === 'all'
+        ? rawRange
+        : '7d';
+
+    const nowMs = Date.now();
+    let startMs = 0;
+    let endMs = nowMs;
+
+    const dateFromRaw = typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : '';
+    const dateToRaw = typeof req.query.dateTo === 'string' ? req.query.dateTo.trim() : '';
+    const customFrom = dateFromRaw ? Date.parse(`${dateFromRaw}T00:00:00.000Z`) : NaN;
+    const customTo = dateToRaw ? Date.parse(`${dateToRaw}T23:59:59.999Z`) : NaN;
+
+    if (Number.isFinite(customFrom)) {
+      startMs = customFrom;
+      endMs = Number.isFinite(customTo) ? customTo : nowMs;
+    } else if (range === '24h') {
+      startMs = nowMs - 24 * 3_600_000;
+    } else if (range === '7d') {
+      startMs = nowMs - 7 * 86_400_000;
+    } else if (range === '30d') {
+      startMs = nowMs - 30 * 86_400_000;
+    } else {
+      startMs = 0;
+    }
+
+    const inWindow = (iso: string | undefined | null): boolean => {
+      if (!iso) return false;
+      const t = Date.parse(iso);
+      if (!Number.isFinite(t)) return false;
+      return t >= startMs && t <= endMs;
+    };
+
+    const primaries = store.state.primaryApis.filter((p) => p.ownerId === uid);
+    const secondaries = store.state.secondaryApis.filter((s) => s.ownerId === uid);
+    const webhooks = store.state.webhooks.filter((w) => w.ownerId === uid);
+    const primaryMap = new Map(primaries.map((p) => [p.id, p]));
+    const secondaryMap = new Map(secondaries.map((s) => [s.id, s]));
+    const webhookMap = new Map(webhooks.map((w) => [w.id, w]));
+
+    const requests = store.state.requestLogs.filter((r) => r.ownerId === uid && inWindow(r.createdAt));
+    const deliveries = store.state.deliveryLogs.filter((d) => d.ownerId === uid && inWindow(d.createdAt));
+    const inbound = (store.state.inboundWebhookAttempts ?? []).filter(
+      (a) => a.ownerId === uid && inWindow(a.createdAt)
+    );
+
+    // Core separated counts
+    const apiOk = requests.filter((r) => r.httpStatus >= 200 && r.httpStatus < 400).length;
+    const apiFailed = requests.length - apiOk;
+    const inboundAccepted = inbound.filter((a) => a.outcome === 'accepted').length;
+    const inboundDeduplicated = inbound.filter((a) => a.outcome === 'deduplicated').length;
+    const inboundRejected = inbound.filter((a) => a.outcome === 'rejected').length;
+    const deliveriesOk = deliveries.filter((d) => d.status === 'delivered').length;
+    const deliveriesRetrying = deliveries.filter((d) => d.status === 'retrying').length;
+    const deliveriesDlq = deliveries.filter((d) => d.status === 'dead_letter').length;
+    const retryAttemptsTotal = deliveries.reduce(
+      (sum, d) => sum + Math.max(0, (d.attempts || 1) - 1),
+      0
+    );
+
+    const totalOps = requests.length + deliveries.length + inbound.length;
+    const totalSuccessOps = apiOk + deliveriesOk + inboundAccepted + inboundDeduplicated;
+    const successRate =
+      totalOps > 0 ? Math.round((totalSuccessOps / totalOps) * 1000) / 10 : 0;
+
+    // Real latency percentiles
+    const latencies = [
+      ...requests.map((r) => r.latencyMs),
+      ...deliveries.map((d) => d.latencyMs),
+      ...inbound.map((a) => a.latencyMs),
+    ]
+      .filter((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0)
+      .sort((a, b) => a - b);
+
+    const pct = (p: number): number => {
+      if (!latencies.length) return 0;
+      const idx = Math.min(latencies.length - 1, Math.max(0, Math.ceil((p / 100) * latencies.length) - 1));
+      return Math.round(latencies[idx]);
+    };
+    const avgLatencyMs = latencies.length
+      ? Math.round(latencies.reduce((s, v) => s + v, 0) / latencies.length)
+      : 0;
+
+    // Timeline series (hourly for 24h, daily for 7d/30d/all)
+    const isHourly = !Number.isFinite(customFrom) && range === '24h';
+    const timelineMap = new Map<
+      string,
+      { label: string; sortKey: number; requests: number; inbound: number; delivered: number; failed: number }
+    >();
+
+    const formatHourKey = (d: Date) => {
+      const dd = String(d.getDate()).padStart(2, '0');
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const hh = String(d.getHours()).padStart(2, '0');
+      return { key: `${d.getFullYear()}-${mm}-${dd}-${hh}`, label: `${hh}:00` };
+    };
+    const formatDayKey = (d: Date) => {
+      const dd = String(d.getDate()).padStart(2, '0');
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      return { key: `${d.getFullYear()}-${mm}-${dd}`, label: `${dd}/${mm}` };
+    };
+
+    if (isHourly) {
+      for (let i = 23; i >= 0; i--) {
+        const dt = new Date(nowMs - i * 3_600_000);
+        const { key, label } = formatHourKey(dt);
+        timelineMap.set(key, { label, sortKey: dt.getTime(), requests: 0, inbound: 0, delivered: 0, failed: 0 });
+      }
+    } else if (!Number.isFinite(customFrom) && (range === '7d' || range === '30d')) {
+      const days = range === '7d' ? 7 : 30;
+      for (let i = days - 1; i >= 0; i--) {
+        const dt = new Date(nowMs - i * 86_400_000);
+        const { key, label } = formatDayKey(dt);
+        timelineMap.set(key, { label, sortKey: dt.getTime(), requests: 0, inbound: 0, delivered: 0, failed: 0 });
+      }
+    }
+
+    const ensureBucket = (iso: string) => {
+      const dt = new Date(iso);
+      const { key, label } = isHourly ? formatHourKey(dt) : formatDayKey(dt);
+      let b = timelineMap.get(key);
+      if (!b) {
+        b = { label, sortKey: dt.getTime(), requests: 0, inbound: 0, delivered: 0, failed: 0 };
+        timelineMap.set(key, b);
+      }
+      return b;
+    };
+
+    for (const r of requests) {
+      const b = ensureBucket(r.createdAt);
+      b.requests += 1;
+      if (r.httpStatus >= 400 || r.httpStatus === 0) b.failed += 1;
+    }
+    for (const a of inbound) {
+      const b = ensureBucket(a.createdAt);
+      b.inbound += 1;
+      if (a.outcome === 'rejected') b.failed += 1;
+    }
+    for (const d of deliveries) {
+      const b = ensureBucket(d.createdAt);
+      if (d.status === 'delivered') b.delivered += 1;
+      else b.failed += 1;
+    }
+
+    const timeline = Array.from(timelineMap.values()).sort((a, b) => a.sortKey - b.sortKey);
+
+    // Hourly distribution 00h..23h (real time-of-day usage pattern)
+    const hourlyDistribution = Array.from({ length: 24 }, (_, hour) => ({
+      hour: `${String(hour).padStart(2, '0')}h`,
+      hourNum: hour,
+      requests: 0,
+      events: 0,
+      failed: 0,
+      total: 0,
+    }));
+
+    for (const r of requests) {
+      const h = new Date(r.createdAt).getHours();
+      hourlyDistribution[h].requests += 1;
+      hourlyDistribution[h].total += 1;
+      if (r.httpStatus >= 400 || r.httpStatus === 0) hourlyDistribution[h].failed += 1;
+    }
+    for (const a of inbound) {
+      const h = new Date(a.createdAt).getHours();
+      hourlyDistribution[h].events += 1;
+      hourlyDistribution[h].total += 1;
+      if (a.outcome === 'rejected') hourlyDistribution[h].failed += 1;
+    }
+    for (const d of deliveries) {
+      const h = new Date(d.createdAt).getHours();
+      hourlyDistribution[h].events += 1;
+      hourlyDistribution[h].total += 1;
+      if (d.status !== 'delivered') hourlyDistribution[h].failed += 1;
+    }
+
+    let peakHour: { hour: string; total: number } | null = null;
+    for (const slot of hourlyDistribution) {
+      if (slot.total > 0 && (!peakHour || slot.total > peakHour.total)) {
+        peakHour = { hour: slot.hour, total: slot.total };
+      }
+    }
+
+    // HTTP status breakdown
+    const statusBuckets = { '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0, erro: 0 };
+    const countStatus = (code: number) => {
+      if (code >= 200 && code < 300) statusBuckets['2xx'] += 1;
+      else if (code >= 300 && code < 400) statusBuckets['3xx'] += 1;
+      else if (code >= 400 && code < 500) statusBuckets['4xx'] += 1;
+      else if (code >= 500) statusBuckets['5xx'] += 1;
+      else statusBuckets.erro += 1;
+    };
+    for (const r of requests) countStatus(r.httpStatus);
+    for (const d of deliveries) countStatus(d.httpStatus);
+    for (const a of inbound) countStatus(a.httpStatus);
+    const statusBreakdown = [
+      { label: '2xx (Sucesso)', code: '2xx', count: statusBuckets['2xx'] },
+      { label: '3xx (Redirect)', code: '3xx', count: statusBuckets['3xx'] },
+      { label: '4xx (Cliente)', code: '4xx', count: statusBuckets['4xx'] },
+      { label: '5xx (Servidor)', code: '5xx', count: statusBuckets['5xx'] },
+      { label: 'Timeout / Erro', code: 'erro', count: statusBuckets.erro },
+    ];
+
+    // Per-API performance
+    const apiStatsMap = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        origin: 'managed' | 'external';
+        accentColor: string | null;
+        requests: number;
+        success: number;
+        failed: number;
+        latencySum: number;
+        lastAt: string | null;
+      }
+    >();
+    for (const p of primaries) {
+      apiStatsMap.set(p.id, {
+        id: p.id,
+        name: p.name,
+        origin: p.isManaged ? 'managed' : 'external',
+        accentColor: p.accentColor ?? null,
+        requests: 0,
+        success: 0,
+        failed: 0,
+        latencySum: 0,
+        lastAt: null,
+      });
+    }
+    for (const r of requests) {
+      const existing = apiStatsMap.get(r.primaryApiId);
+      if (!existing) continue;
+      existing.requests += 1;
+      if (r.httpStatus >= 200 && r.httpStatus < 400) existing.success += 1;
+      else existing.failed += 1;
+      existing.latencySum += r.latencyMs || 0;
+      if (!existing.lastAt || r.createdAt > existing.lastAt) existing.lastAt = r.createdAt;
+    }
+    const byApi = Array.from(apiStatsMap.values())
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        origin: item.origin,
+        accentColor: item.accentColor,
+        requests: item.requests,
+        success: item.success,
+        failed: item.failed,
+        successRate: item.requests > 0 ? Math.round((item.success / item.requests) * 1000) / 10 : 0,
+        avgLatencyMs: item.requests > 0 ? Math.round(item.latencySum / item.requests) : 0,
+        lastAt: item.lastAt,
+      }))
+      .sort((a, b) => b.requests - a.requests || a.name.localeCompare(b.name));
+
+    // Per-Webhook performance
+    const whStatsMap = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        direction: 'inbound' | 'outbound';
+        accentColor: string | null;
+        received: number;
+        delivered: number;
+        failed: number;
+        latencySum: number;
+        latencyCount: number;
+        lastAt: string | null;
+      }
+    >();
+    for (const w of webhooks) {
+      whStatsMap.set(w.id, {
+        id: w.id,
+        name: w.name,
+        direction: w.direction,
+        accentColor: w.accentColor ?? null,
+        received: 0,
+        delivered: 0,
+        failed: 0,
+        latencySum: 0,
+        latencyCount: 0,
+        lastAt: null,
+      });
+    }
+    for (const d of deliveries) {
+      if (!d.webhookId) continue;
+      const item = whStatsMap.get(d.webhookId);
+      if (!item) continue;
+      if (d.status === 'delivered') item.delivered += 1;
+      else item.failed += 1;
+      if (d.latencyMs > 0) {
+        item.latencySum += d.latencyMs;
+        item.latencyCount += 1;
+      }
+      if (!item.lastAt || d.createdAt > item.lastAt) item.lastAt = d.createdAt;
+    }
+    for (const a of inbound) {
+      if (!a.webhookId) continue;
+      const item = whStatsMap.get(a.webhookId);
+      if (!item) continue;
+      item.received += 1;
+      if (a.outcome === 'rejected') item.failed += 1;
+      if (a.latencyMs > 0) {
+        item.latencySum += a.latencyMs;
+        item.latencyCount += 1;
+      }
+      if (!item.lastAt || a.createdAt > item.lastAt) item.lastAt = a.createdAt;
+    }
+    const byWebhook = Array.from(whStatsMap.values())
+      .map((item) => {
+        const total = item.delivered + item.received + item.failed;
+        const ok = item.delivered + item.received;
+        return {
+          id: item.id,
+          name: item.name,
+          direction: item.direction,
+          accentColor: item.accentColor,
+          received: item.received,
+          delivered: item.delivered,
+          failed: item.failed,
+          total,
+          successRate: total > 0 ? Math.round((ok / total) * 1000) / 10 : 0,
+          avgLatencyMs: item.latencyCount > 0 ? Math.round(item.latencySum / item.latencyCount) : 0,
+          lastAt: item.lastAt,
+        };
+      })
+      .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+
+    // Top events
+    const evtMap = new Map<
+      string,
+      { eventName: string; total: number; delivered: number; failed: number; lastAt: string }
+    >();
+    for (const d of deliveries) {
+      const existing = evtMap.get(d.eventName) ?? {
+        eventName: d.eventName,
+        total: 0,
+        delivered: 0,
+        failed: 0,
+        lastAt: d.createdAt,
+      };
+      existing.total += 1;
+      if (d.status === 'delivered') existing.delivered += 1;
+      else existing.failed += 1;
+      if (d.createdAt > existing.lastAt) existing.lastAt = d.createdAt;
+      evtMap.set(d.eventName, existing);
+    }
+    for (const a of inbound) {
+      const name = a.eventName || 'webhook.inbound';
+      const existing = evtMap.get(name) ?? {
+        eventName: name,
+        total: 0,
+        delivered: 0,
+        failed: 0,
+        lastAt: a.createdAt,
+      };
+      existing.total += 1;
+      if (a.outcome === 'rejected') existing.failed += 1;
+      else existing.delivered += 1;
+      if (a.createdAt > existing.lastAt) existing.lastAt = a.createdAt;
+      evtMap.set(name, existing);
+    }
+    const byEvent = Array.from(evtMap.values())
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 15);
+
+    // Unified timestamped activity log (latest 150 real events with exact date & time)
+    const recentActivity = [
+      ...requests.map((r) => ({
+        id: r.id,
+        kind: 'api_request' as const,
+        timestamp: r.createdAt,
+        sourceName: r.secondaryApiId
+          ? secondaryMap.get(r.secondaryApiId)?.name ?? primaryMap.get(r.primaryApiId)?.name ?? 'API'
+          : primaryMap.get(r.primaryApiId)?.name ?? 'API',
+        accentColor:
+          (r.secondaryApiId ? secondaryMap.get(r.secondaryApiId)?.accentColor : null) ??
+          primaryMap.get(r.primaryApiId)?.accentColor ??
+          null,
+        detail: `${r.method} ${r.path || '/'}`,
+        httpStatus: r.httpStatus,
+        latencyMs: r.latencyMs,
+        outcome: r.httpStatus >= 200 && r.httpStatus < 400 ? 'ok' : 'error',
+        errorMessage: r.errorMessage,
+      })),
+      ...inbound.map((a) => ({
+        id: a.id,
+        kind: 'webhook_inbound' as const,
+        timestamp: a.createdAt,
+        sourceName: a.webhookName || (a.webhookId ? webhookMap.get(a.webhookId)?.name : null) || a.slug,
+        accentColor: a.webhookId ? webhookMap.get(a.webhookId)?.accentColor ?? null : null,
+        detail: a.eventName || `${a.method} /webhooks/${a.slug}`,
+        httpStatus: a.httpStatus,
+        latencyMs: a.latencyMs,
+        outcome: a.outcome,
+        errorMessage: a.errorReason,
+      })),
+      ...deliveries.map((d) => ({
+        id: d.id,
+        kind: 'webhook_delivery' as const,
+        timestamp: d.createdAt,
+        sourceName: d.webhookName || (d.webhookId ? webhookMap.get(d.webhookId)?.name : null) || 'Webhook',
+        accentColor: d.webhookId ? webhookMap.get(d.webhookId)?.accentColor ?? null : null,
+        detail: `${d.eventName} (tentativa ${d.attempts}/${d.maxAttempts})`,
+        httpStatus: d.httpStatus,
+        latencyMs: d.latencyMs,
+        outcome: d.status,
+        errorMessage: d.errorMessage,
+      })),
+    ]
+      .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+      .slice(0, 150);
+
+    res.json({
+      range,
+      dateFrom: Number.isFinite(customFrom) ? dateFromRaw : null,
+      dateTo: Number.isFinite(customTo) ? dateToRaw : null,
+      generatedAt: new Date().toISOString(),
+      summary: {
+        totalOps,
+        successRate,
+        apiRequestsTotal: requests.length,
+        apiRequestsOk: apiOk,
+        apiRequestsFailed: apiFailed,
+        inboundTotal: inbound.length,
+        inboundAccepted,
+        inboundDeduplicated,
+        inboundRejected,
+        deliveriesTotal: deliveries.length,
+        deliveriesOk,
+        deliveriesRetrying,
+        deliveriesDlq,
+        retryAttemptsTotal,
+        avgLatencyMs,
+        p50LatencyMs: pct(50),
+        p95LatencyMs: pct(95),
+        maxLatencyMs: latencies.length ? Math.round(latencies[latencies.length - 1]) : 0,
+        peakHour,
+      },
+      timeline,
+      hourlyDistribution,
+      statusBreakdown,
+      byApi,
+      byWebhook,
+      byEvent,
+      recentActivity,
+    });
+  });
+
   // Test Primary API Connection before saving (Real HTTP Request or Managed Runtime)
   app.post('/api/primary-apis/test', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;

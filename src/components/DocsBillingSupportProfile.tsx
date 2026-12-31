@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Lock, ShieldCheck, Trash2 } from 'lucide-react';
+import { Check, Copy, Mail, Phone, Globe, Building2, MapPin, AlertTriangle } from 'lucide-react';
 import type {
   PlanRecord,
   SecondaryApiPublic,
-  SessionPublic,
   SupportTicketPublic,
   UserPublic,
   UserQuotas,
@@ -388,509 +387,406 @@ export const BillingView: React.FC<{ onUserUpdated: (user: UserPublic) => void }
   );
 };
 
-// 3. PROFILE & SECURITY VIEW (2FA + Sessions + Password)
+// 3. BASIC PROFILE & CONTACTS VIEW (with Account Closure)
 export const ProfileSecurityView: React.FC<{
   user: UserPublic;
   onUserUpdated: (user: UserPublic) => void;
   onLoggedOut: () => void;
 }> = ({ user, onUserUpdated, onLoggedOut }) => {
+  const { t } = useI18n();
   const [fullName, setFullName] = useState(user.fullName);
-  const [emailAlerts, setEmailAlerts] = useState(user.preferences.emailAlerts);
-  const [webhookAlerts, setWebhookAlerts] = useState(user.preferences.webhookFailureAlerts);
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-
-  const [sessions, setSessions] = useState<SessionPublic[]>([]);
-  const [loginHistory, setLoginHistory] = useState<Array<{ id: string; ipAddress: string; success: boolean; reason: string; createdAt: string }>>([]);
-  const [notifications, setNotifications] = useState<Array<{ id: string; title: string; message: string; read: boolean; createdAt: string }>>([]);
-  const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauthUrl: string; qrCodeDataUrl?: string; currentCodePreview?: string } | null>(null);
-  const [totpCode, setTotpCode] = useState('');
-  const [issuedCodes, setIssuedCodes] = useState<string[] | null>(null);
-
-  const [newEmail, setNewEmail] = useState('');
-  const [emailChangePassword, setEmailChangePassword] = useState('');
-  const [emailChangeToken, setEmailChangeToken] = useState('');
-  const [emailChangeRequested, setEmailChangeRequested] = useState(false);
+  const [phone, setPhone] = useState(user.phone ?? '');
+  const [company, setCompany] = useState(user.company ?? '');
+  const [jobTitle, setJobTitle] = useState(user.jobTitle ?? '');
+  const [website, setWebsite] = useState(user.website ?? '');
+  const [city, setCity] = useState(user.city ?? '');
+  const [country, setCountry] = useState(user.country ?? '');
+  const [bio, setBio] = useState(user.bio ?? '');
+  const [timezone, setTimezone] = useState(user.preferences?.timezone || 'Europe/Lisbon');
+  const [saving, setSaving] = useState(false);
 
   const [deletePassword, setDeletePassword] = useState('');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadAccountSecurity = async () => {
-    const [sesRes, histRes, notRes] = await Promise.all([
-      apiRequest<{ sessions: SessionPublic[] }>('/api/auth/sessions'),
-      apiRequest<{ history: Array<{ id: string; ipAddress: string; success: boolean; reason: string; createdAt: string }> }>('/api/auth/login-history').catch(() => ({ history: [] })),
-      apiRequest<{ notifications: Array<{ id: string; title: string; message: string; read: boolean; createdAt: string }> }>('/api/auth/notifications').catch(() => ({ notifications: [] })),
-    ]);
-    setSessions(sesRes.sessions);
-    setLoginHistory(histRes.history);
-    setNotifications(notRes.notifications);
-  };
-
   useEffect(() => {
-    void loadAccountSecurity();
-  }, []);
+    setFullName(user.fullName);
+    setPhone(user.phone ?? '');
+    setCompany(user.company ?? '');
+    setJobTitle(user.jobTitle ?? '');
+    setWebsite(user.website ?? '');
+    setCity(user.city ?? '');
+    setCountry(user.country ?? '');
+    setBio(user.bio ?? '');
+    setTimezone(user.preferences?.timezone || 'Europe/Lisbon');
+  }, [user]);
+
+  const userInitials = (fullName || user.email || 'U')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('');
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setMessage(null);
+    setSaving(true);
     try {
       const res = await apiRequest<{ user: UserPublic }>('/api/auth/profile', {
         method: 'PATCH',
-        body: { fullName, preferences: { emailAlerts, webhookFailureAlerts: webhookAlerts } },
+        body: {
+          fullName,
+          phone,
+          company,
+          jobTitle,
+          website,
+          city,
+          country,
+          bio,
+          preferences: { timezone },
+        },
       });
       onUserUpdated(res.user);
-      setMessage('Perfil actualizado com sucesso.');
+      setMessage(t('Perfil actualizado com sucesso.', 'Profile updated successfully.'));
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Erro ao actualizar perfil.');
-    }
-  };
-
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setMessage(null);
-    try {
-      const res = await apiRequest<{ message: string }>('/api/auth/change-password', {
-        method: 'POST',
-        body: { currentPassword, newPassword },
-      });
-      setCurrentPassword('');
-      setNewPassword('');
-      setMessage(res.message);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Erro ao alterar palavra-passe.');
-    }
-  };
-
-  const handleSetup2fa = async () => {
-    setError(null);
-    const res = await apiRequest<{ secret: string; otpauthUrl: string; qrCodeDataUrl?: string; currentCodePreview?: string }>(
-      '/api/auth/2fa/setup',
-      { method: 'POST' }
-    );
-    setTotpSetup(res);
-  };
-
-  const handleEnable2fa = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    try {
-      const res = await apiRequest<{ user: UserPublic; recoveryCodes?: string[]; message: string }>('/api/auth/2fa/enable', {
-        method: 'POST',
-        body: { code: totpCode },
-      });
-      onUserUpdated(res.user);
-      setTotpSetup(null);
-      setTotpCode('');
-      if (res.recoveryCodes) setIssuedCodes(res.recoveryCodes);
-      setMessage(res.message);
-      await loadAccountSecurity();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Código 2FA inválido.');
-    }
-  };
-
-  const handleRegenerateCodes = async () => {
-    setError(null);
-    try {
-      const res = await apiRequest<{ recoveryCodes: string[]; recoveryCodesRemaining: number; message: string }>(
-        '/api/auth/2fa/recovery-codes/regenerate',
-        { method: 'POST', body: { code: totpCode } }
-      );
-      setIssuedCodes(res.recoveryCodes);
-      setTotpCode('');
-      onUserUpdated({ ...user, recoveryCodesRemaining: res.recoveryCodesRemaining });
-      setMessage(res.message);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Código TOTP inválido para regenerar códigos.');
-    }
-  };
-
-  const handleDisable2fa = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    try {
-      const res = await apiRequest<{ user: UserPublic; message: string }>('/api/auth/2fa/disable', {
-        method: 'POST',
-        body: { code: totpCode },
-      });
-      onUserUpdated(res.user);
-      setTotpCode('');
-      setIssuedCodes(null);
-      setMessage(res.message);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Erro ao desactivar 2FA.');
+      setError(err instanceof ApiError ? err.message : t('Erro ao actualizar perfil.', 'Failed to update profile.'));
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-slate-900">Perfil & Segurança</h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Gira os seus dados pessoais, e-mail, palavra-passe, autenticação de dois factores (2FA), histórico e sessões activas.
-        </p>
+    <div className="max-w-4xl space-y-6">
+      {/* Header Summary Card */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+        <div className="flex items-center gap-4 min-w-0">
+          <div className="w-14 h-14 rounded-2xl bg-[#0F172A] text-white font-display font-bold text-lg flex items-center justify-center shrink-0">
+            {userInitials}
+          </div>
+          <div className="min-w-0">
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 truncate">
+              {user.fullName || t('Meu Perfil', 'My Profile')}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 truncate mt-0.5 flex items-center gap-1.5">
+              <Mail className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+              <span className="truncate">{user.email}</span>
+            </p>
+            <p className="text-xs text-slate-400 mt-1 tabular-nums">
+              {t('Plano', 'Plan')}: <span className="capitalize text-slate-600 font-medium">{user.planId}</span> ·{' '}
+              {t('Registo', 'Joined')}: {formatDateTime(user.createdAt)}
+            </p>
+          </div>
+        </div>
+        {(company || phone) && (
+          <div className="flex flex-col gap-1 text-xs text-slate-600 sm:text-right shrink-0">
+            {company && (
+              <span className="inline-flex sm:justify-end items-center gap-1.5">
+                <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                {company}
+              </span>
+            )}
+            {phone && (
+              <span className="inline-flex sm:justify-end items-center gap-1.5 font-mono">
+                <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                {phone}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
-      {error && <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">{error}</div>}
-      {message && <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900">{message}</div>}
+      {error && (
+        <div role="alert" className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800">
+          {error}
+        </div>
+      )}
+      {message && (
+        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900">
+          {message}
+        </div>
+      )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Profile Details */}
-        <form onSubmit={handleSaveProfile} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900">Dados da Conta</h2>
+      {/* Basic Profile & Contacts Form */}
+      <form onSubmit={handleSaveProfile} className="bg-white border border-slate-200 rounded-2xl p-6 space-y-6">
+        <div className="border-b border-slate-100 pb-4">
+          <h2 className="font-display text-base font-bold text-slate-900">
+            {t('Dados do Perfil e Contactos', 'Profile Details & Contacts')}
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {t(
+              'Actualize o seu nome, contactos e informações básicas da sua conta.',
+              'Update your name, contact details, and basic account information.'
+            )}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label htmlFor="prof-name" className="block text-xs font-medium text-slate-700 mb-1">Nome Completo</label>
+            <label htmlFor="prof-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              {t('Nome completo', 'Full name')}
+            </label>
             <input
               id="prof-name"
               type="text"
+              required
+              minLength={2}
+              maxLength={120}
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              className="w-full px-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition"
             />
           </div>
-          <div className="text-xs text-slate-500 space-y-1">
-            <div>E-mail: <span className="text-slate-800 font-medium">{user.email}</span></div>
-            <div>Último acesso: <span className="text-slate-800">{formatDateTime(user.lastLoginAt)}</span></div>
-            <div>Registo: <span className="text-slate-800">{formatDateTime(user.createdAt)}</span></div>
-          </div>
-          <div className="space-y-2 pt-2 border-t border-slate-100 text-xs">
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={emailAlerts} onChange={(e) => setEmailAlerts(e.target.checked)} className="accent-[#1D4ED8]" />
-              <span>Alertas de segurança por e-mail</span>
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={webhookAlerts} onChange={(e) => setWebhookAlerts(e.target.checked)} className="accent-[#1D4ED8]" />
-              <span>Alertas de falhas em Webhooks e DLQ</span>
-            </label>
-          </div>
-          <button type="submit" className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg">
-            Guardar Alterações
-          </button>
-        </form>
 
-        {/* Change Password */}
-        <form onSubmit={handleChangePassword} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <div className="flex items-center gap-2">
-            <Lock className="w-4 h-4 text-[#1D4ED8]" />
-            <h2 className="text-sm font-semibold text-slate-900">Alterar Palavra-passe</h2>
-          </div>
           <div>
-            <label htmlFor="pwd-curr" className="block text-xs font-medium text-slate-700 mb-1">Palavra-passe actual</label>
+            <label htmlFor="prof-email" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              {t('E-mail da conta', 'Account email')}
+            </label>
             <input
-              id="pwd-curr"
-              type="password"
-              required
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              id="prof-email"
+              type="email"
+              readOnly
+              value={user.email}
+              className="w-full px-3.5 py-2.5 text-sm text-slate-500 bg-slate-50 border border-slate-200 rounded-xl cursor-not-allowed"
             />
           </div>
+
           <div>
-            <label htmlFor="pwd-new" className="block text-xs font-medium text-slate-700 mb-1">Nova palavra-passe</label>
-            <input
-              id="pwd-new"
-              type="password"
-              required
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-            />
-          </div>
-          <button type="submit" className="px-4 py-2 text-xs font-medium text-white bg-[#0F172A] hover:bg-slate-800 rounded-lg">
-            Actualizar Palavra-passe
-          </button>
-        </form>
-      </div>
-
-      {/* 2FA TOTP Section */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-[#1D4ED8]" />
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">Autenticação de Dois Factores (2FA TOTP)</h2>
-              <p className="text-xs text-slate-500">
-                Estado actual:{' '}
-                <span className={user.twoFactorEnabled ? 'text-emerald-700 font-medium' : 'text-slate-700'}>
-                  {user.twoFactorEnabled
-                    ? `Activo · ${user.recoveryCodesRemaining ?? 0} código(s) de recuperação`
-                    : 'Inactivo'}
-                </span>
-              </p>
-            </div>
-          </div>
-          {!user.twoFactorEnabled && !totpSetup && (
-            <button
-              type="button"
-              onClick={handleSetup2fa}
-              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
-            >
-              Configurar 2FA
-            </button>
-          )}
-        </div>
-
-        {totpSetup && (
-          <form onSubmit={handleEnable2fa} className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3 text-xs">
-            <p className="text-slate-700">
-              Digitalize o QR Code ou adicione a chave secreta na sua app autenticadora (Google Authenticator / Microsoft Authenticator / Authy):
-            </p>
-            {totpSetup.qrCodeDataUrl && (
-              <div className="inline-block p-2 bg-white border border-slate-200 rounded-lg">
-                <img src={totpSetup.qrCodeDataUrl} alt="QR Code 2FA" className="w-40 h-40" />
-              </div>
-            )}
-            <div className="font-mono p-2.5 bg-white border border-slate-300 rounded text-slate-900 break-all">
-              Chave Base32: {totpSetup.secret}
-            </div>
-            {totpSetup.currentCodePreview && (
-              <div className="text-slate-500 font-mono">
-                Código TOTP actual de referência: <strong className="text-slate-900">{totpSetup.currentCodePreview}</strong>
-              </div>
-            )}
-            <div className="flex gap-2 max-w-xs">
+            <label htmlFor="prof-phone" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              {t('Telefone / WhatsApp', 'Phone / WhatsApp')}
+            </label>
+            <div className="relative">
+              <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                type="text"
-                required
-                maxLength={6}
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
-                placeholder="6 dígitos"
-                aria-label="Código TOTP para activar 2FA"
-                className="flex-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                id="prof-phone"
+                type="tel"
+                maxLength={40}
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+351 910 000 000"
+                className="w-full pl-9 pr-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition"
               />
-              <button type="submit" className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg">
-                Activar 2FA
-              </button>
-            </div>
-          </form>
-        )}
-
-        {issuedCodes && (
-          <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg space-y-2 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-emerald-900">Guarde estes 10 códigos de recuperação (uso único):</span>
-              <button
-                type="button"
-                onClick={() => void navigator.clipboard.writeText(issuedCodes.join('\n'))}
-                className="px-2.5 py-1 bg-white border border-emerald-300 text-emerald-900 rounded"
-              >
-                Copiar todos
-              </button>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 font-mono text-emerald-950">
-              {issuedCodes.map((c) => (
-                <div key={c} className="bg-white border border-emerald-200 rounded px-2 py-1 text-center">{c}</div>
-              ))}
             </div>
           </div>
-        )}
 
-        {user.twoFactorEnabled && (
-          <form onSubmit={handleDisable2fa} className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-            <input
-              type="text"
-              required
-              maxLength={6}
-              value={totpCode}
-              onChange={(e) => setTotpCode(e.target.value)}
-              placeholder="Código 2FA (6 dígitos)"
-              aria-label="Código 2FA"
-              className="px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
-            />
-            <button type="button" onClick={handleRegenerateCodes} className="px-3 py-1.5 text-xs font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-lg">
-              Regenerar códigos
-            </button>
-            <button type="submit" className="px-3 py-1.5 text-xs font-medium text-red-700 border border-red-200 hover:bg-red-50 rounded-lg">
-              Desactivar 2FA
-            </button>
-          </form>
-        )}
-      </div>
-
-      {/* Change Email */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 text-xs">
-        <h2 className="text-sm font-semibold text-slate-900">Alterar Endereço de E-mail</h2>
-        {!emailChangeRequested ? (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setError(null);
-              try {
-                const res = await apiRequest<{ message: string; token?: string }>('/api/auth/change-email/request', {
-                  method: 'POST',
-                  body: { currentPassword: emailChangePassword, newEmail },
-                });
-                setEmailChangeRequested(true);
-                if (res.token) setEmailChangeToken(res.token);
-                setMessage(res.message);
-              } catch (err) {
-                setError(err instanceof ApiError ? err.message : 'Erro ao solicitar alteração de e-mail.');
-              }
-            }}
-            className="grid sm:grid-cols-3 gap-2"
-          >
-            <input required type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="Novo e-mail" className="px-3 py-2 border border-slate-300 rounded-lg" />
-            <input required type="password" value={emailChangePassword} onChange={(e) => setEmailChangePassword(e.target.value)} placeholder="Palavra-passe actual" className="px-3 py-2 border border-slate-300 rounded-lg" />
-            <button type="submit" className="px-4 py-2 bg-slate-900 text-white rounded-lg font-medium">Solicitar alteração</button>
-          </form>
-        ) : (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setError(null);
-              try {
-                const res = await apiRequest<{ user: UserPublic; message: string }>('/api/auth/change-email/confirm', {
-                  method: 'POST',
-                  body: { token: emailChangeToken },
-                });
-                onUserUpdated(res.user);
-                setEmailChangeRequested(false);
-                setEmailChangeToken('');
-                setEmailChangePassword('');
-                setNewEmail('');
-                setMessage(res.message);
-              } catch (err) {
-                setError(err instanceof ApiError ? err.message : 'Token inválido ou expirado.');
-              }
-            }}
-            className="flex flex-wrap gap-2"
-          >
-            <input required value={emailChangeToken} onChange={(e) => setEmailChangeToken(e.target.value)} placeholder="Token de confirmação" className="flex-1 min-w-52 px-3 py-2 border border-slate-300 rounded-lg font-mono" />
-            <button type="submit" className="px-4 py-2 bg-emerald-700 text-white rounded-lg font-medium">Confirmar e-mail</button>
-            <button type="button" onClick={() => setEmailChangeRequested(false)} className="px-3 py-2 border rounded-lg">Cancelar</button>
-          </form>
-        )}
-      </div>
-
-      {/* Active Sessions */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">Sessões Activas ({sessions.length})</h2>
-            <p className="text-xs text-slate-500">Sessões autenticadas por cookies HttpOnly</p>
+            <label htmlFor="prof-company" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              {t('Empresa / Organização', 'Company / Organization')}
+            </label>
+            <div className="relative">
+              <Building2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="prof-company"
+                type="text"
+                maxLength={120}
+                value={company}
+                onChange={(e) => setCompany(e.target.value)}
+                placeholder={t('Ex.: Minha Empresa Lda', 'Ex.: My Company Ltd')}
+                className="w-full pl-9 pr-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition"
+              />
+            </div>
           </div>
+
+          <div>
+            <label htmlFor="prof-job" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              {t('Cargo / Função', 'Role / Title')}
+            </label>
+            <input
+              id="prof-job"
+              type="text"
+              maxLength={100}
+              value={jobTitle}
+              onChange={(e) => setJobTitle(e.target.value)}
+              placeholder={t('Ex.: Gestor, Programador, Fundador', 'Ex.: Founder, Manager, Developer')}
+              className="w-full px-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="prof-website" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              {t('Website', 'Website')}
+            </label>
+            <div className="relative">
+              <Globe className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="prof-website"
+                type="url"
+                maxLength={200}
+                value={website}
+                onChange={(e) => setWebsite(e.target.value)}
+                placeholder="https://exemplo.com"
+                className="w-full pl-9 pr-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="prof-city" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              {t('Cidade', 'City')}
+            </label>
+            <div className="relative">
+              <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="prof-city"
+                type="text"
+                maxLength={80}
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                placeholder={t('Ex.: Lisboa, Luanda, Maputo, São Paulo', 'Ex.: Lisbon, Luanda, London')}
+                className="w-full pl-9 pr-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="prof-country" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              {t('País', 'Country')}
+            </label>
+            <input
+              id="prof-country"
+              type="text"
+              maxLength={80}
+              value={country}
+              onChange={(e) => setCountry(e.target.value)}
+              placeholder={t('Ex.: Portugal, Angola, Brasil', 'Ex.: Portugal, Angola, Brazil')}
+              className="w-full px-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition"
+            />
+          </div>
+
+          <div className="sm:col-span-2">
+            <label htmlFor="prof-timezone" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              {t('Fuso horário', 'Timezone')}
+            </label>
+            <select
+              id="prof-timezone"
+              value={timezone}
+              onChange={(e) => setTimezone(e.target.value)}
+              className="w-full sm:max-w-sm px-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition"
+            >
+              <option value="Europe/Lisbon">Europe/Lisbon (WET/WEST)</option>
+              <option value="Africa/Luanda">Africa/Luanda (WAT)</option>
+              <option value="Africa/Maputo">Africa/Maputo (CAT)</option>
+              <option value="America/Sao_Paulo">America/Sao_Paulo (BRT)</option>
+              <option value="Europe/London">Europe/London (GMT/BST)</option>
+              <option value="Europe/Madrid">Europe/Madrid (CET/CEST)</option>
+              <option value="UTC">UTC</option>
+            </select>
+          </div>
+
+          <div className="sm:col-span-2">
+            <label htmlFor="prof-bio" className="block text-xs font-semibold text-slate-700 mb-1.5">
+              {t('Notas / Descrição breve', 'Bio / Notes')}
+            </label>
+            <textarea
+              id="prof-bio"
+              rows={3}
+              maxLength={400}
+              value={bio}
+              onChange={(e) => setBio(e.target.value)}
+              placeholder={t(
+                'Escreva uma breve nota sobre o seu projecto ou equipa (opcional).',
+                'Write a short note about your project or team (optional).'
+              )}
+              className="w-full px-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition resize-none"
+            />
+            <div className="text-[11px] text-slate-400 text-right mt-1 tabular-nums">
+              {bio.length}/400
+            </div>
+          </div>
+        </div>
+
+        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs text-slate-500 tabular-nums">
+            {t('Último acesso', 'Last sign-in')}: {formatDateTime(user.lastLoginAt)}
+          </span>
           <button
-            type="button"
-            onClick={async () => {
-              await apiRequest('/api/auth/sessions/revoke-all', { method: 'POST', body: { keepCurrent: false } });
-              onLoggedOut();
-            }}
-            className="px-3 py-1.5 text-xs font-medium text-red-700 border border-red-200 hover:bg-red-50 rounded-lg"
+            type="submit"
+            disabled={saving}
+            className="px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-[#0F172A] hover:bg-slate-800 disabled:opacity-60 rounded-xl transition-colors cursor-pointer"
           >
-            Terminar Todas as Sessões
+            {saving ? t('A guardar...', 'Saving...') : t('Guardar Alterações', 'Save Changes')}
           </button>
         </div>
-        <div className="divide-y divide-slate-100 text-xs">
-          {sessions.map((s) => (
-            <div key={s.id} className="px-5 py-3 flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <div className="font-medium text-slate-900 truncate">
-                  {s.userAgent} {s.isCurrent ? '(Sessão actual)' : ''}
-                </div>
-                <div className="text-slate-500 font-mono">
-                  IP: {s.ipAddress} · Actividade: {formatDateTime(s.lastSeenAt)}
-                </div>
-              </div>
-              {!s.isCurrent && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await apiRequest(`/api/auth/sessions/${s.id}`, { method: 'DELETE' });
-                    await loadAccountSecurity();
-                  }}
-                  aria-label={`Terminar sessão ${s.id}`}
-                  className="text-red-600 hover:text-red-800"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+      </form>
+
+      {/* Danger Zone: Account Closure (Kept per user request) */}
+      <div className="bg-white border border-red-200 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0 mt-0.5">
+            <AlertTriangle className="w-4 h-4" />
+          </div>
+          <div>
+            <h2 className="font-display text-sm font-bold text-red-900">
+              {t('Eliminar / Encerrar Conta', 'Close / Delete Account')}
+            </h2>
+            <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+              {t(
+                'Revoga todas as sessões e desactiva o acesso à sua conta de forma imediata.',
+                'Immediately revokes all sessions and disables access to your account.'
               )}
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Login History & Security Notifications */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs">
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-3 border-b border-slate-200 font-semibold text-sm text-slate-900">Histórico de Acessos</div>
-          <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
-            {loginHistory.length === 0 ? (
-              <div className="p-4 text-slate-500">Sem registos de login recentes.</div>
-            ) : loginHistory.map((h) => (
-              <div key={h.id} className="px-5 py-2.5 flex justify-between gap-2">
-                <div>
-                  <span className={h.success ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'}>{h.reason}</span>
-                  <div className="text-slate-500 font-mono">{h.ipAddress}</div>
-                </div>
-                <div className="text-slate-500 shrink-0">{formatDateTime(h.createdAt)}</div>
-              </div>
-            ))}
+            </p>
           </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
-            <span className="font-semibold text-sm text-slate-900">Notificações da Conta</span>
-            {notifications.some((n) => !n.read) && (
-              <button
-                type="button"
-                onClick={async () => {
-                  await apiRequest('/api/auth/notifications/read', { method: 'POST' });
-                  await loadAccountSecurity();
-                }}
-                className="text-xs text-[#1D4ED8] underline"
-              >
-                Marcar como lidas
-              </button>
-            )}
-          </div>
-          <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
-            {notifications.length === 0 ? (
-              <div className="p-4 text-slate-500">Sem notificações recentes.</div>
-            ) : notifications.map((n) => (
-              <div key={n.id} className={`px-5 py-2.5 ${n.read ? 'opacity-70' : 'bg-blue-50/40'}`}>
-                <div className="font-medium text-slate-900">{n.title}</div>
-                <div className="text-slate-600">{n.message}</div>
-                <div className="text-slate-400 mt-0.5">{formatDateTime(n.createdAt)}</div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Danger Zone: Account Closure */}
-      <div className="bg-white border border-red-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4 text-xs">
-        <div>
-          <h2 className="text-sm font-semibold text-red-900">Encerrar Conta</h2>
-          <p className="text-slate-600 mt-0.5">Revoga todas as sessões e desactiva o acesso à sua conta de forma imediata.</p>
         </div>
         {!showDeleteConfirm ? (
-          <button type="button" onClick={() => setShowDeleteConfirm(true)} className="px-3.5 py-2 border border-red-300 text-red-700 hover:bg-red-50 rounded-lg font-medium">
-            Encerrar minha conta
+          <button
+            type="button"
+            onClick={() => setShowDeleteConfirm(true)}
+            className="px-4 py-2 border border-red-300 text-red-700 hover:bg-red-50 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+          >
+            {t('Eliminar minha conta', 'Delete my account')}
           </button>
         ) : (
           <form
             onSubmit={async (e) => {
               e.preventDefault();
               setError(null);
+              setDeleting(true);
               try {
-                await apiRequest('/api/auth/delete-account', { method: 'POST', body: { currentPassword: deletePassword } });
+                await apiRequest('/api/auth/delete-account', {
+                  method: 'POST',
+                  body: { currentPassword: deletePassword },
+                });
                 onLoggedOut();
               } catch (err) {
-                setError(err instanceof ApiError ? err.message : 'Não foi possível encerrar a conta.');
+                setError(
+                  err instanceof ApiError
+                    ? err.message
+                    : t('Não foi possível encerrar a conta.', 'Could not close the account.')
+                );
+              } finally {
+                setDeleting(false);
               }
             }}
-            className="flex flex-wrap gap-2 items-center"
+            className="flex flex-wrap gap-2 items-center shrink-0"
           >
-            <input required type="password" value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)} placeholder="Confirme a palavra-passe" className="px-3 py-1.5 border border-red-300 rounded-lg" />
-            <button type="submit" className="px-3.5 py-1.5 bg-red-700 text-white rounded-lg font-medium">Confirmar encerramento</button>
-            <button type="button" onClick={() => setShowDeleteConfirm(false)} className="px-3 py-1.5 border rounded-lg">Cancelar</button>
+            <input
+              required
+              type="password"
+              value={deletePassword}
+              onChange={(e) => setDeletePassword(e.target.value)}
+              placeholder={t('Confirme a palavra-passe', 'Confirm password')}
+              className="px-3 py-2 text-xs border border-red-300 rounded-xl focus:border-red-500 outline-none"
+            />
+            <button
+              type="submit"
+              disabled={deleting}
+              className="px-4 py-2 bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white rounded-xl text-xs font-semibold cursor-pointer"
+            >
+              {deleting ? t('A eliminar...', 'Closing...') : t('Confirmar', 'Confirm')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowDeleteConfirm(false);
+                setDeletePassword('');
+              }}
+              className="px-3 py-2 border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-medium text-slate-700 cursor-pointer"
+            >
+              {t('Cancelar', 'Cancel')}
+            </button>
           </form>
         )}
       </div>
@@ -940,10 +836,10 @@ export const SupportView: React.FC = () => {
       {notice && <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900">{notice}</div>}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <form onSubmit={handleSubmit} className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900">Novo Ticket de Suporte</h2>
+        <form onSubmit={handleSubmit} className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+          <h2 className="font-display text-sm font-bold text-slate-900">Novo Ticket de Suporte</h2>
           <div>
-            <label htmlFor="sup-subject" className="block text-xs font-medium text-slate-700 mb-1">Assunto</label>
+            <label htmlFor="sup-subject" className="block text-xs font-semibold text-slate-700 mb-1.5">Assunto</label>
             <input
               id="sup-subject"
               type="text"
@@ -951,16 +847,16 @@ export const SupportView: React.FC = () => {
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               placeholder="Ex: Dúvida na assinatura HMAC"
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition"
             />
           </div>
           <div>
-            <label htmlFor="sup-cat" className="block text-xs font-medium text-slate-700 mb-1">Categoria</label>
+            <label htmlFor="sup-cat" className="block text-xs font-semibold text-slate-700 mb-1.5">Categoria</label>
             <select
               id="sup-cat"
               value={category}
               onChange={(e) => setCategory(e.target.value as 'tecnico' | 'facturacao' | 'seguranca' | 'geral')}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl bg-white focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition"
             >
               <option value="tecnico">Técnico / APIs</option>
               <option value="seguranca">Segurança & Chaves</option>
@@ -969,22 +865,22 @@ export const SupportView: React.FC = () => {
             </select>
           </div>
           <div>
-            <label htmlFor="sup-msg" className="block text-xs font-medium text-slate-700 mb-1">Descrição</label>
+            <label htmlFor="sup-msg" className="block text-xs font-semibold text-slate-700 mb-1.5">Descrição</label>
             <textarea
               id="sup-msg"
               rows={4}
               required
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition resize-none"
             />
           </div>
-          <button type="submit" className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg">
+          <button type="submit" className="px-5 py-2.5 text-xs font-semibold text-white bg-[#0F172A] hover:bg-slate-800 rounded-xl transition-colors cursor-pointer">
             Enviar Pedido de Suporte
           </button>
         </form>
 
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200 text-sm font-semibold text-slate-900">
             Meus Tickets ({tickets.length})
           </div>
