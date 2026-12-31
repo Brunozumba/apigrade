@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, lte, or } from 'drizzle-orm';
 import { getDb } from '../db/index.ts';
 import * as schema from '../db/schema.ts';
 import {
@@ -11,6 +11,7 @@ import {
   decryptSecret,
   safeExternalFetch,
   signHmacPayload,
+  redactSensitiveData,
   validateExternalUrl,
   verifyTokenHash,
 } from './crypto.ts';
@@ -384,6 +385,11 @@ export async function processPendingIntegrationDeliveries(limit = 20): Promise<{
   const db = getDb();
   if (!db) throw new Error('A base de dados não está configurada.');
   const now = new Date();
+  const staleClaimBefore = new Date(now.getTime() - 10 * 60 * 1000);
+  await db.update(schema.integrationDeliveries).set({ status: 'pending', updatedAt: now }).where(and(
+    eq(schema.integrationDeliveries.status, 'processing'),
+    lte(schema.integrationDeliveries.updatedAt, staleClaimBefore)
+  ));
   const candidates = await db.select({
     delivery: schema.integrationDeliveries,
     route: schema.integrationRoutes,
@@ -396,6 +402,7 @@ export async function processPendingIntegrationDeliveries(limit = 20): Promise<{
     .innerJoin(schema.integrations, eq(schema.integrationRoutes.sourceIntegrationId, schema.integrations.id))
     .where(and(
       eq(schema.integrationDeliveries.status, 'pending'),
+      or(lte(schema.integrationDeliveries.nextRetryAt, now), isNull(schema.integrationDeliveries.nextRetryAt)),
       eq(schema.integrationRoutes.status, 'active'),
       eq(schema.integrations.status, 'active')
     ))
@@ -443,7 +450,7 @@ export async function processPendingIntegrationDeliveries(limit = 20): Promise<{
         body: payloadString,
         signal: AbortSignal.timeout(Math.max(1000, Math.min(item.route.timeoutMs, 30000))),
       }, { requireHttps: process.env.NODE_ENV === 'production', maxRedirects: 2 });
-      const responseText = (await response.text()).slice(0, 4000);
+      const responseText = String(redactSensitiveData((await response.text()).slice(0, 4000))).slice(0, 4000);
       const latencyMs = Date.now() - started;
       if (response.ok) {
         await db.update(schema.integrationDeliveries).set({
