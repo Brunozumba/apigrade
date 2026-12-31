@@ -995,7 +995,9 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
   app.all(['/webhooks', '/webhooks/'], async (req, res) => {
     // Compatibility mode for providers that only allow a fixed base URL.
     // It is safe only when exactly one active inbound webhook is configured.
-    await store.syncFromPostgresIfNewer(true).catch(() => false);
+    if (process.env['PERSISTENCE_MODE'] !== 'local_json') {
+      await store.syncFromPostgresIfNewer(true).catch(() => false);
+    }
     const resolution = resolveUniqueDefaultInboundWebhook(store.state.webhooks);
     if (!resolution.ok) {
       const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null;
