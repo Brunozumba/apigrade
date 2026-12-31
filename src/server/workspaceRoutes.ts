@@ -1225,7 +1225,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     // Fast live pre-flight / conformity probe before saving
     const probeMethod: HttpMethod = allowedMethods.includes('GET') ? 'GET' : allowedMethods[0] || 'GET';
     const probe = await executeHttpProbe({
-      url: urlCheck.url.toString(),
+      url: probeMethod === 'GET' && validatedPollingUrl ? validatedPollingUrl : urlCheck.url.toString(),
       method: probeMethod,
       authType: probeSecret ? authType : 'none',
       authHeaderName,
@@ -1767,7 +1767,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       }
       const probeMethod: HttpMethod = primary.allowedMethods.includes('GET') ? 'GET' : primary.allowedMethods[0] || 'GET';
       const probe = await executeHttpProbe({
-        url: primary.baseUrl,
+        url: probeMethod === 'GET' ? (primary.pollingUrl || primary.baseUrl) : primary.baseUrl,
         method: probeMethod,
         authType: primary.authType,
         authHeaderName: primary.authHeaderName,
