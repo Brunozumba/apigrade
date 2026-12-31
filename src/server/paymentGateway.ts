@@ -1,0 +1,649 @@
+import crypto from 'node:crypto';
+import { and, desc, eq, or } from 'drizzle-orm';
+import { getDb } from '../db/index.ts';
+import * as schema from '../db/schema.ts';
+import { decryptSecret, encryptSecret, validateExternalUrl } from './crypto.ts';
+
+export type PaymentMethodCode = 'mcx_express' | 'bank_reference';
+export type PaymentEnvironment = 'production' | 'test';
+export type NormalizedPaymentStatus = 'processing' | 'pending' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+
+export interface PaymentSettlementInput {
+  iban?: string;
+  beneficiaryName?: string;
+  beneficiaryNif?: string;
+  merchantDirectAmountAoa?: number;
+  platformFeeAmountAoa?: number;
+}
+
+export interface CreatePaymentInput {
+  integrationId: string;
+  ownerId: string;
+  environment: PaymentEnvironment;
+  idempotencyKey: string;
+  merchantReferenceId: string;
+  reference?: string;
+  amountAoa: number;
+  methodCode: PaymentMethodCode;
+  productName: string;
+  customerPhone: string;
+  customerName?: string;
+  customerNif?: string;
+  settlement?: PaymentSettlementInput;
+  callbackUrl?: string;
+  callbackSecret?: string;
+}
+
+export interface ProviderCreateResult {
+  ok: boolean;
+  providerCode: string;
+  providerTransactionId?: string;
+  status: NormalizedPaymentStatus;
+  invoiceUrl?: string;
+  entityCode?: string;
+  referenceNumber?: string;
+  splitConfirmed?: boolean;
+  failureCode?: string;
+  failureMessage?: string;
+  safeToFallback?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+export interface ProviderStatusResult {
+  ok: boolean;
+  status: NormalizedPaymentStatus;
+  invoiceUrl?: string;
+  entityCode?: string;
+  referenceNumber?: string;
+  failureCode?: string;
+  failureMessage?: string;
+}
+
+export interface PaymentProviderAdapter {
+  readonly code: string;
+  isConfigured(): boolean;
+  healthCheck(): Promise<{ ok: boolean; status: number | null; code: string; message: string }>;
+  createPayment(input: CreatePaymentInput, reference: string): Promise<ProviderCreateResult>;
+  getPayment(providerTransactionId: string): Promise<ProviderStatusResult>;
+  verifyWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>): boolean;
+}
+
+type FetchLike = typeof fetch;
+type JsonObject = Record<string, unknown>;
+
+const memoryPayments = new Map<string, schema.PaymentOperation>();
+const memoryWebhookReceipts = new Set<string>();
+const providerFactories = new Map<string, () => PaymentProviderAdapter>();
+
+function asObject(value: unknown): JsonObject {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : {};
+}
+function asString(value: unknown): string {
+  return typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+}
+function headerValue(headers: Record<string, string | string[] | undefined>, name: string): string {
+  const value = headers[name.toLowerCase()] ?? headers[name];
+  return Array.isArray(value) ? String(value[0] ?? '').trim() : String(value ?? '').trim();
+}
+function sha256(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+function safePhone(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  const local = digits.startsWith('244') ? digits.slice(3) : digits;
+  if (!/^9\d{8}$/.test(local)) throw new PaymentGatewayError(400, 'INVALID_PHONE', 'Indique um número angolano válido com 9 dígitos.');
+  return `244${local}`;
+}
+function stableReference(integrationId: string, idempotencyKey: string): string {
+  return `PG-${sha256(`${integrationId}:${idempotencyKey}`).slice(0, 18).toUpperCase()}`;
+}
+function statusFromProvider(raw: unknown, success?: unknown): NormalizedPaymentStatus {
+  const value = asString(raw).toLowerCase();
+  if (['paid', 'confirmed', 'completed', 'succeeded', 'success'].includes(value)) return 'succeeded';
+  if (['failed', 'rejected', 'declined', 'error'].includes(value)) return 'failed';
+  if (['cancelled', 'canceled', 'expired'].includes(value)) return 'cancelled';
+  if (['pending', 'open', 'created', 'processing', 'initiated'].includes(value)) return 'pending';
+  if (success === false) return 'failed';
+  return 'pending';
+}
+function moMenuOperationStatus(value: unknown): NormalizedPaymentStatus | null {
+  const code = asString(value).toLowerCase();
+  if (code === '1' || code === 'paid' || code === 'completed') return 'succeeded';
+  if (code === '3' || code === 'cancelled' || code === 'expired') return 'cancelled';
+  if (code === '4' || code === '5' || code === 'failed' || code === 'rejected' || code === 'error') return 'failed';
+  return null;
+}
+function canonicalRequestHash(input: CreatePaymentInput): string {
+  return sha256(JSON.stringify({
+    merchantReferenceId: input.merchantReferenceId,
+    amountAoa: Math.round(input.amountAoa),
+    methodCode: input.methodCode,
+    productName: input.productName.trim(),
+    customerPhone: safePhone(input.customerPhone),
+    customerName: input.customerName?.trim() ?? '',
+    customerNif: input.customerNif?.trim() ?? '',
+    settlement: input.settlement ?? null,
+    callbackUrl: input.callbackUrl ?? '',
+  }));
+}
+function safeCallbackUrl(value: string | undefined): string | null {
+  if (!value) return null;
+  const url = value.trim();
+  const check = validateExternalUrl(url, { requireHttps: true });
+  if (!check.ok) throw new PaymentGatewayError(400, 'CALLBACK_URL_INVALID', check.error || 'O URL de callback deve ser HTTPS público.');
+  return url;
+}
+function validateSettlement(value?: PaymentSettlementInput): PaymentSettlementInput | undefined {
+  if (!value) return undefined;
+  const iban = String(value.iban ?? '').replace(/\s+/g, '').toUpperCase();
+  const name = String(value.beneficiaryName ?? '').trim();
+  const nif = String(value.beneficiaryNif ?? '').trim().replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const merchantAmount = Math.round(Number(value.merchantDirectAmountAoa));
+  const platformAmount = Math.round(Number(value.platformFeeAmountAoa));
+  if (!/^AO\d{23}$/.test(iban) || name.length < 2 || nif.length < 8 ||
+      !Number.isFinite(merchantAmount) || merchantAmount < 0 ||
+      !Number.isFinite(platformAmount) || platformAmount < 0) {
+    throw new PaymentGatewayError(400, 'SETTLEMENT_DETAILS_INVALID', 'Os dados de liquidação directa (IBAN, titular, NIF e montantes) não são válidos.');
+  }
+  return { iban, beneficiaryName: name.slice(0, 120), beneficiaryNif: nif, merchantDirectAmountAoa: merchantAmount, platformFeeAmountAoa: platformAmount };
+}
+
+export class PaymentGatewayError extends Error {
+  constructor(public readonly statusCode: number, public readonly code: string, message: string) {
+    super(message);
+    this.name = 'PaymentGatewayError';
+  }
+}
+
+/** MoMenu is an upstream processor adapter only. Paguei must call ApiGrade, never this provider directly. */
+export class MoMenuPaymentProviderAdapter implements PaymentProviderAdapter {
+  readonly code = 'momenu';
+  constructor(
+    private readonly baseUrl = (process.env.MOMENU_API_BASE_URL || process.env.MOMENU_BASE_URL || 'https://api.momenu.online').trim().replace(/\/+$/, ''),
+    private readonly apiKey = (process.env.MOMENU_API_KEY || '').trim(),
+    private readonly webhookSecret = (process.env.MOMENU_WEBHOOK_SECRET || process.env.MOMENU_API_KEY_WEBHOOK_SECRET || '').trim(),
+    private readonly fetcher: FetchLike = fetch,
+  ) {}
+
+  isConfigured(): boolean { return Boolean(this.apiKey && /^https:\/\//i.test(this.baseUrl)); }
+
+  async healthCheck() {
+    if (!this.isConfigured()) return { ok: false, status: null, code: 'PROVIDER_NOT_CONFIGURED', message: 'O fornecedor principal ainda não tem URL HTTPS e API key configuradas no servidor ApiGrade.' };
+    try {
+      const response = await this.fetcher(`${this.baseUrl}/api/payment/status/__apigrade_connection_probe__`, {
+        method: 'GET',
+        headers: { Accept: 'application/json', 'x-api-key': this.apiKey },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (response.status === 401) return { ok: false, status: 401, code: 'INVALID_API_KEY', message: 'O fornecedor recusou a API key (401). A chave está incorrecta, revogada ou desactivada.' };
+      if (response.status === 403) return { ok: false, status: 403, code: 'ACCESS_DENIED', message: 'O fornecedor recusou o acesso (403). Verifique o estado da conta e as permissões.' };
+      if (response.status === 404 || response.ok) return { ok: true, status: response.status, code: 'AUTHENTICATED', message: 'Credenciais aceites pelo fornecedor. A verificação não criou qualquer cobrança.' };
+      return { ok: false, status: response.status, code: response.status >= 500 ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_PROBE_UNCONFIRMED', message: `O fornecedor respondeu com HTTP ${response.status}; a autenticação não foi confirmada.` };
+    } catch {
+      return { ok: false, status: null, code: 'PROVIDER_UNREACHABLE', message: 'Não foi possível contactar o fornecedor para validar as credenciais.' };
+    }
+  }
+
+  async createPayment(input: CreatePaymentInput, reference: string): Promise<ProviderCreateResult> {
+    if (!this.isConfigured()) return { ok: false, providerCode: this.code, status: 'failed', failureCode: 'PROVIDER_NOT_CONFIGURED', failureMessage: 'O fornecedor não está configurado no servidor ApiGrade.', safeToFallback: true };
+    const isReference = input.methodCode === 'bank_reference';
+    const settlement = validateSettlement(input.settlement);
+    const localPhone = safePhone(input.customerPhone).slice(3);
+    const payload: JsonObject = {
+      paymentInfo: isReference ? { amount: Math.round(input.amountAoa) } : { amount: Math.round(input.amountAoa), phoneNumber: safePhone(input.customerPhone) },
+      products: [{ id: '1', productName: input.productName.trim(), productPrice: Math.round(input.amountAoa), productQuantity: 1, iva: 0 }],
+      customer: { phone: localPhone, ...(input.customerName ? { name: input.customerName.trim().slice(0, 120) } : {}), ...(input.customerNif ? { nif: input.customerNif.trim().slice(0, 40) } : {}) },
+      merchantReferenceId: input.merchantReferenceId,
+      externalReference: reference,
+      instantWithdraw: true,
+    };
+    if (settlement) {
+      Object.assign(payload, {
+        split: true,
+        iban: settlement.iban,
+        isPercent: false,
+        value: settlement.platformFeeAmountAoa,
+        beneficiaryName: settlement.beneficiaryName,
+        beneficiaryNif: settlement.beneficiaryNif,
+        description: `Liquidação ApiGrade ${reference}`,
+      });
+    }
+    const endpoint = isReference ? '/api/payment/reference' : '/api/payment/mcx';
+    try {
+      const response = await this.fetcher(`${this.baseUrl}${endpoint}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'x-api-key': this.apiKey,
+          'Idempotency-Key': input.idempotencyKey,
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(30000),
+      });
+      const raw = await response.text();
+      let parsed: JsonObject = {};
+      try { parsed = raw ? JSON.parse(raw) as JsonObject : {}; } catch { parsed = { message: 'Resposta JSON inválida do fornecedor.' }; }
+      const nested = asObject(parsed.data);
+      const errorCode = asString(parsed.code || parsed.errorCode || parsed.error || nested.code || nested.errorCode || nested.error);
+      if (response.status === 401 || response.status === 403) {
+        return { ok: false, providerCode: this.code, status: 'failed', failureCode: response.status === 401 ? 'INVALID_API_KEY' : 'ACCESS_DENIED', failureMessage: asString(parsed.message || nested.message) || `O fornecedor recusou a autenticação (HTTP ${response.status}).`, safeToFallback: true };
+      }
+      if (response.status >= 500 || response.status === 408 || response.status === 429) {
+        return { ok: false, providerCode: this.code, status: 'unknown', failureCode: 'PROVIDER_RESULT_UNKNOWN', failureMessage: 'O fornecedor não confirmou o resultado. Não repita a cobrança; consulte o mesmo identificador.', safeToFallback: false };
+      }
+      if (!response.ok || parsed.success === false) {
+        return { ok: false, providerCode: this.code, status: 'failed', failureCode: errorCode || `HTTP_${response.status}`, failureMessage: asString(parsed.message || nested.message || parsed.error || nested.error) || `O fornecedor recusou a operação (HTTP ${response.status}).`, safeToFallback: false };
+      }
+      const transactionId = asString(parsed.transactionId || parsed.operationId || parsed.id || nested.transactionId || nested.operationId || nested.id) || reference;
+      const rawStatus = parsed.status || nested.status;
+      const status = isReference ? 'pending' : statusFromProvider(rawStatus, parsed.success ?? nested.success);
+      const split = asObject(parsed.split || nested.split);
+      return {
+        ok: true,
+        providerCode: this.code,
+        providerTransactionId: transactionId,
+        status,
+        invoiceUrl: asString(parsed.invoiceUrl || nested.invoiceUrl) || undefined,
+        entityCode: asString(parsed.entity || nested.entity) || undefined,
+        referenceNumber: asString(parsed.referenceNumber || parsed.reference || nested.referenceNumber || nested.reference) || undefined,
+        splitConfirmed: Boolean(settlement && ['completed', 'succeeded', 'confirmed'].includes(asString(split.status).toLowerCase())),
+        metadata: { operationId: asString(parsed.operationId || nested.operationId) || null, providerStatus: asString(rawStatus) || null },
+      };
+    } catch {
+      // A timeout after POST is ambiguous. Never switch providers or submit another POST automatically.
+      return { ok: false, providerCode: this.code, status: 'unknown', failureCode: 'PROVIDER_RESULT_UNKNOWN', failureMessage: 'A ligação terminou sem confirmação. A cobrança pode ter sido criada; consulte o estado antes de qualquer nova tentativa.', safeToFallback: false };
+    }
+  }
+
+  async getPayment(providerTransactionId: string): Promise<ProviderStatusResult> {
+    if (!this.isConfigured()) return { ok: false, status: 'unknown', failureCode: 'PROVIDER_NOT_CONFIGURED', failureMessage: 'Fornecedor não configurado.' };
+    try {
+      const response = await this.fetcher(`${this.baseUrl}/api/payment/status/${encodeURIComponent(providerTransactionId)}`, {
+        method: 'GET',
+        headers: { Accept: 'application/json', 'x-api-key': this.apiKey },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (response.status === 401) return { ok: false, status: 'unknown', failureCode: 'INVALID_API_KEY', failureMessage: 'API key do fornecedor recusada.' };
+      if (response.status === 403) return { ok: false, status: 'unknown', failureCode: 'ACCESS_DENIED', failureMessage: 'Acesso ao estado recusado pelo fornecedor.' };
+      if (!response.ok) return { ok: false, status: 'unknown', failureCode: `HTTP_${response.status}`, failureMessage: 'Não foi possível consultar o estado no fornecedor.' };
+      const body = asObject(await response.json().catch(() => ({})));
+      return { ok: true, status: statusFromProvider(body.status), invoiceUrl: asString(body.invoiceUrl) || undefined };
+    } catch {
+      return { ok: false, status: 'unknown', failureCode: 'PROVIDER_STATUS_UNAVAILABLE', failureMessage: 'Consulta de estado indisponível.' };
+    }
+  }
+
+  verifyWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>): boolean {
+    if (!this.webhookSecret) return false;
+    const timestamp = headerValue(headers, 'x-webhook-timestamp');
+    const signature = headerValue(headers, 'x-webhook-signature').replace(/^sha256=/i, '').toLowerCase();
+    if (!timestamp || !/^[a-f0-9]{64}$/.test(signature)) return false;
+    const parsedMs = Date.parse(timestamp);
+    if (!Number.isFinite(parsedMs) || Math.abs(Date.now() - parsedMs) > 300000) return false;
+    const expected = crypto.createHmac('sha256', this.webhookSecret).update(`${timestamp}.${rawBody}`).digest();
+    const received = Buffer.from(signature, 'hex');
+    return received.length === expected.length && crypto.timingSafeEqual(received, expected);
+  }
+}
+
+export class PaymentGatewayError extends Error {
+  constructor(public readonly statusCode: number, public readonly code: string, message: string) {
+    super(message);
+    this.name = 'PaymentGatewayError';
+  }
+}
+
+export function registerPaymentProvider(factory: () => PaymentProviderAdapter, code: string): void {
+  providerFactories.set(code, factory);
+}
+export function resetPaymentProvidersForTests(): void {
+  providerFactories.clear();
+  memoryPayments.clear();
+  memoryWebhookReceipts.clear();
+}
+function getProvider(code: string): PaymentProviderAdapter | null {
+  const factory = providerFactories.get(code);
+  if (factory) return factory();
+  if (code === 'momenu') return new MoMenuPaymentProviderAdapter();
+  return null;
+}
+function configuredProviderCodes(): string[] {
+  return (process.env.PAYMENT_PROVIDER_CODE || 'momenu').split(',').map((s) => s.trim()).filter(Boolean);
+}
+export function getPaymentProviderDiagnostics() {
+  const primary = configuredProviderCodes()[0] || 'momenu';
+  const fallback = process.env.PAYMENT_PROVIDER_FALLBACK_CODE?.trim() || '';
+  const a = getProvider(primary);
+  const b = fallback ? getProvider(fallback) : null;
+  return {
+    primaryProvider: primary,
+    primaryConfigured: Boolean(a?.isConfigured()),
+    fallbackProvider: fallback || null,
+    fallbackConfigured: Boolean(b?.isConfigured()),
+    fallbackAvailable: Boolean(b?.isConfigured()),
+  };
+}
+
+function paymentPublic(row: schema.PaymentOperation): JsonObject {
+  return {
+    id: row.id,
+    integrationId: row.integrationId,
+    merchantReferenceId: row.merchantReferenceId,
+    reference: row.reference,
+    amountAoa: row.amountAoa,
+    currency: row.currency,
+    methodCode: row.methodCode,
+    productName: row.productName,
+    providerCode: row.providerCode,
+    providerTransactionId: row.providerTransactionId,
+    status: row.status,
+    invoiceUrl: row.invoiceUrl,
+    entityCode: row.entityCode,
+    referenceNumber: row.referenceNumber,
+    failureCode: row.failureCode,
+    failureMessage: row.failureMessage,
+    splitConfirmed: row.splitConfirmed,
+    callbackStatus: row.callbackStatus,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    completedAt: row.completedAt?.toISOString() ?? null,
+  };
+}
+
+async function findPaymentById(integrationId: string, paymentId: string): Promise<schema.PaymentOperation | null> {
+  const db = getDb();
+  if (db) {
+    const rows = await db.select().from(schema.paymentOperations)
+      .where(and(eq(schema.paymentOperations.id, paymentId), eq(schema.paymentOperations.integrationId, integrationId))).limit(1);
+    return rows[0] ?? null;
+  }
+  return Array.from(memoryPayments.values()).find((row) => row.id === paymentId && row.integrationId === integrationId) ?? null;
+}
+async function findPaymentByProviderTransaction(providerCode: string, providerTransactionId: string): Promise<schema.PaymentOperation | null> {
+  const db = getDb();
+  if (db) {
+    const rows = await db.select().from(schema.paymentOperations)
+      .where(and(eq(schema.paymentOperations.providerCode, providerCode), eq(schema.paymentOperations.providerTransactionId, providerTransactionId))).limit(1);
+    return rows[0] ?? null;
+  }
+  return Array.from(memoryPayments.values()).find((row) => row.providerCode === providerCode && row.providerTransactionId === providerTransactionId) ?? null;
+}
+async function updatePayment(id: string, patch: Partial<typeof schema.paymentOperations.$inferInsert>): Promise<schema.PaymentOperation | null> {
+  const db = getDb();
+  if (db) {
+    const rows = await db.update(schema.paymentOperations).set({ ...patch, updatedAt: new Date() })
+      .where(eq(schema.paymentOperations.id, id)).returning();
+    return rows[0] ?? null;
+  }
+  const current = Array.from(memoryPayments.values()).find((row) => row.id === id);
+  if (!current) return null;
+  const next = { ...current, ...patch, updatedAt: new Date() } as schema.PaymentOperation;
+  memoryPayments.set(`${next.integrationId}:${next.idempotencyKey}`, next);
+  return next;
+}
+
+export async function createGatewayPayment(input: CreatePaymentInput, fetcher: FetchLike = fetch) {
+  const idempotencyKey = input.idempotencyKey.trim();
+  if (!idempotencyKey || idempotencyKey.length > 200) throw new PaymentGatewayError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'Envie um Idempotency-Key válido.');
+  if (!input.integrationId || !input.ownerId || !input.merchantReferenceId.trim()) throw new PaymentGatewayError(400, 'MERCHANT_REFERENCE_REQUIRED', 'A integração e a referência do comerciante são obrigatórias.');
+  if (!Number.isSafeInteger(Math.round(input.amountAoa)) || input.amountAoa < 100) throw new PaymentGatewayError(400, 'INVALID_AMOUNT', 'O montante deve ser superior a zero.');
+  if (!['mcx_express', 'bank_reference'].includes(input.methodCode)) throw new PaymentGatewayError(400, 'INVALID_METHOD', 'Método de pagamento inválido.');
+  if (!input.productName.trim() || input.productName.length > 120) throw new PaymentGatewayError(400, 'INVALID_PRODUCT', 'Nome do produto inválido.');
+  const phone = safePhone(input.customerPhone);
+  const callbackUrl = safeCallbackUrl(input.callbackUrl);
+  if (callbackUrl && (!input.callbackSecret || input.callbackSecret.trim().length < 32)) throw new PaymentGatewayError(400, 'CALLBACK_SECRET_REQUIRED', 'O callback HTTPS requer um segredo HMAC com pelo menos 32 caracteres.');
+  const settlement = validateSettlement(input.settlement);
+  const requestHash = canonicalRequestHash({ ...input, customerPhone: phone, settlement, callbackUrl: callbackUrl || undefined });
+
+  const db = getDb();
+  const existing = db
+    ? (await db.select().from(schema.paymentOperations).where(and(eq(schema.paymentOperations.integrationId, input.integrationId), eq(schema.paymentOperations.idempotencyKey, idempotencyKey))).limit(1))[0]
+    : memoryPayments.get(`${input.integrationId}:${idempotencyKey}`);
+  if (existing) {
+    if (existing.requestHash !== requestHash) throw new PaymentGatewayError(409, 'IDEMPOTENCY_CONFLICT', 'Esta Idempotency-Key já foi usada com dados diferentes.');
+    return { payment: paymentPublic(existing), replayed: true, httpStatus: existing.status === 'processing' ? 202 : 200 };
+  }
+
+  const configured = configuredProviderCodes();
+  const primaryCode = configured[0] || 'momenu';
+  const primary = getProvider(primaryCode);
+  if (!primary?.isConfigured()) throw new PaymentGatewayError(503, 'PAYMENT_PROVIDER_NOT_CONFIGURED', `Fornecedor principal '${primaryCode}' não configurado no servidor ApiGrade.`);
+  const reference = input.reference?.trim() || stableReference(input.integrationId, idempotencyKey);
+  const now = new Date();
+  const id = `pay_${crypto.randomUUID().replace(/-/g, '')}`;
+  const initial: typeof schema.paymentOperations.$inferInsert = {
+    id,
+    integrationId: input.integrationId,
+    ownerId: input.ownerId,
+    environment: input.environment,
+    idempotencyKey,
+    requestHash,
+    merchantReferenceId: input.merchantReferenceId.trim().slice(0, 160),
+    reference,
+    amountAoa: Math.round(input.amountAoa),
+    currency: 'AOA',
+    methodCode: input.methodCode,
+    productName: input.productName.trim().slice(0, 120),
+    customerPhone: phone,
+    customerName: input.customerName?.trim().slice(0, 120) || '',
+    providerCode: primaryCode,
+    status: 'processing',
+    callbackUrl,
+    callbackSecretEncrypted: callbackUrl ? encryptSecret(input.callbackSecret!.trim()) : null,
+    callbackStatus: callbackUrl ? 'pending' : 'not_configured',
+    processingLeaseUntil: new Date(Date.now() + 45000),
+    createdAt: now,
+    updatedAt: now,
+  };
+  if (db) {
+    const inserted = await db.insert(schema.paymentOperations).values(initial).onConflictDoNothing({
+      target: [schema.paymentOperations.integrationId, schema.paymentOperations.idempotencyKey],
+    }).returning();
+    if (!inserted.length) {
+      const raced = (await db.select().from(schema.paymentOperations).where(and(
+        eq(schema.paymentOperations.integrationId, input.integrationId),
+        eq(schema.paymentOperations.idempotencyKey, idempotencyKey),
+      )).limit(1))[0];
+      if (!raced) throw new PaymentGatewayError(503, 'IDEMPOTENCY_RESERVATION_FAILED', 'Não foi possível reservar a operação de pagamento.');
+      if (raced.requestHash !== requestHash) throw new PaymentGatewayError(409, 'IDEMPOTENCY_CONFLICT', 'Esta Idempotency-Key já foi usada com dados diferentes.');
+      return { payment: paymentPublic(raced), replayed: true, httpStatus: raced.status === 'processing' ? 202 : 200 };
+    }
+  } else {
+    memoryPayments.set(`${input.integrationId}:${idempotencyKey}`, initial as schema.PaymentOperation);
+  }
+
+  let result = await primary.createPayment({ ...input, customerPhone: phone, settlement, callbackUrl: callbackUrl || undefined }, reference);
+  let activeCode = primaryCode;
+  // Fail over only for explicit authentication/config rejection before a charge can be created.
+  // Timeouts, 5xx and malformed/ambiguous POST outcomes never trigger a second charge.
+  if (!result.ok && result.safeToFallback) {
+    const fallbackCode = process.env.PAYMENT_PROVIDER_FALLBACK_CODE?.trim() || '';
+    const fallback = fallbackCode && fallbackCode !== primaryCode ? getProvider(fallbackCode) : null;
+    if (fallback?.isConfigured()) {
+      result = await fallback.createPayment({ ...input, customerPhone: phone, settlement, callbackUrl: callbackUrl || undefined }, reference);
+      activeCode = fallbackCode;
+    }
+  }
+  const status = result.status;
+  const updated = await updatePayment(id, {
+    providerCode: activeCode,
+    providerTransactionId: result.providerTransactionId ?? null,
+    providerMetadata: result.metadata ?? {},
+    status,
+    invoiceUrl: result.invoiceUrl ?? null,
+    entityCode: result.entityCode ?? null,
+    referenceNumber: result.referenceNumber ?? null,
+    failureCode: result.failureCode ?? null,
+    failureMessage: result.failureMessage ?? null,
+    splitConfirmed: Boolean(result.splitConfirmed),
+    processingLeaseUntil: null,
+    completedAt: ['succeeded', 'failed', 'cancelled'].includes(status) ? new Date() : null,
+  });
+  if (updated && updated.callbackUrl) await deliverPaymentCallback(updated, status === 'succeeded' ? 'payment.succeeded' : status === 'failed' ? 'payment.failed' : 'payment.pending');
+  return { payment: updated ? paymentPublic(updated) : paymentPublic({ ...(initial as schema.PaymentOperation), ...result, status } as schema.PaymentOperation), replayed: false, httpStatus: status === 'processing' ? 202 : 201 };
+}
+
+async function saveWebhookReceipt(providerCode: string, webhookId: string, payloadHash: string, paymentId: string | null): Promise<boolean> {
+  const db = getDb();
+  if (db) {
+    const inserted = await db.insert(schema.paymentWebhookReceipts).values({
+      id: `pwh_${crypto.randomUUID().replace(/-/g, '')}`,
+      providerCode, providerWebhookId: webhookId, paymentOperationId: paymentId,
+      payloadHash, status: 'received', receivedAt: new Date(),
+    }).onConflictDoNothing({
+      target: [schema.paymentWebhookReceipts.providerCode, schema.paymentWebhookReceipts.providerWebhookId],
+    }).returning();
+    return inserted.length > 0;
+  }
+  const key = `${providerCode}:${webhookId}`;
+  if (memoryWebhookReceipts.has(key)) return false;
+  memoryWebhookReceipts.add(key);
+  return true;
+}
+
+export function verifyMoMenuWebhookSignature(secret: string, timestamp: string, signature: string, rawBody: string, nowMs = Date.now()): boolean {
+  if (!secret || !timestamp || !signature) return false;
+  const timestampMs = Date.parse(timestamp);
+  if (!Number.isFinite(timestampMs) || Math.abs(nowMs - timestampMs) > 300000) return false;
+  const supplied = signature.trim().replace(/^sha256=/i, '').toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(supplied)) return false;
+  const expected = crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest();
+  const actual = Buffer.from(supplied, 'hex');
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+async function deliverPaymentCallback(row: schema.PaymentOperation, eventName: string): Promise<void> {
+  if (!row.callbackUrl || !row.callbackSecretEncrypted) return;
+  let callbackSecret = '';
+  try { callbackSecret = decryptSecret(row.callbackSecretEncrypted); } catch {
+    await updatePayment(row.id, { callbackStatus: 'failed', callbackLastError: 'CALLBACK_SECRET_DECRYPT_FAILED' });
+    return;
+  }
+  const body = JSON.stringify({
+    event: eventName,
+    payment: paymentPublic(row),
+    provider: row.providerCode,
+    deliveredAt: new Date().toISOString(),
+  });
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = `sha256=${crypto.createHmac('sha256', callbackSecret).update(`${timestamp}.${body}`).digest('hex')}`;
+  try {
+    const response = await fetch(row.callbackUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-ApiGrade-Event': eventName, 'X-ApiGrade-Timestamp': timestamp, 'X-ApiGrade-Signature': signature, 'X-ApiGrade-Payment-Id': row.id },
+      body,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (response.ok) {
+      await updatePayment(row.id, { callbackStatus: 'delivered', callbackAttempts: row.callbackAttempts + 1, callbackLastError: null, callbackNextRetryAt: null });
+      return;
+    }
+    const attempts = row.callbackAttempts + 1;
+    await updatePayment(row.id, {
+      callbackStatus: attempts >= 6 ? 'failed' : 'retrying',
+      callbackAttempts: attempts,
+      callbackLastError: `HTTP_${response.status}`,
+      callbackNextRetryAt: attempts >= 6 ? null : new Date(Date.now() + Math.min(3600000, 30000 * (2 ** (attempts - 1)))),
+    });
+  } catch {
+    const attempts = row.callbackAttempts + 1;
+    await updatePayment(row.id, {
+      callbackStatus: attempts >= 6 ? 'failed' : 'retrying',
+      callbackAttempts: attempts,
+      callbackLastError: 'CALLBACK_NETWORK_ERROR',
+      callbackNextRetryAt: attempts >= 6 ? null : new Date(Date.now() + Math.min(3600000, 30000 * (2 ** (attempts - 1)))),
+    });
+  }
+}
+
+export async function processProviderWebhook(providerCode: string, headers: Record<string, string | string[] | undefined>, rawBody: string) {
+  const adapter = getProvider(providerCode);
+  if (!adapter || !adapter.verifyWebhook(rawBody, headers)) throw new PaymentGatewayError(401, 'WEBHOOK_SIGNATURE_INVALID', 'Assinatura do webhook inválida ou expirada.');
+  let payload: JsonObject;
+  try { payload = asObject(JSON.parse(rawBody)); } catch { throw new PaymentGatewayError(400, 'WEBHOOK_JSON_INVALID', 'O corpo do webhook não contém JSON válido.'); }
+  const webhookId = headerValue(headers, 'x-webhook-id') || asString(payload.eventId || payload.notificationId || payload.id) || sha256(rawBody);
+  const reference = asString(payload.merchantTransactionId || payload.externalReference || payload.reference);
+  const providerTransactionId = asString(payload.ekwanzaTransactionId || payload.providerTransactionId || payload.transactionId || payload.operationId);
+  let payment: schema.PaymentOperation | null = null;
+  const db = getDb();
+  if (db) {
+    const conditions = [];
+    if (providerTransactionId) conditions.push(and(eq(schema.paymentOperations.providerCode, providerCode), eq(schema.paymentOperations.providerTransactionId, providerTransactionId)));
+    if (reference) conditions.push(eq(schema.paymentOperations.reference, reference));
+    if (conditions.length) {
+      const rows = await db.select().from(schema.paymentOperations).where(or(...conditions)).limit(1);
+      payment = rows[0] ?? null;
+    }
+  } else {
+    payment = Array.from(memoryPayments.values()).find(row =>
+      row.providerCode === providerCode &&
+      ((providerTransactionId && row.providerTransactionId === providerTransactionId) || (reference && row.reference === reference))
+    ) ?? null;
+  }
+  const duplicate = await saveWebhookReceipt(providerCode, webhookId, sha256(rawBody), payment?.id ?? null);
+  if (!duplicate && payment) return { received: true, duplicate: true, payment: paymentPublic(payment) };
+  if (!payment) return { received: true, matched: false, duplicate: !duplicate };
+  const operationData = asObject(payload.operationData);
+  const rawAmount = payload.amount ?? payload.montantePago ?? operationData.amount;
+  const amount = rawAmount === undefined ? undefined : Number(rawAmount);
+  if (Number.isFinite(amount) && Math.round(amount!) !== payment.amountAoa) {
+    throw new PaymentGatewayError(409, 'WEBHOOK_AMOUNT_MISMATCH', 'O montante do webhook não corresponde à cobrança registada.');
+  }
+  const rawStatus = payload.operationStatus ?? payload.status ?? operationData.status;
+  let status = statusFromProvider(rawStatus);
+  status = moMenuOperationStatus(rawStatus) ?? status;
+  if (asString(payload.event) === 'payment.confirmed') status = 'succeeded';
+  if (asString(payload.event) === 'invoice.created') status = 'pending';
+  const updated = await updatePayment(payment.id, {
+    providerTransactionId: providerTransactionId || payment.providerTransactionId,
+    status,
+    invoiceUrl: asString(payload.invoiceUrl || operationData.invoiceUrl) || payment.invoiceUrl,
+    entityCode: asString(payload.entity || operationData.entity) || payment.entityCode,
+    referenceNumber: asString(payload.referenceNumber || operationData.referenceNumber) || payment.referenceNumber,
+    failureCode: status === 'failed' || status === 'cancelled' ? asString(payload.errorCode || rawStatus) || 'PROVIDER_PAYMENT_FAILED' : null,
+    failureMessage: status === 'failed' || status === 'cancelled' ? asString(payload.message || operationData.message) || 'O fornecedor recusou ou cancelou o pagamento.' : null,
+    completedAt: ['succeeded', 'failed', 'cancelled'].includes(status) ? new Date() : payment.completedAt,
+  });
+  if (updated?.callbackUrl) await deliverPaymentCallback(updated, status === 'succeeded' ? 'payment.succeeded' : status === 'failed' ? 'payment.failed' : 'payment.pending');
+  if (db) {
+    await db.update(schema.paymentWebhookReceipts).set({ paymentOperationId: updated?.id ?? null, status: 'processed', processedAt: new Date() })
+      .where(and(eq(schema.paymentWebhookReceipts.providerCode, providerCode), eq(schema.paymentWebhookReceipts.providerWebhookId, webhookId)));
+  }
+  return { received: true, matched: true, duplicate: false, payment: updated ? paymentPublic(updated) : null };
+}
+
+export async function reconcileGatewayPayment(integrationId: string, paymentId: string) {
+  let payment = await findPaymentById(integrationId, paymentId);
+  if (!payment) throw new PaymentGatewayError(404, 'PAYMENT_NOT_FOUND', 'Pagamento não encontrado para esta integração.');
+  if (payment.status === 'pending' && payment.providerTransactionId) {
+    const adapter = getProvider(payment.providerCode);
+    if (adapter) {
+      const result = await adapter.getPayment(payment.providerTransactionId);
+      if (result.ok && result.status !== 'unknown' && result.status !== payment.status) {
+        payment = (await updatePayment(payment.id, {
+          status: result.status,
+          invoiceUrl: result.invoiceUrl ?? payment.invoiceUrl,
+          entityCode: result.entityCode ?? payment.entityCode,
+          referenceNumber: result.referenceNumber ?? payment.referenceNumber,
+          completedAt: ['succeeded', 'failed', 'cancelled'].includes(result.status) ? new Date() : payment.completedAt,
+        })) ?? payment;
+        if (payment.callbackUrl) await deliverPaymentCallback(payment, result.status === 'succeeded' ? 'payment.succeeded' : result.status === 'failed' ? 'payment.failed' : 'payment.pending');
+      }
+    }
+  }
+  return paymentPublic(payment);
+}
+
+export async function retryDuePaymentCallbacks(limit = 25): Promise<number> {
+  const now = new Date();
+  const db = getDb();
+  const rows = db
+    ? await db.select().from(schema.paymentOperations).where(and(eq(schema.paymentOperations.callbackStatus, 'retrying'), or(eq(schema.paymentOperations.callbackNextRetryAt, null), lte(schema.paymentOperations.callbackNextRetryAt, now)))).orderBy(desc(schema.paymentOperations.updatedAt)).limit(limit)
+    : Array.from(memoryPayments.values()).filter(row => row.callbackStatus === 'retrying' && (!row.callbackNextRetryAt || row.callbackNextRetryAt <= now)).slice(0, limit);
+  for (const row of rows) {
+    const event = row.status === 'succeeded' ? 'payment.succeeded' : row.status === 'failed' ? 'payment.failed' : 'payment.pending';
+    await deliverPaymentCallback(row, event);
+  }
+  return rows.length;
+}
