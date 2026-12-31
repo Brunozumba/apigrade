@@ -62,6 +62,82 @@ async function ownedIntegration(ownerId: string, id: string) {
   return rows[0] ?? null;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function safePath(path: string): string[] {
+  const parts = path.split('.').filter(Boolean);
+  if (!parts.length || parts.length > 8 || parts.some((part) => ['__proto__', 'prototype', 'constructor'].includes(part))) {
+    throw new Error('Caminho de campo inválido na transformação.');
+  }
+  return parts;
+}
+
+function readPath(root: Record<string, unknown>, path: string): unknown {
+  let current: unknown = root;
+  for (const part of safePath(path)) {
+    if (!isPlainRecord(current)) return undefined;
+    current = current[part];
+  }
+  return current;
+}
+
+function writePath(root: Record<string, unknown>, path: string, value: unknown): void {
+  const parts = safePath(path);
+  let current = root;
+  for (const part of parts.slice(0, -1)) {
+    if (!isPlainRecord(current[part])) current[part] = {};
+    current = current[part] as Record<string, unknown>;
+  }
+  current[parts[parts.length - 1]] = value;
+}
+
+function removePath(root: Record<string, unknown>, path: string): void {
+  const parts = safePath(path);
+  let current: unknown = root;
+  for (const part of parts.slice(0, -1)) {
+    if (!isPlainRecord(current)) return;
+    current = current[part];
+  }
+  if (isPlainRecord(current)) delete current[parts[parts.length - 1]];
+}
+
+/** Declarative JSON-only filters and transformations. Never evaluates user code. */
+function applyIntegrationRouteRules(
+  input: unknown,
+  filters: unknown,
+  transform: unknown
+): { matched: boolean; payload: unknown } {
+  const source = isPlainRecord(input) ? input : { data: input };
+  if (isPlainRecord(filters)) {
+    const entries = Object.entries(filters).slice(0, 30);
+    for (const [field, expected] of entries) {
+      const actual = readPath(source, field);
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) return { matched: false, payload: source };
+    }
+  }
+  const output = JSON.parse(JSON.stringify(source)) as Record<string, unknown>;
+  if (isPlainRecord(transform)) {
+    const rename = isPlainRecord(transform.rename) ? transform.rename : {};
+    for (const [from, to] of Object.entries(rename).slice(0, 30)) {
+      if (typeof to !== 'string') continue;
+      const value = readPath(output, from);
+      if (value !== undefined) {
+        writePath(output, to, value);
+        removePath(output, from);
+      }
+    }
+    if (isPlainRecord(transform.add)) {
+      for (const [key, value] of Object.entries(transform.add).slice(0, 30)) writePath(output, key, value);
+    }
+    if (Array.isArray(transform.remove)) {
+      for (const field of transform.remove.slice(0, 30)) if (typeof field === 'string') removePath(output, field);
+    }
+  }
+  return { matched: true, payload: output };
+}
+
 export function registerIntegrationsRoutes(app: Express): void {
   app.get('/api/integrations', requireUserAuth, async (req: AuthedRequest, res: Response) => {
     const db = getDb();
@@ -317,7 +393,9 @@ export function registerIntegrationsRoutes(app: Express): void {
       id, ownerId: req.currentUser!.id, name, sourceIntegrationId: source.id,
       destinationIntegrationId, targetUrl: resolvedTargetUrl, method, eventTypes,
       authType, authConfigEncrypted: authType === 'none' ? null : encryptSecret(JSON.stringify({ value: authValue, headerName: authHeaderName })), headersEncrypted: null,
-      filters: {}, transform: {}, timeoutMs: 10000, maxRetries: 5,
+      filters: isPlainRecord(req.body?.filters) ? req.body.filters : {},
+      transform: isPlainRecord(req.body?.transform) ? req.body.transform : {},
+      timeoutMs: 10000, maxRetries: 5,
       environment: source.environment, status: 'active', createdAt: now, updatedAt: now,
     });
     return res.status(201).json({ route: { id, name, sourceIntegrationId: source.id, destinationIntegrationId, targetUrl: resolvedTargetUrl, method, eventTypes, status: 'active', createdAt: now } });
@@ -490,12 +568,17 @@ export async function processPendingIntegrationDeliveries(limit = 20): Promise<{
     claimed += 1;
 
     const targetUrl = item.route.targetUrl;
-    const payloadString = JSON.stringify(item.event.payload);
     const started = Date.now();
     try {
       if (!targetUrl) throw new Error('A ligação não tem URL de destino configurado.');
       const checked = validateExternalUrl(targetUrl, { requireHttps: process.env.NODE_ENV === 'production' });
       if (!checked.ok) throw new Error(checked.error);
+      const transformed = applyIntegrationRouteRules(item.event.payload, item.route.filters, item.route.transform);
+      if (!transformed.matched) {
+        await db.update(schema.integrationDeliveries).set({ status: 'skipped', errorMessage: 'Evento não corresponde aos filtros desta ligação.', updatedAt: new Date() }).where(eq(schema.integrationDeliveries.id, item.delivery.id));
+        continue;
+      }
+      const payloadString = JSON.stringify(transformed.payload);
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
