@@ -23,6 +23,7 @@ As aplicações podem detectar a API pública do ApiGrade sem credenciais:
 - `GET /.well-known/apigrade.json`
 - `GET /connect/v1/discovery`
 - `GET /connect/v1/health`
+- `GET /connect/v1/apps/resolve?url=https%3A%2F%2Fapp.exemplo` (resolve uma aplicação registada pelo URL público)
 
 A resposta descreve a versão do protocolo, capacidades e endpoints. O endpoint de recepção compatível com o protocolo Connect é:
 
