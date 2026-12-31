@@ -153,3 +153,20 @@ Alguns fornecedores só permitem configurar um URL fixo e não aceitam um identi
 - O modo base não desactiva nem contorna a validação HMAC, a protecção contra replay, a idempotência, os registos de auditoria ou as regras de encaminhamento. Reutiliza o mesmo processador do URL com slug.
 
 Para contas com vários webhooks, continue a utilizar o URL específico mostrado no painel.
+
+## Ligação automática de API externa (plug and play)
+
+No menu de APIs, a opção **Conectar API Externa** aceita um URL base e o botão **Detectar e criar automaticamente** executa o seguinte fluxo para origens públicas:
+
+1. Valida o URL e o DNS contra SSRF.
+2. Detecta os métodos HTTP, o formato da resposta, os cabeçalhos e os campos JSON observáveis.
+3. Cria a API principal externa com o URL exacto como origem.
+4. Gera automaticamente um endpoint API proxy e um webhook de entrada associado.
+5. Deriva os nomes técnicos e slugs do hostname e do caminho do URL, nunca do nome pessoal do utilizador.
+6. Activa polling automático quando a origem permite GET; o ApiGrade consulta directamente o URL de origem e publica diferenças como eventos.
+
+A detecção não inventa credenciais. Se a origem exigir autenticação ou assinatura HMAC, a criação automática fica suspensa até ser fornecida a credencial verdadeira. Não se deve enviar uma chave gerada pelo ApiGrade como se fosse a chave da API externa.
+
+O webhook criado é o receptor de eventos no ApiGrade. Para receber eventos push em tempo real, a plataforma de origem tem de permitir registar o URL de callback gerado e, quando aplicável, o segredo de assinatura. O ApiGrade não consegue configurar remotamente um fornecedor que não exponha uma API de gestão de webhooks. Nesses casos, o polling é o mecanismo de consumo automático suportado.
+
+A repetição da detecção para o mesmo URL não cria duplicados; o utilizador é encaminhado para a integração já existente.
