@@ -204,7 +204,7 @@ async function fetchDiscoveryProbe(url: string, init: RequestInit, requireHttps:
   throw lastError instanceof Error ? lastError : new Error('Falha de rede após tentativas automáticas.');
 }
 
-async function discoverOpenApi(rawUrl: string, requireHttps: boolean): Promise<{
+async function discoverOpenApi(rawUrl: string, requireHttps: boolean, authHeaders: Record<string, string> = {}): Promise<{
   specUrl: string;
   apiBaseUrl: string;
   title: string;
@@ -228,7 +228,7 @@ async function discoverOpenApi(rawUrl: string, requireHttps: boolean): Promise<{
     try {
       const response = await fetchDiscoveryProbe(candidate, {
         method: 'GET',
-        headers: { Accept: 'application/json', 'User-Agent': 'ApiGrade-OpenAPI-Discovery/1.0' },
+        headers: { Accept: 'application/json', 'User-Agent': 'ApiGrade-OpenAPI-Discovery/1.0', ...authHeaders },
       }, requireHttps, 1, 1200);
       if (!response.ok) continue;
       const contentLength = Number(response.headers.get('content-length') || 0);
@@ -395,7 +395,7 @@ export async function inspectExternalEndpoint(
   }
 
   const detectedSecurity = detectSignatureAndAuth(headers, httpStatus, bodySample);
-  const openApi = await discoverOpenApi(urlCheck.url.toString(), requireHttps);
+  const openApi = await discoverOpenApi(urlCheck.url.toString(), requireHttps, suppliedAuthHeaders);
   if (openApi) {
     for (const endpoint of openApi.endpoints) collectedMethods.add(endpoint.method);
   }
