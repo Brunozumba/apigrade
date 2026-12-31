@@ -139,6 +139,9 @@ export interface PrimaryApiPublic {
   webhookSecretNeedsReentry?: boolean;
   pollingEnabled: boolean;
   pollingIntervalSec: number;
+  pollingFailureCount?: number;
+  pollingBackoffUntil?: string | null;
+  lastPollingError?: string | null;
   pollingEventName: string;
   lastPolledAt: string | null;
   lastPollHash: string | null;
