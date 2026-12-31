@@ -506,7 +506,10 @@ export async function inspectExternalEndpoint(
     },
     suggestedName,
     suggestedEvents,
-    discoveredEndpoints: openApi?.endpoints ?? [],\n    openApiFound: Boolean(openApi),\n    openApiUrl: openApi?.specUrl ?? null,\n    pollingUrl: openApi?.pollingUrl ?? null,
+    discoveredEndpoints: openApi?.endpoints ?? [],
+    openApiFound: Boolean(openApi),
+    openApiUrl: openApi?.specUrl ?? null,
+    pollingUrl: openApi?.pollingUrl ?? null,
     conformityChecks,
     server: headers.get('server') || null,
     allowHeader: allowHeaderCombined || null,
@@ -518,7 +521,8 @@ export async function inspectExternalEndpoint(
           ? 'O servidor não publicou o cabeçalho Allow; definimos métodos padrão compatíveis.'
           : null),
     note: openApi
-      ? `OpenAPI ${openApi.version || 'detectado'} encontrado: ${openApi.endpoints.length} operações analisadas.`\n      : 'Detecção automática concluída. Não foi encontrado documento OpenAPI; foram usados os métodos e dados observáveis no endpoint.',
+      ? `OpenAPI ${openApi.version || 'detectado'} encontrado: ${openApi.endpoints.length} operações analisadas.`
+      : 'Detecção automática concluída. Não foi encontrado documento OpenAPI; foram usados os métodos e dados observáveis no endpoint.',
   };
 
   return { ok: true, result };
