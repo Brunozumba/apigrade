@@ -190,16 +190,17 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
         discovery: '/connect/v1/discovery',
         health: '/connect/v1/health',
         eventIngestion: '/connect/v1/events/{integrationId}',
+        pairingExchange: '/connect/v1/pair/exchange',
         legacyEventIngestion: '/api/integrations/{integrationId}/events',
         management: '/api/integrations',
         webhooks: '/api/webhooks/ingest/{ingestToken}',
         cron: '/api/internal/cron-tick',
       },
-      capabilities: ['rest-api', 'webhooks', 'event-routing', 'delivery-retries', 'idempotency', 'hmac-signatures'],
+      capabilities: ['rest-api', 'webhooks', 'event-routing', 'delivery-retries', 'idempotency', 'hmac-signatures', 'one-time-pairing'],
       limitations: [
         'Discovery does not reveal or issue private secrets.',
         'MoMenu credentials and merchant bank details remain owned by the payment application.',
-        'OAuth browser authorization and automatic credential provisioning must be completed before claiming zero-secret onboarding.',
+        'OAuth 2.1/PKCE browser authorization is not implemented; secure one-time pairing is available for app credential provisioning.',
       ],
     };
   };
