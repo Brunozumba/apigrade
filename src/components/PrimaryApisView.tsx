@@ -53,8 +53,8 @@ const ALL_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEA
 function sourceUrlIdentifier(rawUrl: string): string {
   try {
     const url = new URL(rawUrl);
-    const host = url.hostname.toLowerCase().replace(/^www\\./, '');
-    const path = url.pathname.split('/').filter(Boolean).filter((part) => !/^v\\d+$/i.test(part) && !/^\\d+$/.test(part)).slice(0, 3);
+    const host = url.hostname.toLowerCase().replace(/^www\./, '');
+    const path = url.pathname.split('/').filter(Boolean).filter((part) => !/^v\d+$/i.test(part) && !/^\d+$/.test(part)).slice(0, 3);
     return [host, ...path].join('-').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 72) || 'external-api';
   } catch { return 'external-api'; }
 }
@@ -252,7 +252,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
       if (!editingId && createMode === 'external') {
         const normalizedSource = new URL(detectedUrl).toString().replace(/\/+$/, '');
         const duplicate = primaryApis.find((api) => {
-          try { return new URL(api.baseUrl).toString().replace(/\\/+$/, '') === normalizedSource; }
+          try { return new URL(api.baseUrl).toString().replace(/\/+$/, '') === normalizedSource; }
           catch { return false; }
         });
         if (duplicate) {
