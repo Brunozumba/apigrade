@@ -19,6 +19,38 @@ import {
 import { logger } from './logger.ts';
 import { claimDueRetryJobsInPostgres, isDatabaseConfigured } from '../db/index.ts';
 
+const RETRYABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+
+export function isRetryableDeliveryFailure(httpStatus: number): boolean {
+  return httpStatus === 0 || RETRYABLE_HTTP_STATUSES.has(httpStatus) || httpStatus >= 500;
+}
+
+async function safeFetchWithTransientRetry(
+  url: string,
+  init: RequestInit,
+  requireHttps: boolean
+): Promise<Response> {
+  const method = String(init.method || 'GET').toUpperCase();
+  const canRetry = ['GET', 'HEAD', 'OPTIONS'].includes(method);
+  const attempts = canRetry ? 3 : 1;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const response = await safeExternalFetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(store.state.settings.webhookTimeoutMs || 8000),
+      }, { requireHttps });
+      if (!canRetry || !isRetryableDeliveryFailure(response.status) || attempt === attempts - 1) return response;
+      try { await response.body?.cancel(); } catch { /* ignore response cleanup errors */ }
+    } catch (error) {
+      lastError = error;
+      if (!canRetry || attempt === attempts - 1) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250 * (2 ** attempt)));
+  }
+  throw lastError instanceof Error ? lastError : new Error('Falha após tentativas automáticas.');
+}
+
 const pollingInFlight = new Set<string>();
 
 function markPollingFailure(primary: PrimaryApiInternal, error: string, now = new Date()): void {
@@ -134,9 +166,12 @@ export async function executeHttpProbe(params: HttpProbeParams): Promise<HttpPro
 
   const startedAt = Date.now();
   try {
-    const response = await safeExternalFetch(targetUrl.toString(), init, {
+    const response = await safeFetchWithTransientRetry(targetUrl.toString(), init, params.requireHttps ?? store.state.settings.enforceHttpsOutbound);
+    /* safeFetchWithTransientRetry validates DNS and SSRF on every attempt. */
+    const unusedRetryConfig = {
       requireHttps: params.requireHttps ?? store.state.settings.enforceHttpsOutbound,
-    });
+    };
+    void unusedRetryConfig;
     const latencyMs = Date.now() - startedAt;
     const text = await response.text();
     const responseHeaders: Record<string, string> = {};
@@ -518,7 +553,7 @@ async function executeDeliveryAttempt(
     delivery.nextRetryAt = null;
     webhook.deliveredCount += 1;
     finalizePersistentRetryJob(delivery.id, 'done', null);
-  } else if (delivery.attempts < delivery.maxAttempts) {
+  } else if (isRetryableDeliveryFailure(result.httpStatus) && delivery.attempts < delivery.maxAttempts) {
     const backoff = calculateBackoffMs(delivery.attempts, webhook.retryBackoffMs || 1500, 30_000);
     const nextRetryAt = new Date(Date.now() + backoff).toISOString();
     delivery.status = 'retrying';
