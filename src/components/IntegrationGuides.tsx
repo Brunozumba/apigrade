@@ -117,6 +117,15 @@ function safeHeaders(headers: Record<string, string> | undefined): Array<{ name:
   }));
 }
 
+function safeQueryParams(params: Record<string, string> | undefined): Array<{ name: string; value: string }> {
+  return Object.entries(params ?? {}).map(([name, value]) => ({
+    name,
+    value: /api[-_]?key|secret|token|password|signature|auth|credential/i.test(name)
+      ? '•••••••• (valor ocultado)'
+      : value,
+  }));
+}
+
 function Code({ children }: { children: string }) {
   return (
     <pre className="overflow-x-auto rounded-lg bg-slate-950 p-3 text-[11px] leading-relaxed text-slate-100 whitespace-pre-wrap break-words">
@@ -148,8 +157,9 @@ function ApiGuide({
   const headerText = headers.length
     ? headers.map((header) => `- ${header.name}: ${header.value}`).join('\n')
     : '- Nenhum cabeçalho adicional configurado.';
-  const queryText = Object.keys(api.defaultQueryParams ?? {}).length
-    ? Object.entries(api.defaultQueryParams).map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join('&')
+  const safeParams = safeQueryParams(api.defaultQueryParams);
+  const queryText = safeParams.length
+    ? safeParams.map(({ name, value }) => `${name}=${/ocultado/.test(value) ? value : encodeURIComponent(value)}`).join('&')
     : '(sem parâmetros predefinidos)';
   return (
     <details className="rounded-xl border border-slate-200 bg-white p-4" open>
@@ -194,6 +204,10 @@ function EndpointGuide({
   const headerText = headers.length
     ? headers.map((header) => `- ${header.name}: ${header.value}`).join('\n')
     : '- Nenhum cabeçalho específico configurado.';
+  const params = safeQueryParams(endpoint.queryParams);
+  const queryText = params.length
+    ? params.map(({ name, value }) => `${name}=${/ocultado/.test(value) ? value : encodeURIComponent(value)}`).join('&')
+    : '(sem parâmetros específicos)';
   return (
     <details className="rounded-xl border border-slate-200 bg-white p-4">
       <summary className="cursor-pointer list-none flex flex-wrap items-center gap-2">
@@ -206,6 +220,7 @@ function EndpointGuide({
         <div><div className="font-semibold text-slate-700">API associada</div><div className="text-slate-600">{parentApi?.name ?? 'Sem API principal associada'}</div></div>
         <AuthBlock auth={auth} />
         <div><div className="font-semibold text-slate-700">Cabeçalhos específicos</div><Code>{headerText}</Code></div>
+        <div><div className="font-semibold text-slate-700">Parâmetros de query</div><Code>{queryText}</Code></div>
         <div><div className="font-semibold text-slate-700">Exemplo de chamada</div><Code>{`curl -X ${endpoint.method} "${url || '<URL_DO_ENDPOINT>'}" \\\n  -H "Accept: application/json" \\\n  -H "Content-Type: application/json" \\\n  # ${auth.headerExample.replace(/\n/g, ' ')}${endpoint.sampleBody ? ` \\\n  -d '${JSON.stringify(endpoint.sampleBody)}'` : ''}`}</Code></div>
         <p className="text-slate-500">Timeout: {endpoint.timeoutMs} ms · Limite configurado: {endpoint.rateLimitPerMin} pedidos/min · Estado: {endpoint.status}. O ApiGrade usa esta configuração nos testes e nas operações internas suportadas; não a confunda com um proxy público universal.</p>
       </div>
@@ -228,12 +243,14 @@ function WebhookGuide({
     ? headerText.map((header) => `${header.name}: ${header.value}`).join('\n')
     : '(sem cabeçalhos personalizados)';
   const sampleBody = JSON.stringify({ event: webhook.events[0] === '*' ? 'example.event' : webhook.events[0], data: { id: 'evt_example' } });
-  const signatureCode = `const timestamp = Math.floor(Date.now() / 1000);
+  const signatureCode = `import { createHmac } from 'node:crypto';
+
+const timestamp = Math.floor(Date.now() / 1000);
 const rawBody = JSON.stringify(payload);
 const digest = createHmac('sha256', process.env.APIGRADE_WEBHOOK_SECRET)
   .update(timestamp + "." + rawBody)
   .digest('hex');
-const signature = ` + '`' + `t=${timestamp},v1=${digest}` + '`' + `;
+const signature = \`t=${timestamp},v1=${digest}\`;
 `;
   return (
     <details className="rounded-xl border border-slate-200 bg-white p-4">
@@ -265,7 +282,31 @@ const signature = ` + '`' + `t=${timestamp},v1=${digest}` + '`' + `;
               {webhook.requireHmac && <Code>{signatureCode}</Code>}
               {!webhook.requireHmac && <p className="text-amber-800">Sem HMAC obrigatório, a protecção depende do token secreto na URL e de qualquer credencial adicional configurada. Recomenda-se activar HMAC quando o emissor o suporta.</p>}
             </div>
-            <div><div className="font-semibold text-slate-700">Exemplo de envio</div><Code>{`curl -X POST "${webhook.ingestUrl}" \\\n  -H "Content-Type: application/json" \\\n  -H "X-ApiGrade-Event: ${webhook.events[0] === '*' ? 'example.event' : webhook.events[0]}" \\\n  -H "X-Webhook-ID: evt_123" \\\n  -d '${sampleBody}'`}</Code></div>
+            <div><div className="font-semibold text-slate-700">Exemplo de envio</div>
+              {webhook.requireHmac ? (
+                <Code>{`import { createHmac } from 'node:crypto';
+
+const payload = { event: '${webhook.events[0] === '*' ? 'example.event' : webhook.events[0]}', data: { id: 'evt_123' } };
+const rawBody = JSON.stringify(payload);
+const timestamp = Math.floor(Date.now() / 1000);
+const digest = createHmac('sha256', process.env.APIGRADE_WEBHOOK_SECRET)
+  .update(timestamp + "." + rawBody)
+  .digest('hex');
+
+await fetch('${webhook.ingestUrl}', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'X-ApiGrade-Event': payload.event,
+    'X-Webhook-ID': 'evt_123',
+    'X-ApiGrade-Signature': \`t=${timestamp},v1=${digest}\`,
+  },
+  body: rawBody,
+});`}</Code>
+              ) : (
+                <Code>{`curl -X POST "${webhook.ingestUrl}" \\\n  -H "Content-Type: application/json" \\\n  -H "X-ApiGrade-Event: ${webhook.events[0] === '*' ? 'example.event' : webhook.events[0]}" \\\n  -H "X-Webhook-ID: evt_123" \\\n  -d '${sampleBody}'`}</Code>
+              )}
+            </div>
           </>
         )}
         <p className="text-slate-500">Retries máximos: {webhook.maxRetries} · Backoff inicial: {webhook.retryBackoffMs} ms · Timeout: {webhook.timeoutMs} ms · Limite: {webhook.rateLimitPerMin}/min · Estado: {webhook.status}.</p>
