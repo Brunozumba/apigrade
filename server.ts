@@ -985,8 +985,10 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     res.json({
       ok: true,
       service: 'ApiGrade Webhook Receiver',
-      usage: 'Use o URL completo do webhook gerado (/webhooks/<slug>) em vez do caminho base /webhooks.',
+      usage: 'O caminho base /webhooks funciona quando existe exactamente um webhook de entrada activo. Com vários webhooks, use o URL específico /webhooks/<slug>.',
       expectedPath: '/webhooks/:slug',
+      basePathSupported: true,
+      resolutionPolicy: 'single-active-inbound-webhook-only',
     });
   });
 
