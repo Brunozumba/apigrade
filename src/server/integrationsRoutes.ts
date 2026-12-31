@@ -104,7 +104,7 @@ function removePath(root: Record<string, unknown>, path: string): void {
 }
 
 /** Declarative JSON-only filters and transformations. Never evaluates user code. */
-function applyIntegrationRouteRules(
+export function applyIntegrationRouteRules(
   input: unknown,
   filters: unknown,
   transform: unknown
