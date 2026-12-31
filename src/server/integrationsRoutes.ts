@@ -7,8 +7,10 @@ import {
   encryptSecret,
   generateOpaqueToken,
   generatePrefixedKey,
-  hashToken,
   maskSecretHint,
+  decryptSecret,
+  safeExternalFetch,
+  signHmacPayload,
   validateExternalUrl,
   verifyTokenHash,
 } from './crypto.ts';
@@ -370,4 +372,109 @@ export function registerIntegrationsRoutes(app: Express): void {
     ).orderBy(schema.integrationEvents.receivedAt).limit(100);
     return res.json({ events: rows });
   });
+}
+
+
+/**
+ * Durable integration delivery worker. Called by the authenticated platform cron.
+ * Claims pending rows before network I/O so overlapping cron invocations do not
+ * intentionally process the same delivery at the same time.
+ */
+export async function processPendingIntegrationDeliveries(limit = 20): Promise<{ claimed: number; delivered: number; retrying: number; deadLetter: number }> {
+  const db = getDb();
+  if (!db) throw new Error('A base de dados não está configurada.');
+  const now = new Date();
+  const candidates = await db.select({
+    delivery: schema.integrationDeliveries,
+    route: schema.integrationRoutes,
+    event: schema.integrationEvents,
+    source: schema.integrations,
+  })
+    .from(schema.integrationDeliveries)
+    .innerJoin(schema.integrationRoutes, eq(schema.integrationDeliveries.routeId, schema.integrationRoutes.id))
+    .innerJoin(schema.integrationEvents, eq(schema.integrationDeliveries.eventId, schema.integrationEvents.id))
+    .innerJoin(schema.integrations, eq(schema.integrationRoutes.sourceIntegrationId, schema.integrations.id))
+    .where(and(
+      eq(schema.integrationDeliveries.status, 'pending'),
+      eq(schema.integrationRoutes.status, 'active'),
+      eq(schema.integrations.status, 'active')
+    ))
+    .limit(Math.max(1, Math.min(limit, 50)));
+
+  let delivered = 0;
+  let retrying = 0;
+  let deadLetter = 0;
+  let claimed = 0;
+  for (const item of candidates) {
+    if (item.delivery.nextRetryAt && item.delivery.nextRetryAt > now) continue;
+    const attempt = item.delivery.attempts + 1;
+    const claim = await db.update(schema.integrationDeliveries).set({
+      status: 'processing',
+      attempts: attempt,
+      updatedAt: new Date(),
+    }).where(and(
+      eq(schema.integrationDeliveries.id, item.delivery.id),
+      eq(schema.integrationDeliveries.status, 'pending')
+    )).returning({ id: schema.integrationDeliveries.id });
+    if (!claim.length) continue;
+    claimed += 1;
+
+    const targetUrl = item.route.targetUrl;
+    const payloadString = JSON.stringify(item.event.payload);
+    const started = Date.now();
+    try {
+      if (!targetUrl) throw new Error('A ligação não tem URL de destino configurado.');
+      const checked = validateExternalUrl(targetUrl, { requireHttps: process.env.NODE_ENV === 'production' });
+      if (!checked.ok) throw new Error(checked.error);
+      const signingSecret = decryptSecret(item.source.signingSecretEncrypted);
+      const signed = signHmacPayload(signingSecret, payloadString);
+      const response = await safeExternalFetch(targetUrl, {
+        method: item.route.method || 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'User-Agent': 'ApiGrade-Integration-Dispatcher/1.0',
+          'X-ApiGrade-Signature': signed.signatureHeader,
+          'X-ApiGrade-Timestamp': String(signed.timestamp),
+          'X-Event-Id': item.event.externalEventId,
+          'X-Event-Type': item.event.eventType,
+          'Idempotency-Key': item.event.externalEventId,
+        },
+        body: payloadString,
+        signal: AbortSignal.timeout(Math.max(1000, Math.min(item.route.timeoutMs, 30000))),
+      }, { requireHttps: process.env.NODE_ENV === 'production', maxRedirects: 2 });
+      const responseText = (await response.text()).slice(0, 4000);
+      const latencyMs = Date.now() - started;
+      if (response.ok) {
+        await db.update(schema.integrationDeliveries).set({
+          status: 'delivered', httpStatus: response.status, latencyMs,
+          responsePreview: responseText, errorMessage: null, updatedAt: new Date(),
+        }).where(eq(schema.integrationDeliveries.id, item.delivery.id));
+        delivered += 1;
+      } else {
+        const terminal = attempt >= item.delivery.maxAttempts;
+        const delay = Math.min(60 * 60 * 1000, 1500 * (2 ** Math.min(attempt - 1, 10)));
+        await db.update(schema.integrationDeliveries).set({
+          status: terminal ? 'dead_letter' : 'pending',
+          httpStatus: response.status, latencyMs, responsePreview: responseText,
+          errorMessage: `HTTP ${response.status}`,
+          nextRetryAt: terminal ? null : new Date(Date.now() + delay),
+          updatedAt: new Date(),
+        }).where(eq(schema.integrationDeliveries.id, item.delivery.id));
+        if (terminal) deadLetter += 1; else retrying += 1;
+      }
+    } catch (error) {
+      const terminal = attempt >= item.delivery.maxAttempts;
+      const delay = Math.min(60 * 60 * 1000, 1500 * (2 ** Math.min(attempt - 1, 10)));
+      await db.update(schema.integrationDeliveries).set({
+        status: terminal ? 'dead_letter' : 'pending',
+        latencyMs: Date.now() - started,
+        errorMessage: error instanceof Error ? error.message.slice(0, 500) : 'Falha de entrega.',
+        nextRetryAt: terminal ? null : new Date(Date.now() + delay),
+        updatedAt: new Date(),
+      }).where(eq(schema.integrationDeliveries.id, item.delivery.id));
+      if (terminal) deadLetter += 1; else retrying += 1;
+    }
+  }
+  return { claimed, delivered, retrying, deadLetter };
 }
