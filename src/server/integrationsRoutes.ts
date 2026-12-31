@@ -417,7 +417,7 @@ export function registerIntegrationsRoutes(app: Express): void {
       return res.status(401).json({ error: 'Credencial de integração inválida.' });
     }
     const hopHeader = cleanText(req.headers['x-apigrade-hop'], 8);
-    const incomingHop = /^\\d+$/.test(hopHeader) ? Number(hopHeader) : 0;
+    const incomingHop = /^\d+$/.test(hopHeader) ? Number(hopHeader) : 0;
     if (incomingHop > 5) return res.status(508).json({ error: 'Limite de encaminhamento atingido; evento bloqueado para evitar ciclos.' });
     const eventType = cleanText(req.body?.type ?? req.body?.event ?? req.headers['x-event-type'], 160);
     const externalEventId = cleanText(req.headers['x-event-id'] ?? req.headers['idempotency-key'] ?? req.body?.id, 180)
