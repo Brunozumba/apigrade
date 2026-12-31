@@ -239,6 +239,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
       const detectedAuth = result.auth === 'bearer' || result.auth === 'basic' || result.auth === 'api_key' || result.auth === 'none'
         ? result.auth
         : 'none';
+      const requiresSourceCredentials = result.authRequired;
       setAuthType(detectedAuth);
       if (result.authHeaderName) setAuthHeaderName(result.authHeaderName);
       if (result.suggestedEvents.length > 0) setPollingEventName(result.suggestedEvents[0]);
@@ -267,7 +268,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
             authHeaderName: result.authHeaderName || authHeaderName,
             customHeaders: parseCustomHeaders() || { Accept: 'application/json' },
             allowedMethods: methods,
-            pollingEnabled: true,
+            pollingEnabled: !requiresSourceCredentials,
             pollingIntervalSec: 60,
             pollingEventName: result.suggestedEvents[0] || 'data.updated',
             generateWebhookSecret: true,
@@ -313,14 +314,16 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
           plainWebhookSecret: generatedWebhookSecret || primaryWebhookSecret,
         });
       }
-      setPollingEnabled(true);
+      setPollingEnabled(!requiresSourceCredentials);
       setPollingIntervalSec(60);
       setModalOpen(false);
       await onRefresh();
       setActionMessage(
-        existing
-          ? `Integração ${sourceSlug} reutilizada. ${secondaryCreated ? 'API e webhook criados automaticamente.' : 'Os recursos existentes foram preservados.'} Polling automático activo.`
-          : `Integração ${sourceSlug} criada. API secundária e webhook gerados automaticamente; polling activo a cada 60 segundos.`
+        requiresSourceCredentials
+          ? `Integração ${sourceSlug} criada com API e webhook. A origem exige autenticação; o polling ficará em espera até serem fornecidas credenciais válidas.`
+          : existing
+            ? `Integração ${sourceSlug} reutilizada. ${secondaryCreated ? 'API e webhook criados automaticamente.' : 'Os recursos existentes foram preservados.'} Polling automático activo.`
+            : `Integração ${sourceSlug} criada. API secundária e webhook gerados automaticamente; polling activo a cada 60 segundos.`
       );
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'A detecção automática falhou. Verifique o URL e a autenticação da origem.');
