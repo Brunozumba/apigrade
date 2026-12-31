@@ -41,6 +41,33 @@ import {
   type IntegrationInternal,
 } from './store.ts';
 
+async function readResponsePreview(response: Response, maxBytes: number): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder();
+  let total = 0;
+  let output = '';
+  try {
+    while (total < maxBytes) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      const remaining = maxBytes - total;
+      const value = chunk.value.subarray(0, remaining);
+      total += value.byteLength;
+      output += decoder.decode(value, { stream: total < maxBytes });
+      if (value.byteLength < chunk.value.byteLength) {
+        await reader.cancel();
+        break;
+      }
+    }
+    if (total < maxBytes) output += decoder.decode();
+    else await reader.cancel();
+  } finally {
+    reader.releaseLock();
+  }
+  return output;
+}
+
 const FORBIDDEN_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export const DEFAULT_MAX_HOPS = 8;
 
