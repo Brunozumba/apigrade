@@ -103,14 +103,23 @@ test('Cookie consent endpoint records minimal choices and bare /webhooks reports
 
     const whGet = await fetch(`${baseUrl}/webhooks`);
     assert.equal(whGet.status, 200);
-    const whPost = await fetch(`${baseUrl}/webhooks`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-webhook-id': 'test-evt-1' },
-      body: JSON.stringify({ event: 'webhook.test', test: true }),
-    });
-    assert.equal(whPost.status, 404);
-    const whPostJson = (await whPost.json()) as { ok: boolean; expectedPath: string };
-    assert.equal(whPostJson.ok, false);
-    assert.equal(whPostJson.expectedPath, '/webhooks/:slug');
+    const originalWebhooks = [...store.state.webhooks];
+    try {
+      // Ensure this diagnostics test exercises the no-default-webhook branch,
+      // regardless of fixtures loaded by other tests.
+      store.state.webhooks.splice(0, store.state.webhooks.length);
+      const whPost = await fetch(`${baseUrl}/webhooks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-webhook-id': 'test-evt-1' },
+        body: JSON.stringify({ event: 'webhook.test', test: true }),
+      });
+      assert.equal(whPost.status, 404);
+      const whPostJson = (await whPost.json()) as { ok: boolean; expectedPath: string };
+      assert.equal(whPostJson.ok, false);
+      assert.equal(whPostJson.expectedPath, '/webhooks/:slug');
+    } finally {
+      store.state.webhooks.splice(0, store.state.webhooks.length, ...originalWebhooks);
+      store.save();
+    }
   });
 });
