@@ -12,6 +12,7 @@ type Route = {
   eventTypes: string[]; method: string; status: string;
 };
 type EventItem = { id: string; externalEventId: string; eventType: string; status: string; receivedAt: string };
+type DeliveryItem = { id: string; status: string; attempts: number; maxAttempts: number; httpStatus: number; latencyMs: number; errorMessage?: string | null; eventType: string; eventId: string; routeName: string; targetUrl?: string | null; createdAt: string };
 
 const categories = [
   ['ecommerce', 'Comércio electrónico'], ['payments', 'Pagamentos e Finanças'],
@@ -36,6 +37,7 @@ export const IntegrationsView: React.FC = () => {
   const [expanded, setExpanded] = useState<string|null>(null);
   const [routes, setRoutes] = useState<Record<string, Route[]>>({});
   const [events, setEvents] = useState<Record<string, EventItem[]>>({});
+  const [deliveries, setDeliveries] = useState<Record<string, DeliveryItem[]>>({});
   const [routeName, setRouteName] = useState('');
   const [routeTarget, setRouteTarget] = useState('');
   const [routeEvent, setRouteEvent] = useState('*');
@@ -57,12 +59,14 @@ export const IntegrationsView: React.FC = () => {
     if (expanded === id) { setExpanded(null); return; }
     setExpanded(id);
     try {
-      const [r,e] = await Promise.all([
+      const [r,e,d] = await Promise.all([
         apiRequest<{routes:Route[]}>(`/api/integrations/${id}/routes`),
         apiRequest<{events:EventItem[]}>(`/api/integrations/${id}/events`),
+        apiRequest<{deliveries:DeliveryItem[]}>(`/api/integrations/${id}/deliveries`),
       ]);
       setRoutes(v => ({...v,[id]:r.routes||[]}));
       setEvents(v => ({...v,[id]:e.events||[]}));
+      setDeliveries(v => ({...v,[id]:d.deliveries||[]}));
     } catch (err) { setError(err instanceof ApiError ? err.message : 'Falha ao carregar os detalhes.'); }
   };
 
@@ -98,6 +102,14 @@ export const IntegrationsView: React.FC = () => {
     if (!window.confirm(`Suspender e arquivar a integração "${item.name}"? Os dados não serão apagados.`)) return;
     try { await apiRequest(`/api/integrations/${item.id}`,{method:'DELETE'}); await load(); }
     catch (e) { setError(e instanceof ApiError ? e.message : 'Não foi possível arquivar a integração.'); }
+  };
+
+  const retryDelivery = async (integrationId: string, deliveryId: string) => {
+    try {
+      await apiRequest(`/api/integrations/${integrationId}/deliveries/${deliveryId}/retry`, {method:'POST',body:{}});
+      const d=await apiRequest<{deliveries:DeliveryItem[]}>(`/api/integrations/${integrationId}/deliveries`);
+      setDeliveries(v=>({...v,[integrationId]:d.deliveries||[]}));
+    } catch (e) { setError(e instanceof ApiError ? e.message : 'Não foi possível repetir a entrega.'); }
   };
 
   const addRoute = async (id: string, event: React.FormEvent) => {
@@ -149,8 +161,9 @@ export const IntegrationsView: React.FC = () => {
           <form onSubmit={e=>void addRoute(item.id,e)} className="rounded-lg border border-slate-200 bg-white p-4 space-y-3"><h4 className="text-sm font-semibold text-slate-800">Criar ligação de saída</h4><div className="grid gap-3 md:grid-cols-3"><input required value={routeName} onChange={e=>setRouteName(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="Nome da ligação"/><input required type="url" value={routeTarget} onChange={e=>setRouteTarget(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="https://destino.exemplo/webhook"/><input value={routeEvent} onChange={e=>setRouteEvent(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="Evento (ou *)"/></div><button className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white">Guardar ligação</button></form>
           <div><h4 className="mb-2 text-sm font-semibold text-slate-800">Ligações configuradas ({routes[item.id]?.length||0})</h4>{(routes[item.id]||[]).map(r=><div key={r.id} className="mb-2 rounded-lg bg-white p-3 text-sm"><strong>{r.name}</strong><p className="break-all text-xs text-slate-500">{r.targetUrl} · {r.eventTypes.join(', ')}</p></div>)}</div>
           <div><h4 className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-800"><Activity size={15}/> Eventos recentes ({events[item.id]?.length||0})</h4>{(events[item.id]||[]).slice(0,10).map(ev=><div key={ev.id} className="mb-1 flex flex-wrap justify-between gap-2 rounded-lg bg-white p-2 text-xs"><span>{ev.eventType} · {ev.externalEventId}</span><span className="text-slate-500">{ev.status} · {new Date(ev.receivedAt).toLocaleString()}</span></div>)}</div>
+          <div><h4 className="mb-2 text-sm font-semibold text-slate-800">Entregas e tentativas ({deliveries[item.id]?.length||0})</h4>{(deliveries[item.id]||[]).slice(0,20).map(delivery=><div key={delivery.id} className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white p-3 text-xs"><div><strong>{delivery.eventType}</strong><p className="break-all text-slate-500">{delivery.routeName} · HTTP {delivery.httpStatus||'—'} · {delivery.attempts}/{delivery.maxAttempts} tentativas</p>{delivery.errorMessage&&<p className="text-red-600">{delivery.errorMessage}</p>}</div><div className="flex items-center gap-2"><span className="font-semibold">{delivery.status}</span>{['dead_letter','pending'].includes(delivery.status)&&<button onClick={()=>void retryDelivery(item.id,delivery.id)} className="rounded-md border border-slate-300 px-2 py-1 font-semibold">Repetir</button>}</div></div>)}</div>
         </div>}
       </article>)}</div>}
-    <p className="text-xs text-slate-400">As integrações, credenciais encriptadas, regras de encaminhamento e eventos são guardados no Neon PostgreSQL. A entrega efectiva dos eventos e os retries ainda dependem da implementação do worker de processamento.</p>
+    <p className="text-xs text-slate-400">As integrações, credenciais encriptadas, regras de encaminhamento, eventos e entregas são guardados no Neon PostgreSQL. O processamento automático depende de um runtime persistente ou de um scheduler configurado.</p>
   </div>;
 };
