@@ -754,7 +754,7 @@ export async function createGatewayPayment(input: CreatePaymentInput) {
   let primary = getProvider(primaryCode);
   if (!primary?.isConfigured(environment)) {
     const fallbackCode = process.env.PAYMENT_PROVIDER_FALLBACK_CODE?.trim() || '';
-    const fallbackAdapter = fallbackCode && fallbackCode !== primaryCode ? getProvider(fallbackCode) : null;
+    const fallbackAdapter = fallbackCode && fallbackCode !== activePrimaryCode ? getProvider(fallbackCode) : null;
     if (fallbackAdapter?.isConfigured(input.environment)) {
       activePrimaryCode = fallbackCode;
       primary = fallbackAdapter;
