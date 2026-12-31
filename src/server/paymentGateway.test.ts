@@ -263,12 +263,12 @@ test('AppyPay Sandbox adapter obtains and caches OAuth token, then creates an MC
   process.env.APPYPAY_SANDBOX_GPO_API_KEY = 'sandbox-gpo-api-key';
   process.env.APPYPAY_SANDBOX_REF_API_KEY = 'sandbox-ref-api-key';
   let tokenCalls = 0;
-  const calls: Array<{ url: string; method: string; headers: Record<string, string> }> = [];
+  const calls: Array<{ url: string; method: string; headers: Record<string, string>; body?: string }> = [];
   const fetcher: typeof fetch = async (url, init) => {
     const target = String(url);
     const method = String(init?.method || 'GET');
     const headers = (init?.headers || {}) as Record<string, string>;
-    calls.push({ url: target, method, headers });
+    calls.push({ url: target, method, headers, body: typeof init?.body === 'string' ? init.body : undefined });
     if (target.includes('/oauth2/token')) {
       tokenCalls++;
       return new Response(JSON.stringify({ access_token: 'appy-sandbox-token', expires_in: '3599' }), { status: 200 });
@@ -289,10 +289,7 @@ test('AppyPay Sandbox adapter obtains and caches OAuth token, then creates an MC
   assert.equal(first.providerCode, 'appypay');
   assert.equal(first.status, 'pending');
   assert.equal(first.providerTransactionId?.length, 15);
-  const payload = JSON.parse(String((await Promise.resolve({ body: JSON.stringify({
-    amount: 2500, currency: 'AOA', paymentMethod: 'GPO_sandbox-gpo-api-key',
-    paymentInfo: { phoneNumber: '923456789' },
-  }) })).body));
+  const payload = JSON.parse(String(calls[1].body));
   assert.equal(payload.currency, 'AOA');
   assert.equal(payload.paymentMethod, 'GPO_sandbox-gpo-api-key');
   assert.equal(payload.paymentInfo.phoneNumber, '923456789');
@@ -390,7 +387,7 @@ test('AppyPay fallback is used after a definitive MoMenu API-key rejection, not 
       responseStatus: { successful: true, status: 'Success', code: 101, source: 'GPO' },
     }), { status: 200 });
   }), 'appypay');
-  const result = await createGatewayPayment(input({ idempotencyKey: 'idem-appypay-fallback' }));
+  const result = await createGatewayPayment(input({ environment: 'test', idempotencyKey: 'idem-appypay-fallback' }));
   assert.equal(result.payment.providerCode, 'appypay');
   assert.equal(result.payment.status, 'pending');
   assert.equal(fallbackCalls, 2);
