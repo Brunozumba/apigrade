@@ -89,7 +89,7 @@ export interface HttpProbeResult {
   errorCategory?: ProviderErrorCategory;
 }
 
-function buildAuthHeaders(
+export function buildAuthHeaders(
   authType: PrimaryAuthType,
   authHeaderName: string,
   rawSecret: string
