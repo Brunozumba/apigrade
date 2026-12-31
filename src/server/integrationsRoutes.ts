@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
-import { and, eq, isNull, lte, or } from 'drizzle-orm';
+import { and, desc, eq, isNull, lte, or } from 'drizzle-orm';
 import { getDb } from '../db/index.ts';
 import * as schema from '../db/schema.ts';
 import {
@@ -68,7 +68,7 @@ export function registerIntegrationsRoutes(app: Express): void {
     if (!db) return res.status(503).json({ error: 'Base de dados indisponível.' });
     const rows = await db.select().from(schema.integrations).where(
       and(eq(schema.integrations.ownerId, req.currentUser!.id), isNull(schema.integrations.deletedAt))
-    ).orderBy(schema.integrations.createdAt);
+    ).orderBy(desc(schema.integrations.createdAt));
     return res.json({ integrations: rows.map(safeIntegration) });
   });
 
@@ -382,7 +382,7 @@ export function registerIntegrationsRoutes(app: Express): void {
     if (!current) return res.status(404).json({ error: 'Integração não encontrada.' });
     const rows = await db.select().from(schema.integrationEvents).where(
       and(eq(schema.integrationEvents.integrationId, current.id), eq(schema.integrationEvents.ownerId, req.currentUser!.id))
-    ).orderBy(schema.integrationEvents.receivedAt).limit(100);
+    ).orderBy(desc(schema.integrationEvents.receivedAt)).limit(100);
     return res.json({ events: rows });
   });
   app.get('/api/integrations/:id/deliveries', requireUserAuth, async (req: AuthedRequest, res: Response) => {
@@ -402,7 +402,7 @@ export function registerIntegrationsRoutes(app: Express): void {
         eq(schema.integrationDeliveries.ownerId, req.currentUser!.id),
         eq(schema.integrationEvents.integrationId, current.id)
       ))
-      .orderBy(schema.integrationDeliveries.createdAt)
+      .orderBy(desc(schema.integrationDeliveries.createdAt))
       .limit(100);
     return res.json({ deliveries: rows.map((row) => ({
       id: row.delivery.id, status: row.delivery.status, attempts: row.delivery.attempts,
