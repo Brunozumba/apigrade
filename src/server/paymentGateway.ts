@@ -633,19 +633,20 @@ export class AppyPayPaymentProviderAdapter implements PaymentProviderAdapter {
   }
 
   verifyWebhook(_rawBody: string, headers: Record<string, string | string[] | undefined>): boolean {
-    const config = this.config('production');
-    const username = config.webhookUsername;
-    const password = config.webhookPassword;
     const authorization = headerValue(headers, 'authorization');
-    if (!username || !password || !authorization.startsWith('Basic ')) return false;
+    if (!authorization.startsWith('Basic ')) return false;
     let provided: Buffer;
     try {
       provided = Buffer.from(authorization.slice(6).trim(), 'base64');
     } catch {
       return false;
     }
-    const expected = Buffer.from(`${username}:${password}`, 'utf8');
-    return provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
+    return (['production', 'test'] as const).some((environment) => {
+      const config = this.config(environment);
+      if (!config.webhookUsername || !config.webhookPassword) return false;
+      const expected = Buffer.from(`${config.webhookUsername}:${config.webhookPassword}`, 'utf8');
+      return provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
+    });
   }
 }
 
@@ -676,7 +677,9 @@ export function getPaymentProviderDiagnostics(environment: PaymentEnvironment = 
   const a = getProvider(primary);
   const b = fallback ? getProvider(fallback) : null;
   const webhookConfigured = primary === 'momenu'
-    ? Boolean(process.env.MOMENU_WEBHOOK_SECRET || process.env.MOMENU_API_KEY_WEBHOOK_SECRET)
+    ? Boolean(environment === 'test'
+        ? process.env.MOMENU_SANDBOX_WEBHOOK_SECRET
+        : process.env.MOMENU_WEBHOOK_SECRET || process.env.MOMENU_API_KEY_WEBHOOK_SECRET)
     : primary === 'appypay'
       ? Boolean(
           appyPayConfig(environment).webhookUsername &&
