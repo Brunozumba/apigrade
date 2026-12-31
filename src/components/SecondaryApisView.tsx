@@ -2,11 +2,15 @@ import React, { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
+  Edit3,
+  Globe,
   KeyRound,
   Layers,
   Play,
   Power,
+  RefreshCw,
   RotateCw,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -19,6 +23,14 @@ import type {
 } from '../shared/types';
 import { apiRequest, ApiError, copyToClipboard, formatDateTime } from '../lib/apiClient';
 import { GeneratedBaseUrlsBar } from './GeneratedBaseUrlsBar';
+import {
+  ColorPicker,
+  DEFAULT_EXTERNAL_COLOR,
+  DEFAULT_MANAGED_COLOR,
+  getColorLabel,
+  hexToRgba,
+  resolveAccentHex,
+} from '../lib/colorPalette';
 
 interface SecondaryApisViewProps {
   mode: 'secondary' | 'keys';
@@ -79,6 +91,14 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
 
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
   const [filterPrimary, setFilterPrimary] = useState('all');
+  const [sortBy, setSortBy] = useState<'recent' | 'name' | 'primary' | 'requests' | 'status'>('recent');
+
+  // Edit Name & Color state
+  const [editingSec, setEditingSec] = useState<SecondaryApiPublic | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editColor, setEditColor] = useState<string | null>(null);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   useEffect(() => {
     if (preselectedPrimary) {
@@ -210,18 +230,72 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
     await onRefresh();
   };
 
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
+
+  const handleManualRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await onRefresh();
+      setRefreshMessage(`APIs secundárias actualizadas às ${new Date().toLocaleTimeString()}.`);
+    } catch (err) {
+      setRefreshMessage(err instanceof ApiError ? err.message : 'Não foi possível actualizar.');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const openEditSec = (sec: SecondaryApiPublic) => {
+    setEditingSec(sec);
+    setEditName(sec.name);
+    setEditColor(sec.accentColor ?? null);
+    setEditError(null);
+  };
+
+  const handleSaveEditSec = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSec) return;
+    if (editName.trim().length < 2) {
+      setEditError('O nome deve ter pelo menos 2 caracteres.');
+      return;
+    }
+    setEditSaving(true);
+    setEditError(null);
+    try {
+      await apiRequest(`/api/secondary-apis/${editingSec.id}`, {
+        method: 'PATCH',
+        body: { name: editName.trim(), accentColor: editColor },
+      });
+      setEditingSec(null);
+      await onRefresh();
+    } catch (err) {
+      setEditError(err instanceof ApiError ? err.message : 'Erro ao guardar alterações.');
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
   const toggleEvent = (ev: string) => {
     setSelectedEvents((prev) => (prev.includes(ev) ? prev.filter((x) => x !== ev) : [...prev, ev]));
   };
 
-  const visibleList = secondaryApis.filter((s) => filterPrimary === 'all' || s.primaryApiId === filterPrimary);
+  const primaryById = new Map(primaryApis.map((p) => [p.id, p]));
+  const visibleList = secondaryApis
+    .filter((s) => filterPrimary === 'all' || s.primaryApiId === filterPrimary)
+    .sort((a, b) => {
+      if (sortBy === 'name') return a.name.localeCompare(b.name);
+      if (sortBy === 'primary') return a.primaryApiName.localeCompare(b.primaryApiName);
+      if (sortBy === 'requests') return b.totalRequests - a.totalRequests;
+      if (sortBy === 'status') return a.status.localeCompare(b.status);
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-slate-900">
-            {mode === 'keys' ? 'Cofre de Chaves de API' : 'Gerador & Gestão de APIs Secundárias'}
+            {mode === 'keys' ? 'Chaves de Acesso das suas APIs' : 'APIs Secundárias (Cópias Seguras)'}
           </h1>
           <p className="text-sm text-slate-600 mt-0.5">
             {mode === 'keys'
@@ -229,16 +303,41 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
               : 'Crie até 10 endpoints independentes por API principal, cada um com endereço próprio, chave de acesso e Webhook.'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openGenerator}
-          disabled={primaryApis.length === 0}
-          className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-        >
-          <Layers className="w-4 h-4" />
-          <span>Gerar APIs Secundárias</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={refreshing}
+            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <span>{refreshing ? 'A actualizar...' : 'Actualizar'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={openGenerator}
+            disabled={primaryApis.length === 0}
+            className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Layers className="w-4 h-4" />
+            <span>Gerar APIs Secundárias</span>
+          </button>
+        </div>
       </div>
+
+      {refreshMessage && (
+        <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-center justify-between gap-3">
+          <span>{refreshMessage}</span>
+          <button
+            type="button"
+            onClick={() => setRefreshMessage(null)}
+            aria-label="Fechar aviso"
+            className="text-blue-700 hover:text-blue-900 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {baseUrls && <GeneratedBaseUrlsBar baseUrls={baseUrls} />}
 
@@ -366,6 +465,23 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
               ))}
             </select>
           </div>
+          <div className="flex items-center gap-2 text-xs">
+            <label htmlFor="sec-sort" className="text-slate-600 font-medium">
+              Ordenar:
+            </label>
+            <select
+              id="sec-sort"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'recent' | 'name' | 'primary' | 'requests' | 'status')}
+              className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs"
+            >
+              <option value="recent">Mais recentes</option>
+              <option value="name">Nome (A–Z)</option>
+              <option value="primary">Por API Principal</option>
+              <option value="requests">Mais usadas</option>
+              <option value="status">Por estado</option>
+            </select>
+          </div>
         </div>
       )}
 
@@ -380,7 +496,22 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
           </p>
         </div>
       ) : (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 px-1">
+            <span className="inline-flex items-center gap-1.5 font-medium text-emerald-800">
+              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" aria-hidden="true" />
+              <span>Cópia de API criada pelo ApiGrade</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5 font-medium text-violet-800">
+              <span className="w-2.5 h-2.5 rounded-sm bg-violet-500" aria-hidden="true" />
+              <span>Cópia de API vinda de outro app</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-sky-800">
+              <span className="w-2.5 h-2.5 rounded-sm bg-sky-500" aria-hidden="true" />
+              <span>Link de Webhook (avisos)</span>
+            </span>
+          </div>
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
@@ -394,17 +525,63 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {visibleList.map((sec) => (
-                  <tr key={sec.id} className="hover:bg-slate-50/60 align-top">
+                {visibleList.map((sec) => {
+                  const parentApi = primaryById.get(sec.primaryApiId);
+                  const parentManaged = parentApi?.isManaged ?? false;
+                  const accentHex = resolveAccentHex(sec.accentColor, parentManaged, parentApi?.accentColor ?? null);
+                  return (
+                  <tr
+                    key={sec.id}
+                    className="align-top transition-colors"
+                    style={{
+                      backgroundColor: hexToRgba(accentHex, 0.03),
+                      borderLeft: `4px solid ${accentHex}`,
+                    }}
+                  >
                     <td className="py-3 px-4">
-                      <div className="font-medium text-slate-900">{sec.name}</div>
-                      <div className="text-xs text-slate-500 mt-0.5">
-                        Origem: {sec.primaryApiName} · {sec.rateLimitPerMin} req/min
+                      <div className="flex items-start gap-2.5">
+                        <span
+                          className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 text-white"
+                          style={{ backgroundColor: accentHex }}
+                        >
+                          {parentManaged ? <Sparkles className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-slate-900">{sec.name}</span>
+                            {sec.accentColor && (
+                              <span
+                                className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded-full border bg-white"
+                                style={{ borderColor: hexToRgba(accentHex, 0.4), color: accentHex }}
+                              >
+                                <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: accentHex }} />
+                                {getColorLabel(sec.accentColor)}
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            className={`text-xs font-medium mt-0.5 ${
+                              parentManaged ? 'text-emerald-700' : 'text-violet-700'
+                            }`}
+                          >
+                            {parentManaged ? 'Criada pelo ApiGrade' : 'De outro app'}
+                            <span className="text-slate-300 mx-1">·</span>
+                            <span className="font-normal text-slate-500">
+                              {sec.primaryApiName} · {sec.rateLimitPerMin} req/min
+                            </span>
+                          </div>
+                        </div>
                       </div>
                     </td>
                     <td className="py-3 px-4 space-y-1.5">
                       <div className="flex items-center gap-1.5">
-                        <span className="text-[10px] font-semibold uppercase text-slate-400 shrink-0">API</span>
+                        <span
+                          className={`text-[10px] font-bold uppercase shrink-0 ${
+                            parentManaged ? 'text-emerald-700' : 'text-violet-700'
+                          }`}
+                        >
+                          API
+                        </span>
                         <code
                           className="font-mono text-xs text-slate-800 block max-w-[260px] truncate"
                           title={sec.apiBaseUrl || sec.endpointUrl}
@@ -425,7 +602,7 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                         </button>
                       </div>
                       <div className="flex items-center gap-1.5">
-                        <span className="text-[10px] font-semibold uppercase text-slate-400 shrink-0">WH</span>
+                        <span className="text-[10px] font-bold uppercase text-sky-700 shrink-0">WH</span>
                         <code
                           className="font-mono text-[11px] text-slate-600 block max-w-[260px] truncate"
                           title={sec.generatedWebhookUrl || sec.webhookUrl}
@@ -482,6 +659,16 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                         </button>
                         <button
                           type="button"
+                          onClick={() => openEditSec(sec)}
+                          aria-label={`Editar nome e cor de ${sec.name}`}
+                          title="Editar nome e cor"
+                          className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          <span>Cor / Nome</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => onOpenDocs(sec)}
                           className="px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
                         >
@@ -516,9 +703,79 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
+          </div>
+        </div>
+        </div>
+      )}
+
+      {/* Modal: Edit Secondary API Name & Color */}
+      {editingSec && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-sec-modal-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h2 id="edit-sec-modal-title" className="text-sm font-semibold text-slate-900">
+                Editar Nome e Cor — API Secundária
+              </h2>
+              <button type="button" onClick={() => setEditingSec(null)} aria-label="Fechar">
+                <X className="w-4 h-4 text-slate-400 hover:text-slate-700" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditSec} className="p-5 space-y-4">
+              {editError && (
+                <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+                  {editError}
+                </div>
+              )}
+              <div>
+                <label htmlFor="edit-sec-name" className="block text-xs font-medium text-slate-700 mb-1">
+                  Nome de identificação
+                </label>
+                <input
+                  id="edit-sec-name"
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+                <ColorPicker
+                  value={editColor}
+                  onChange={setEditColor}
+                  defaultHex={
+                    primaryById.get(editingSec.primaryApiId)?.isManaged
+                      ? DEFAULT_MANAGED_COLOR
+                      : DEFAULT_EXTERNAL_COLOR
+                  }
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingSec(null)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={editSaving}
+                  className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
+                >
+                  {editSaving ? 'A guardar...' : 'Guardar alterações'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

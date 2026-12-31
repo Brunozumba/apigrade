@@ -151,6 +151,7 @@ export interface PrimaryApiInternal {
   status: 'active' | 'suspended';
   isManaged?: boolean;
   managedSlug?: string | null;
+  accentColor?: string | null;
   managedRecords?: Array<Record<string, unknown>>;
   totalRequests: number;
   totalLatencyMs: number;
@@ -168,6 +169,7 @@ export interface SecondaryApiInternal {
   ownerId: string;
   primaryApiId: string;
   name: string;
+  accentColor?: string | null;
   slug: string;
   webhookIngestToken: string;
   linkedWebhookId?: string | null;
@@ -195,6 +197,7 @@ export interface WebhookInternal {
   id: string;
   ownerId: string;
   name: string;
+  accentColor?: string | null;
   slug?: string;
   direction: 'outbound' | 'inbound';
   targetUrl: string;
@@ -452,6 +455,12 @@ const DEFAULT_SETTINGS: PlatformSettings = {
   webhookTimeoutMs: 8000,
   enforceHttpsOutbound: true,
   notificationsEnabled: true,
+  retentionRequestLogsDays: 30,
+  retentionDeliveryLogsDays: 30,
+  retentionInboundAttemptsDays: 14,
+  retentionNotificationsDays: 60,
+  retentionMetricsDays: 90,
+  retentionAuditLogsDays: 180,
 };
 
 function createInitialState(): DatabaseState {
@@ -502,6 +511,21 @@ class ApiGradeStore {
   private initialized = false;
   private snapshotVersion: number | null = null;
   private pendingNeonSync: NodeJS.Timeout | null = null;
+  private writeInFlight: Promise<void> | null = null;
+  private dirtyRevision = 0;
+  private flushedRevision = 0;
+  private lastRemoteCheckAt = 0;
+  private deletedIds: {
+    primaryApis: Set<string>;
+    secondaryApis: Set<string>;
+    webhooks: Set<string>;
+    eventDefinitions: Set<string>;
+  } = {
+    primaryApis: new Set(),
+    secondaryApis: new Set(),
+    webhooks: new Set(),
+    eventDefinitions: new Set(),
+  };
   private postgresSchemaMissing = false;
   private warnedSchemaMissing = false;
   private schemaTablesPresent: number | null = null;
@@ -652,24 +676,243 @@ class ApiGradeStore {
     };
   }
 
-  private async persistToPostgresWithCas(): Promise<void> {
-    const result = await saveNeonStateSnapshotWithVersion(this.state, this.snapshotVersion);
-    if (!result.ok) {
-      // Do NOT blindly retry with stale in-memory state — that would overwrite another instance's commit.
-      throw new Error(
-        `Conflito de concorrência ao gravar estado no PostgreSQL (versão esperada ${this.snapshotVersion ?? 'nova'}, versão remota ${result.currentVersion}). Recarregue os dados e tente novamente.`
-      );
+  public markDeleted(
+    bucket: 'primaryApis' | 'secondaryApis' | 'webhooks' | 'eventDefinitions',
+    id: string
+  ): void {
+    if (id) this.deletedIds[bucket].add(id);
+  }
+
+  private clearDeletedTombstones(): void {
+    this.deletedIds.primaryApis.clear();
+    this.deletedIds.secondaryApis.clear();
+    this.deletedIds.webhooks.clear();
+    this.deletedIds.eventDefinitions.clear();
+  }
+
+  private normalizeRemoteState(payload: Partial<DatabaseState>): DatabaseState {
+    const initial = createInitialState();
+    return {
+      ...initial,
+      ...payload,
+      notifications: Array.isArray(payload.notifications) ? payload.notifications : [],
+      contentPages: Array.isArray(payload.contentPages) ? payload.contentPages : [],
+      pageViews: Array.isArray(payload.pageViews) ? payload.pageViews : [],
+      retryJobs: Array.isArray(payload.retryJobs) ? payload.retryJobs : [],
+      mfaEnrollmentTokens: Array.isArray(payload.mfaEnrollmentTokens)
+        ? payload.mfaEnrollmentTokens
+        : [],
+      emailChangeTokens: Array.isArray(payload.emailChangeTokens)
+        ? payload.emailChangeTokens
+        : [],
+      userNotifications: Array.isArray(payload.userNotifications)
+        ? payload.userNotifications
+        : [],
+      inboundWebhookAttempts: Array.isArray(payload.inboundWebhookAttempts)
+        ? payload.inboundWebhookAttempts
+        : [],
+      alertRules:
+        payload.alertRules && typeof payload.alertRules === 'object' ? payload.alertRules : {},
+      settings: { ...initial.settings, ...(payload.settings ?? {}) },
+    };
+  }
+
+  private mergeById<T extends { id: string; updatedAt?: string; createdAt?: string; lastSeenAt?: string }>(
+    remote: T[],
+    local: T[],
+    tombstones?: Set<string>
+  ): T[] {
+    const map = new Map<string, T>();
+    const ts = (item: T): number => {
+      const raw = item.updatedAt || item.lastSeenAt || item.createdAt || '';
+      const parsed = raw ? Date.parse(raw) : 0;
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+    for (const r of remote) {
+      if (tombstones?.has(r.id)) continue;
+      map.set(r.id, r);
     }
-    this.snapshotVersion = result.version;
-    await syncCoreEntitiesToPostgres({
-      plans: this.state.plans,
-      users: this.state.users,
-      sessions: this.state.sessions,
-      primaryApis: this.state.primaryApis,
-      secondaryApis: this.state.secondaryApis,
-      webhooks: this.state.webhooks,
-      settings: this.state.settings as unknown as Record<string, unknown>,
-    });
+    for (const l of local) {
+      if (tombstones?.has(l.id)) continue;
+      const existing = map.get(l.id);
+      if (!existing || ts(l) >= ts(existing)) {
+        map.set(l.id, l);
+      }
+    }
+    return [...map.values()].sort((a, b) => ts(b) - ts(a));
+  }
+
+  private mergeRemoteIntoLocal(remote: DatabaseState): void {
+    this.state = {
+      ...remote,
+      plans: this.mergeById(remote.plans as Array<{ id: string }>, this.state.plans as Array<{ id: string }>) as DatabaseState['plans'],
+      users: this.mergeById(
+        remote.users as Array<{ id: string; createdAt?: string; lastActivityAt?: string | null }>,
+        this.state.users as Array<{ id: string; createdAt?: string; lastActivityAt?: string | null }>
+      ) as DatabaseState['users'],
+      sessions: this.mergeById(remote.sessions, this.state.sessions).slice(0, 500),
+      primaryApis: this.mergeById(remote.primaryApis, this.state.primaryApis, this.deletedIds.primaryApis),
+      secondaryApis: this.mergeById(remote.secondaryApis, this.state.secondaryApis, this.deletedIds.secondaryApis),
+      webhooks: this.mergeById(remote.webhooks, this.state.webhooks, this.deletedIds.webhooks),
+      eventDefinitions: this.mergeById(
+        remote.eventDefinitions,
+        this.state.eventDefinitions,
+        this.deletedIds.eventDefinitions
+      ),
+      deliveryLogs: this.mergeById(remote.deliveryLogs, this.state.deliveryLogs).slice(0, 1000),
+      requestLogs: this.mergeById(remote.requestLogs, this.state.requestLogs).slice(0, 1000),
+      inboundWebhookAttempts: this.mergeById(
+        remote.inboundWebhookAttempts ?? [],
+        this.state.inboundWebhookAttempts ?? []
+      ).slice(0, 300),
+      auditLogs: this.mergeById(remote.auditLogs, this.state.auditLogs).slice(0, 500),
+      notifications: this.mergeById(remote.notifications, this.state.notifications),
+      userNotifications: this.mergeById(
+        remote.userNotifications ?? [],
+        this.state.userNotifications ?? []
+      ).slice(0, 500),
+      supportTickets: this.mergeById(remote.supportTickets, this.state.supportTickets),
+      invoices: this.mergeById(remote.invoices, this.state.invoices),
+      contentPages: this.mergeById(remote.contentPages, this.state.contentPages),
+      pageViews: this.mergeById(remote.pageViews, this.state.pageViews).slice(0, 2000),
+      retryJobs: this.mergeById(remote.retryJobs, this.state.retryJobs),
+      promoCodes: this.mergeById(remote.promoCodes, this.state.promoCodes),
+      verificationTokens: this.mergeTokensByHash(remote.verificationTokens, this.state.verificationTokens),
+      passwordResetTokens: this.mergeTokensByHash(remote.passwordResetTokens, this.state.passwordResetTokens),
+      mfaEnrollmentTokens: this.mergeTokensByHash(
+        remote.mfaEnrollmentTokens ?? [],
+        this.state.mfaEnrollmentTokens ?? []
+      ),
+      emailChangeTokens: this.mergeTokensByHash(
+        remote.emailChangeTokens ?? [],
+        this.state.emailChangeTokens ?? []
+      ),
+      idempotencyKeys: { ...(remote.idempotencyKeys ?? {}), ...(this.state.idempotencyKeys ?? {}) },
+      alertRules: { ...(remote.alertRules ?? {}), ...(this.state.alertRules ?? {}) },
+      settings: { ...remote.settings, ...this.state.settings },
+    };
+  }
+
+  private mergeTokensByHash<T extends { tokenHash: string; usedAt?: string | null; consumedAt?: string | null }>(
+    remote: T[],
+    local: T[]
+  ): T[] {
+    const map = new Map<string, T>();
+    for (const r of remote) map.set(r.tokenHash, r);
+    for (const l of local) {
+      const existing = map.get(l.tokenHash);
+      if (!existing) {
+        map.set(l.tokenHash, l);
+      } else if ((l.usedAt && !existing.usedAt) || (l.consumedAt && !existing.consumedAt)) {
+        map.set(l.tokenHash, l);
+      }
+    }
+    return [...map.values()];
+  }
+
+  public async syncFromPostgresIfNewer(force = false): Promise<boolean> {
+    const cfg = loadConfig();
+    if (cfg.effectivePersistence !== 'postgres' || !isDatabaseConfigured() || this.postgresSchemaMissing) {
+      return false;
+    }
+    const now = Date.now();
+    if (!force && now - this.lastRemoteCheckAt < 1500) {
+      return false;
+    }
+    this.lastRemoteCheckAt = now;
+    // Wait for any active write first so we don't overwrite in-progress local mutations
+    if (this.writeInFlight) {
+      await this.writeInFlight.catch(() => undefined);
+    }
+    try {
+      const remote = await loadNeonStateSnapshot<Partial<DatabaseState>>();
+      if (!remote || !remote.payload) return false;
+      if (this.snapshotVersion !== null && remote.version <= this.snapshotVersion) {
+        return false;
+      }
+      const normalized = this.normalizeRemoteState(remote.payload);
+      if (this.dirtyRevision > this.flushedRevision) {
+        this.mergeRemoteIntoLocal(normalized);
+      } else {
+        this.state = normalized;
+      }
+      this.snapshotVersion = remote.version;
+      this.bootstrapAdminFromEnvIfConfigured();
+      return true;
+    } catch (err) {
+      const info = sanitizeDbError(err);
+      console.warn(
+        '[ApiGrade Postgres] Falha ao sincronizar snapshot remoto:',
+        info.code ? `${info.code}: ${info.summary}` : info.summary
+      );
+      return false;
+    }
+  }
+
+  private async persistToPostgresWithCas(): Promise<void> {
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const result = await saveNeonStateSnapshotWithVersion(this.state, this.snapshotVersion);
+      if (result.ok) {
+        this.snapshotVersion = result.version;
+        this.clearDeletedTombstones();
+        try {
+          await syncCoreEntitiesToPostgres({
+            plans: this.state.plans,
+            users: this.state.users,
+            sessions: this.state.sessions,
+            primaryApis: this.state.primaryApis,
+            secondaryApis: this.state.secondaryApis,
+            webhooks: this.state.webhooks,
+            settings: this.state.settings as unknown as Record<string, unknown>,
+          });
+        } catch (syncErr) {
+          const info = sanitizeDbError(syncErr);
+          console.warn(
+            '[ApiGrade Postgres] Snapshot gravado (v' +
+              result.version +
+              '), mas aviso na sincronização relacional:',
+            info.code ? `${info.code}: ${info.summary}` : info.summary
+          );
+        }
+        return;
+      }
+
+      console.warn(
+        `[ApiGrade Postgres] Conflito CAS na tentativa ${attempt}/${maxAttempts} (esperada v${this.snapshotVersion ?? 'nova'}, remota v${result.currentVersion}). A recarregar e fundir alterações...`
+      );
+      const remote = await loadNeonStateSnapshot<Partial<DatabaseState>>();
+      if (!remote || !remote.payload) {
+        this.snapshotVersion = result.currentVersion;
+        continue;
+      }
+      const normalized = this.normalizeRemoteState(remote.payload);
+      this.mergeRemoteIntoLocal(normalized);
+      this.snapshotVersion = remote.version;
+    }
+    throw new Error(
+      `Conflito persistente de concorrência ao gravar estado no PostgreSQL após ${maxAttempts} tentativas. Tente novamente.`
+    );
+  }
+
+  private enqueuePostgresWrite(): Promise<void> {
+    if (this.writeInFlight) {
+      return this.writeInFlight;
+    }
+    const runner = (async () => {
+      try {
+        while (true) {
+          const targetRevision = this.dirtyRevision;
+          await this.persistToPostgresWithCas();
+          this.flushedRevision = targetRevision;
+          if (this.dirtyRevision === targetRevision) break;
+        }
+      } finally {
+        this.writeInFlight = null;
+      }
+    })();
+    this.writeInFlight = runner;
+    return runner;
   }
 
   public async flush(): Promise<void> {
@@ -680,23 +923,26 @@ class ApiGradeStore {
     }
     if (cfg.effectivePersistence === 'postgres' && isDatabaseConfigured() && !this.postgresSchemaMissing) {
       try {
-        await this.persistToPostgresWithCas();
+        // Ensure at least one write runs if called directly after in-place mutations
+        this.dirtyRevision += 1;
+        while (this.flushedRevision < this.dirtyRevision) {
+          await this.enqueuePostgresWrite();
+        }
       } catch (err) {
         const info = sanitizeDbError(err);
         if (info.code === '42P01') {
           this.postgresSchemaMissing = true;
           this.warnSchemaMissingOnce();
-        }
-        if (cfg.isProduction && cfg.persistenceMode === 'postgres') {
-          throw new Error(
-            `Falha ao persistir estado no PostgreSQL (${info.code ?? 'DB_ERROR'}): ${info.summary}`
-          );
-        }
-        if (info.code !== '42P01') {
-          console.warn(
-            '[ApiGrade Postgres] Falha ao sincronizar snapshot:',
+        } else {
+          console.error(
+            '[ApiGrade Postgres] Falha ao persistir estado no PostgreSQL:',
             info.code ? `${info.code}: ${info.summary}` : info.summary
           );
+          if (cfg.effectivePersistence === 'postgres') {
+            throw new Error(
+              `Falha ao guardar os dados no Neon PostgreSQL (${info.code ?? 'DB_ERROR'}): ${info.summary}`
+            );
+          }
         }
       }
     }
@@ -835,6 +1081,7 @@ class ApiGradeStore {
   }
 
   public save(): void {
+    this.dirtyRevision += 1;
     const cfg = loadConfig();
     if (cfg.effectivePersistence === 'local_json' || this.postgresSchemaMissing) {
       this.saveLocalOnly();
@@ -847,7 +1094,7 @@ class ApiGradeStore {
     ) {
       this.pendingNeonSync = setTimeout(() => {
         this.pendingNeonSync = null;
-        void this.persistToPostgresWithCas().catch((err) => {
+        void this.enqueuePostgresWrite().catch((err) => {
           const info = sanitizeDbError(err);
           if (info.code === '42P01') {
             this.postgresSchemaMissing = true;
@@ -1031,6 +1278,7 @@ class ApiGradeStore {
       id: api.id,
       ownerId: api.ownerId,
       name: api.name,
+      accentColor: api.accentColor ?? null,
       description: api.description,
       baseUrl: api.baseUrl,
       authType: api.authType,
@@ -1083,6 +1331,7 @@ class ApiGradeStore {
       primaryApiId: sec.primaryApiId,
       primaryApiName: parent?.name ?? 'API Principal',
       name: sec.name,
+      accentColor: sec.accentColor ?? null,
       slug: sec.slug,
       apiBaseUrl: endpointUrl,
       endpointUrl,
@@ -1128,6 +1377,7 @@ class ApiGradeStore {
       id: wh.id,
       ownerId: wh.ownerId,
       name: wh.name,
+      accentColor: wh.accentColor ?? null,
       slug,
       direction: wh.direction,
       targetUrl: wh.targetUrl,

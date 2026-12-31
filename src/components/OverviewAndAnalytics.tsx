@@ -9,9 +9,13 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  Activity,
+  ArrowRight,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
+  Globe,
   Layers,
   Play,
   Plus,
@@ -19,6 +23,7 @@ import {
   Send,
   Server,
   ShieldCheck,
+  Sparkles,
   Webhook,
   X,
   XCircle,
@@ -75,6 +80,8 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
   const [quickTesting, setQuickTesting] = useState(false);
   const [quickTestResult, setQuickTestResult] = useState<QuickTestResponse | null>(null);
   const [quickTestError, setQuickTestError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
   const [guideMode, setGuideMode] = useState<'simple' | 'developer'>('simple');
 
   const copyText = (id: string, value: string) => {
@@ -91,17 +98,39 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
       setQuickTestResult(res);
       onRefresh();
     } catch (err) {
-      setQuickTestError(err instanceof ApiError ? err.message : 'Não foi possível executar o teste rápido.');
+      setQuickTestError(err instanceof ApiError ? err.message : t('Não foi possível executar o teste rápido.', 'Could not run the quick check.'));
     } finally {
       setQuickTesting(false);
+    }
+  };
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    setRefreshNotice(null);
+    try {
+      await onRefresh();
+      setRefreshNotice(
+        t(`Actualizado às ${new Date().toLocaleTimeString()}.`, `Updated at ${new Date().toLocaleTimeString()}.`)
+      );
+    } catch (err) {
+      setRefreshNotice(
+        err instanceof ApiError ? err.message : t('Erro ao actualizar os dados.', 'Failed to refresh data.')
+      );
+    } finally {
+      setRefreshing(false);
     }
   };
 
   if (loading && !metrics) {
     return (
       <div className="space-y-6">
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map((i) => (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {[1, 2].map((i) => (
+            <div key={i} className="h-28 bg-white border border-slate-200 rounded-2xl animate-pulse" />
+          ))}
+        </div>
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+          {[1, 2, 3, 4, 5].map((i) => (
             <div key={i} className="h-24 bg-white border border-slate-200 rounded-xl animate-pulse" />
           ))}
         </div>
@@ -131,42 +160,63 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
     eventBreakdown: [],
   };
 
+  // Origin breakdown (clear colors for beginners: Emerald = Created by ApiGrade, Violet = From another app)
+  const managedPrimaryCount = primaryApis.filter((p) => p.isManaged).length;
+  const externalPrimaryCount = primaryApis.filter((p) => !p.isManaged).length;
+  const generatedWebhooksCount = webhooks.filter((w) => !w.parentWebhookId && w.direction === 'inbound').length;
+  const externalWebhooksCount = webhooks.filter((w) => !w.parentWebhookId && w.direction !== 'inbound').length;
+  const primaryById = new Map(primaryApis.map((p) => [p.id, p]));
+
   const hasPrimary = primaryApis.length > 0;
   const hasSecondary = secondaryApis.length > 0;
   const hasVerifiedWebhook =
     webhooks.some((w) => w.lastTestStatus === 'passed') || m.successfulDeliveries > 0;
+
   const readinessSteps = [
     {
       done: hasPrimary,
-      title: t('1. API Principal conectada', '1. Primary API connected'),
+      number: '1',
+      title: t('Criar ou ligar a primeira API', 'Create or connect your first API'),
       desc: t(
-        'Adicione a sua API externa ou use a API gerida com credenciais encriptadas.',
-        'Connect your external API or use the managed API with encrypted credentials.'
+        'Escolha entre criar uma API nova aqui no ApiGrade (verde) ou ligar uma API de outro site/app (roxo).',
+        'Choose between creating an API inside ApiGrade (green) or connecting one from another app (purple).'
       ),
-      actionLabel: hasPrimary ? t('Gerir APIs', 'Manage APIs') : t('Conectar API', 'Connect API'),
+      actionLabel: hasPrimary ? t('Ver Minhas APIs', 'View My APIs') : t('Começar agora', 'Get started'),
       target: 'primary-apis',
+      accentBox: 'bg-emerald-50 border-emerald-200',
+      numClass: 'bg-emerald-600 text-white',
+      btnClass: 'text-emerald-800',
     },
     {
       done: hasSecondary,
-      title: t('2. API Secundária & Chave isolada', '2. Secondary API & isolated key'),
+      number: '2',
+      title: t('Gerar cópias seguras (até 10)', 'Generate safe copies (up to 10)'),
       desc: t(
-        'Gere até 10 endpoints independentes sem expor a chave original.',
-        'Generate up to 10 independent endpoints without exposing the original key.'
+        'Cada cópia tem o seu próprio endereço e senha, sem nunca mostrar a chave da sua API original.',
+        'Each copy gets its own link and key so your main secret stays hidden.'
       ),
-      actionLabel: hasSecondary ? t('Ver Endpoints', 'View Endpoints') : t('Gerar API', 'Generate API'),
+      actionLabel: hasSecondary ? t('Gerir cópias', 'Manage copies') : t('Gerar cópias', 'Generate copies'),
       target: 'secondary-apis',
+      accentBox: 'bg-violet-50 border-violet-200',
+      numClass: 'bg-violet-600 text-white',
+      btnClass: 'text-violet-800',
     },
     {
       done: hasVerifiedWebhook,
-      title: t('3. Webhook testado e verificado', '3. Webhook tested & verified'),
+      number: '3',
+      title: t('Activar avisos (Webhooks)', 'Turn on alerts (Webhooks)'),
       desc: t(
-        'Valide entregas HMAC-SHA256 com resposta HTTP 2xx e retry automático.',
-        'Verify HMAC-SHA256 deliveries with HTTP 2xx response and automatic retry.'
+        'Receba avisos automáticos quando acontece um pagamento ou evento e veja tudo no Registo e Erros.',
+        'Get notified automatically when a payment or event happens and inspect everything in Logs.'
       ),
-      actionLabel: hasVerifiedWebhook ? t('Ver Logs', 'View Logs') : t('Configurar Webhook', 'Setup Webhook'),
+      actionLabel: hasVerifiedWebhook ? t('Ver registos', 'View logs') : t('Abrir Webhooks', 'Open Webhooks'),
       target: hasVerifiedWebhook ? 'logs' : 'webhooks',
+      accentBox: 'bg-sky-50 border-sky-200',
+      numClass: 'bg-sky-600 text-white',
+      btnClass: 'text-sky-800',
     },
   ];
+
   const completedSteps = readinessSteps.filter((s) => s.done).length;
   const sampleEndpoint = secondaryApis[0]?.endpointUrl || `${baseUrls.apiBaseUrl}/my-endpoint`;
   const sampleWebhook = webhooks[0]?.brandedWebhookUrl || `${baseUrls.webhookReceiveBaseUrl}/my-webhook`;
@@ -179,16 +229,16 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-slate-900">
-            {t('Painel Operacional', 'Operations Dashboard')}
+            {t('Resumo da sua conta', 'Your workspace overview')}
           </h1>
           <p className="text-sm text-slate-600 mt-0.5">
             {t(
-              'Gira, teste e monitore as suas APIs principais, até 10 APIs secundárias e Webhooks em tempo real.',
-              'Manage, test, and monitor your primary APIs, up to 10 secondary APIs, and webhooks in real time.'
+              'Veja rapidamente as suas APIs, os seus avisos (Webhooks) e o que foi criado aqui ou ligado de outros apps.',
+              'Quickly see your APIs, webhooks, and whether each came from ApiGrade or another app.'
             )}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleQuickTest}
@@ -196,15 +246,16 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
             className="px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5" />
-            <span>{quickTesting ? t('A testar...', 'Testing...') : t('Testar Tudo Agora', 'Run Health Check')}</span>
+            <span>{quickTesting ? t('A verificar...', 'Checking...') : t('Testar se está tudo OK', 'Run health check')}</span>
           </button>
           <button
             type="button"
-            onClick={onRefresh}
-            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={handleRefresh}
+            disabled={refreshing}
+            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>{t('Actualizar', 'Refresh')}</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <span>{refreshing ? t('A actualizar...', 'Refreshing...') : t('Actualizar', 'Refresh')}</span>
           </button>
           <button
             type="button"
@@ -212,10 +263,89 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
             className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>{t('Nova API Principal', 'New Primary API')}</span>
+            <span>{t('Adicionar ou criar API', 'Add or create API')}</span>
           </button>
         </div>
       </div>
+
+      {refreshNotice && (
+        <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900">
+          {refreshNotice}
+        </div>
+      )}
+
+      {/* Clear Color Distinction: System-Generated (Emerald) vs Added from Other Apps (Violet) */}
+      <section aria-label={t('Tipos de API por origem', 'API types by origin')} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <button
+          type="button"
+          onClick={() => onNavigate('primary-apis')}
+          className="text-left bg-emerald-50/70 border border-emerald-200 hover:border-emerald-300 rounded-2xl p-5 transition-colors flex items-start justify-between gap-4 cursor-pointer"
+        >
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 space-y-1">
+              <div className="text-xs font-semibold text-emerald-800">
+                {t('Cor Verde · Criadas pelo ApiGrade', 'Green · Created by ApiGrade')}
+              </div>
+              <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums leading-tight">
+                {managedPrimaryCount}{' '}
+                <span className="font-sans text-sm font-medium text-slate-600">
+                  {managedPrimaryCount === 1 ? t('API criada aqui', 'API built here') : t('APIs criadas aqui', 'APIs built here')}
+                </span>
+                <span className="text-emerald-300 mx-2 font-sans" aria-hidden="true">·</span>
+                {generatedWebhooksCount}{' '}
+                <span className="font-sans text-sm font-medium text-slate-600">
+                  {generatedWebhooksCount === 1 ? t('webhook', 'webhook') : t('webhooks', 'webhooks')}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {t(
+                  'São as ligações novas que o próprio sistema criou e guardou para si, prontas a usar.',
+                  'Fresh endpoints and webhooks created and hosted for you right inside ApiGrade.'
+                )}
+              </p>
+            </div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-emerald-700 shrink-0 mt-1" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('primary-apis')}
+          className="text-left bg-violet-50/70 border border-violet-200 hover:border-violet-300 rounded-2xl p-5 transition-colors flex items-start justify-between gap-4 cursor-pointer"
+        >
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0">
+              <Globe className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 space-y-1">
+              <div className="text-xs font-semibold text-violet-800">
+                {t('Cor Roxa · Vindas de outros apps', 'Purple · Added from other apps')}
+              </div>
+              <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums leading-tight">
+                {externalPrimaryCount}{' '}
+                <span className="font-sans text-sm font-medium text-slate-600">
+                  {externalPrimaryCount === 1 ? t('API de fora', 'external API') : t('APIs de fora', 'external APIs')}
+                </span>
+                <span className="text-violet-300 mx-2 font-sans" aria-hidden="true">·</span>
+                {externalWebhooksCount}{' '}
+                <span className="font-sans text-sm font-medium text-slate-600">
+                  {externalWebhooksCount === 1 ? t('webhook', 'webhook') : t('webhooks', 'webhooks')}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {t(
+                  'São endereços de outros sites ou sistemas (ex.: lojas, pagamentos) que trouxe para ligar aqui.',
+                  'Endpoints from external apps or websites (e.g. stores, payments) connected here.'
+                )}
+              </p>
+            </div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-violet-700 shrink-0 mt-1" />
+        </button>
+      </section>
 
       {/* Auto-Provisioned Starter Kit Banner (shown right after signup with one-time keys) */}
       {onboardingBundle && (
@@ -225,10 +355,16 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
               <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
-                  Tudo pronto! A sua API, Webhook e URL Base já foram gerados e testados
+                  {t(
+                    'Tudo pronto! A sua primeira API e Webhook foram criados e testados',
+                    'All set! Your first API and Webhook were created and tested'
+                  )}
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  Guarde a Chave API e o Segredo HMAC abaixo — por segurança, são exibidos por extenso apenas agora.
+                  {t(
+                    'Guarde a chave e o segredo abaixo num lugar seguro — só aparecem por completo agora.',
+                    'Save the key and secret below safely — they are shown in full only once.'
+                  )}
                 </p>
               </div>
             </div>
@@ -236,7 +372,7 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
               <button
                 type="button"
                 onClick={onDismissOnboarding}
-                aria-label="Fechar resumo inicial"
+                aria-label={t('Fechar resumo inicial', 'Close starter summary')}
                 className="p-1 text-slate-400 hover:text-slate-700"
               >
                 <X className="w-4 h-4" />
@@ -245,12 +381,12 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
-            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+            <div className="p-3.5 bg-emerald-50/60 border border-emerald-200 rounded-lg space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-900">API Inicial Funcional</span>
+                <span className="font-semibold text-emerald-900">API criada pelo ApiGrade</span>
                 <span className={`font-mono font-medium tabular-nums ${onboardingBundle.conformity.api.ok ? 'text-emerald-700' : 'text-red-700'}`}>
                   {onboardingBundle.conformity.api.ok
-                    ? `Testada OK · HTTP ${onboardingBundle.conformity.api.httpStatus} · ${onboardingBundle.conformity.api.latencyMs} ms`
+                    ? `OK · HTTP ${onboardingBundle.conformity.api.httpStatus} · ${onboardingBundle.conformity.api.latencyMs} ms`
                     : `Atenção · HTTP ${onboardingBundle.conformity.api.httpStatus}`}
                 </span>
               </div>
@@ -279,12 +415,12 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
               </div>
             </div>
 
-            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+            <div className="p-3.5 bg-sky-50/60 border border-sky-200 rounded-lg space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-900">Webhook Inicial (HMAC-SHA256)</span>
+                <span className="font-semibold text-sky-900">Webhook criado pelo ApiGrade</span>
                 <span className={`font-mono font-medium tabular-nums ${onboardingBundle.conformity.webhook.ok ? 'text-emerald-700' : 'text-red-700'}`}>
                   {onboardingBundle.conformity.webhook.ok
-                    ? `Testado OK · HTTP ${onboardingBundle.conformity.webhook.httpStatus} · ${onboardingBundle.conformity.webhook.latencyMs} ms`
+                    ? `OK · HTTP ${onboardingBundle.conformity.webhook.httpStatus} · ${onboardingBundle.conformity.webhook.latencyMs} ms`
                     : `Atenção · HTTP ${onboardingBundle.conformity.webhook.httpStatus}`}
                 </span>
               </div>
@@ -314,24 +450,21 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs text-slate-600">
-            <span>Pode gerar mais 9 APIs secundárias e webhooks a partir desta API ou ligar APIs de outras aplicações.</span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onNavigate('secondary-apis')}
-                className="px-3 py-1.5 font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
-              >
-                Gerar até 10 APIs & Webhooks
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('primary-apis')}
-                className="px-3 py-1.5 font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg"
-              >
-                Conectar API Externa
-              </button>
-            </div>
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1 text-xs">
+            <button
+              type="button"
+              onClick={() => onNavigate('secondary-apis')}
+              className="px-3 py-1.5 font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
+            >
+              Gerar mais APIs aqui
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('primary-apis')}
+              className="px-3 py-1.5 font-medium text-violet-800 bg-violet-50 border border-violet-200 hover:bg-violet-100 rounded-lg cursor-pointer"
+            >
+              Ligar API de outro app
+            </button>
           </div>
         </section>
       )}
@@ -341,8 +474,10 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
         <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-[#1D4ED8]" />
-              <h2 className="text-sm font-semibold text-slate-900">Resultado do Teste Rápido de Conformidade</h2>
+              <ShieldCheck className="w-4 h-4 text-emerald-700" />
+              <h2 className="text-sm font-semibold text-slate-900">
+                {t('Resultado da verificação rápida', 'Quick health check results')}
+              </h2>
             </div>
             <button
               type="button"
@@ -352,7 +487,7 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
               }}
               className="text-xs text-slate-500 hover:text-slate-900"
             >
-              Fechar
+              {t('Fechar', 'Close')}
             </button>
           </div>
           {quickTestError && (
@@ -361,8 +496,8 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
           {quickTestResult && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
               {[
-                { label: 'API Principal', item: quickTestResult.primary },
-                { label: 'API Secundária', item: quickTestResult.secondary },
+                { label: t('API Principal', 'Primary API'), item: quickTestResult.primary },
+                { label: t('API Secundária', 'Secondary API'), item: quickTestResult.secondary },
                 { label: 'Webhook', item: quickTestResult.webhook },
               ].map(({ label, item }) => (
                 <div key={label} className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
@@ -374,7 +509,7 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
                         HTTP {item.report.httpStatus || 'ERR'} · {item.report.latencyMs} ms
                       </span>
                     ) : (
-                      <span className="text-slate-400">Não configurado</span>
+                      <span className="text-slate-400">{t('Ainda não criado', 'Not set up')}</span>
                     )}
                   </div>
                   {item && (
@@ -397,21 +532,113 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
         </section>
       )}
 
+      {/* Primary KPI Strip with Feature Colors */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <button
+          type="button"
+          onClick={() => onNavigate('primary-apis')}
+          className="text-left bg-white border border-slate-200 hover:border-emerald-300 rounded-xl p-4 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-600">{t('APIs Principais', 'Primary APIs')}</span>
+            <span className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+              <Server className="w-3.5 h-3.5" />
+            </span>
+          </div>
+          <div className="mt-2 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            {m.totalPrimaryApis}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            <span className="text-emerald-700 font-medium">{managedPrimaryCount} {t('aqui', 'here')}</span>
+            <span className="mx-1 text-slate-300">·</span>
+            <span className="text-violet-700 font-medium">{externalPrimaryCount} {t('de fora', 'ext.')}</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('secondary-apis')}
+          className="text-left bg-white border border-slate-200 hover:border-violet-300 rounded-xl p-4 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-600">{t('Cópias Seguras', 'Safe Copies')}</span>
+            <span className="w-7 h-7 rounded-lg bg-violet-100 text-violet-700 flex items-center justify-center shrink-0">
+              <Layers className="w-3.5 h-3.5" />
+            </span>
+          </div>
+          <div className="mt-2 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            {m.totalSecondaryApis}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">{t('APIs secundárias activas', 'Active secondary APIs')}</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('webhooks')}
+          className="text-left bg-white border border-slate-200 hover:border-sky-300 rounded-xl p-4 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-600">Webhooks</span>
+            <span className="w-7 h-7 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
+              <Webhook className="w-3.5 h-3.5" />
+            </span>
+          </div>
+          <div className="mt-2 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            {m.totalWebhooks}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500">{t('Avisos automáticos', 'Automatic alerts')}</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('logs')}
+          className="text-left bg-white border border-slate-200 hover:border-teal-300 rounded-xl p-4 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-600">{t('Entregas OK', 'Success Rate')}</span>
+            <span className="w-7 h-7 rounded-lg bg-teal-100 text-teal-700 flex items-center justify-center shrink-0">
+              <Activity className="w-3.5 h-3.5" />
+            </span>
+          </div>
+          <div className="mt-2 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+            {m.successRate.toFixed(1)}%
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            {m.successfulDeliveries} OK · {m.failedDeliveries} {t('erros', 'errors')}
+          </div>
+        </button>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4 col-span-2 lg:col-span-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-600">{t('Velocidade Média', 'Avg Speed')}</span>
+            <span className="w-7 h-7 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+              <Clock className="w-3.5 h-3.5" />
+            </span>
+          </div>
+          <div className="mt-2 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            {m.avgLatencyMs} ms
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+            {m.totalRequests} {t('pedidos', 'calls')} · {m.totalEventsProcessed} {t('avisos', 'events')}
+          </div>
+        </div>
+      </div>
+
       {/* Generated System Base URLs */}
       <GeneratedBaseUrlsBar baseUrls={baseUrls} />
 
-      {/* Guided Readiness Checklist + Simple / Developer Toggle */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      {/* Beginner-Friendly 3-Step Guide + Simple / Developer Toggle */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5">
             <h2 className="text-sm font-semibold text-slate-900">
-              {t('Guia Rápido de Configuração', 'Quick Setup Guide')} ·{' '}
+              {t('Primeiros passos (simples e rápido)', 'First steps (simple & fast)')} ·{' '}
               <span className="font-mono text-[#1D4ED8] tabular-nums">{completedSteps}/3</span>
             </h2>
             <p className="text-xs text-slate-500">
               {completedSteps === 3
-                ? t('Tudo pronto e verificado em produção.', 'Everything is configured and verified.')
-                : t('Complete os passos abaixo para colocar a sua integração no ar.', 'Complete the steps below to go live.')}
+                ? t('Tudo configurado! Já pode receber e enviar pedidos normalmente.', 'All set! You are ready to send and receive requests.')
+                : t('Siga estes 3 passos simples para começar sem complicações.', 'Follow these 3 simple steps to get going.')}
             </p>
           </div>
           <div role="tablist" aria-label={t('Modo de visualização', 'View mode')} className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs">
@@ -424,7 +651,7 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
                 guideMode === 'simple' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {t('Modo Simples', 'Simple Mode')}
+              {t('Explicação simples', 'Simple guide')}
             </button>
             <button
               type="button"
@@ -435,14 +662,14 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
                 guideMode === 'developer' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {t('Programador', 'Developer')}
+              {t('Código (técnico)', 'Code (dev)')}
             </button>
           </div>
         </div>
 
-        <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+        <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
           <div
-            className="h-full bg-[#1D4ED8] transition-all duration-300"
+            className="h-full bg-gradient-to-r from-emerald-500 via-violet-500 to-sky-500 transition-all duration-300"
             style={{ width: `${Math.round((completedSteps / 3) * 100)}%` }}
           />
         </div>
@@ -451,20 +678,25 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
             {readinessSteps.map((step) => (
               <div
-                key={step.title}
-                className="flex flex-col justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4"
+                key={step.number}
+                className={`flex flex-col justify-between gap-3 rounded-xl border p-4 ${step.accentBox}`}
               >
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-900">
-                    <span>{step.title}</span>
-                    {step.done && <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${step.numClass}`}>
+                      {step.done ? <Check className="w-3.5 h-3.5" /> : step.number}
+                    </span>
+                    {step.done && (
+                      <span className="text-[11px] font-medium text-emerald-800">{t('Feito', 'Done')}</span>
+                    )}
                   </div>
+                  <div className="text-xs font-semibold text-slate-900">{step.title}</div>
                   <p className="text-xs text-slate-600 leading-relaxed">{step.desc}</p>
                 </div>
                 <button
                   type="button"
                   onClick={() => onNavigate(step.target)}
-                  className="self-start text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+                  className={`self-start text-xs font-semibold hover:underline cursor-pointer ${step.btnClass}`}
                 >
                   {step.actionLabel} →
                 </button>
@@ -510,69 +742,30 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
         )}
       </section>
 
-      {/* Primary KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">{t('APIs Principais', 'Primary APIs')}</div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-            {m.totalPrimaryApis}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">{t('Origens encriptadas', 'Encrypted origins')}</div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">{t('APIs Secundárias', 'Secondary APIs')}</div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-[#1D4ED8] tabular-nums">
-            {m.totalSecondaryApis}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">{t('Endpoints distribuídos', 'Distributed endpoints')}</div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">{t('Webhooks Activos', 'Active Webhooks')}</div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-            {m.totalWebhooks}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">{t('Assinatura HMAC', 'HMAC signed')}</div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">{t('Taxa de Sucesso', 'Success Rate')}</div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-emerald-700 tabular-nums">
-            {m.successRate.toFixed(1)}%
-          </div>
-          <div className="mt-1 text-xs text-slate-500 tabular-nums">
-            {m.successfulDeliveries} OK · {m.failedDeliveries} {t('falhas', 'failed')}
-          </div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4 col-span-2 lg:col-span-1">
-          <div className="text-xs text-slate-500">{t('Latência Média', 'Avg Latency')}</div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-            {m.avgLatencyMs} ms
-          </div>
-          <div className="mt-1 text-xs text-slate-500 tabular-nums">
-            {m.totalRequests} {t('pedidos', 'requests')} · {m.totalEventsProcessed} {t('eventos', 'events')}
-          </div>
-        </div>
-      </div>
-
       {/* Charts Row */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl p-5">
+        <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-5">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">Actividade de Pedidos e Entregas (7h)</h2>
-              <p className="text-xs text-slate-500">Registo real de requisições de gateway e entregas de eventos</p>
+              <h2 className="text-sm font-semibold text-slate-900">
+                {t('Movimento nas últimas 7 horas', 'Activity in the last 7 hours')}
+              </h2>
+              <p className="text-xs text-slate-500">
+                {t('Quantos pedidos chegaram, entregaram bem ou deram erro.', 'Requests received, delivered safely, or failed.')}
+              </p>
             </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 shrink-0">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 shrink-0">
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-sm bg-[#1D4ED8]" aria-hidden="true" />
-                <span>Pedidos</span>
+                <span>{t('Pedidos', 'Calls')}</span>
               </span>
               <span className="inline-flex items-center gap-1.5 text-emerald-700">
-                <span className="w-2.5 h-2.5 rounded-sm bg-[#15803D]" aria-hidden="true" />
-                <span>Entregues</span>
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#059669]" aria-hidden="true" />
+                <span>{t('Entregues OK', 'Delivered')}</span>
               </span>
               <span className="inline-flex items-center gap-1.5 text-red-700">
-                <span className="w-2.5 h-2.5 rounded-sm bg-[#B91C1C]" aria-hidden="true" />
-                <span>Falhadas</span>
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#DC2626]" aria-hidden="true" />
+                <span>{t('Com erro', 'Errors')}</span>
               </span>
             </div>
           </div>
@@ -584,29 +777,33 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
                 <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#64748B' }} />
                 <Tooltip />
                 <Bar dataKey="requests" name="Pedidos API" fill="#1D4ED8" radius={[4, 4, 0, 0]} maxBarSize={24} />
-                <Bar dataKey="delivered" name="Entregas OK" fill="#15803D" radius={[4, 4, 0, 0]} maxBarSize={24} />
-                <Bar dataKey="failed" name="Falhas" fill="#B91C1C" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                <Bar dataKey="delivered" name="Entregas OK" fill="#059669" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                <Bar dataKey="failed" name="Falhas" fill="#DC2626" radius={[4, 4, 0, 0]} maxBarSize={24} />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
+        <div className="lg:col-span-4 bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">Distribuição por Evento</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Eventos mais processados no motor central</p>
+            <h2 className="text-sm font-semibold text-slate-900">
+              {t('Tipos de aviso mais usados', 'Most frequent events')}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {t('Quais eventos acontecem com mais frequência', 'Which events happen most often')}
+            </p>
           </div>
           {m.eventBreakdown.length === 0 ? (
             <div className="py-10 text-center space-y-3">
               <p className="text-xs text-slate-500">
-                Ainda não foram processados eventos na sua conta.
+                {t('Ainda não chegou nenhum evento na sua conta.', 'No events processed yet.')}
               </p>
               <button
                 type="button"
                 onClick={() => onNavigate('events')}
-                className="px-3.5 py-2 text-xs font-medium text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors"
+                className="px-3.5 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg transition-colors cursor-pointer"
               >
-                Disparar Primeiro Evento
+                {t('Enviar primeiro teste', 'Send first event')}
               </button>
             </div>
           ) : (
@@ -622,33 +819,35 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
                     tick={{ fontSize: 11, fill: '#334155' }}
                   />
                   <Tooltip />
-                  <Bar dataKey="count" name="Entregas" fill="#1D4ED8" radius={[0, 4, 4, 0]} />
+                  <Bar dataKey="count" name="Entregas" fill="#7C3AED" radius={[0, 4, 4, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           )}
 
-          {/* Service Health Summary */}
+          {/* Simple System Summary */}
           <div className="pt-4 mt-4 border-t border-slate-100 space-y-2">
-            <div className="text-xs font-medium text-slate-700">Estado dos Serviços</div>
+            <div className="text-xs font-semibold text-slate-700">
+              {t('Tudo a funcionar?', 'Is everything working?')}
+            </div>
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className="flex items-center justify-between text-slate-600">
-                <span>API Gateway</span>
-                <span className="font-medium text-emerald-700">Operacional</span>
+                <span>{t('Entradas API', 'API Gateway')}</span>
+                <span className="font-medium text-emerald-700">{t('Normal', 'OK')}</span>
               </div>
               <div className="flex items-center justify-between text-slate-600">
-                <span>Motor Eventos</span>
-                <span className="font-medium text-emerald-700">Operacional</span>
+                <span>{t('Eventos', 'Events')}</span>
+                <span className="font-medium text-emerald-700">{t('Normal', 'OK')}</span>
               </div>
               <div className="flex items-center justify-between text-slate-600">
                 <span>Webhooks</span>
                 <span className="font-medium text-emerald-700">
-                  {m.services.webhookDispatcher === 'operational' ? 'Operacional' : 'Degradado'}
+                  {m.services.webhookDispatcher === 'operational' ? t('Normal', 'OK') : t('Lento', 'Degraded')}
                 </span>
               </div>
               <div className="flex items-center justify-between text-slate-600">
-                <span>DLQ Pendentes</span>
-                <span className={`font-mono font-medium tabular-nums ${m.deadLetterCount > 0 ? 'text-amber-700' : 'text-slate-700'}`}>
+                <span>{t('Fila com erro', 'Failed queue')}</span>
+                <span className={`font-mono font-semibold tabular-nums ${m.deadLetterCount > 0 ? 'text-amber-700' : 'text-slate-700'}`}>
                   {m.deadLetterCount}
                 </span>
               </div>
@@ -657,46 +856,57 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
         </div>
       </div>
 
-      {/* Quick Actions & Active Secondary APIs Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      {/* Recent Secondary APIs Table with Origin Color Coding */}
+      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">APIs Secundárias Recentes</h2>
-            <p className="text-xs text-slate-500">Resumo de utilização por endpoint distribuído</p>
+            <h2 className="text-sm font-semibold text-slate-900">
+              {t('As suas cópias de API recentes', 'Recent secondary APIs')}
+            </h2>
+            <p className="text-xs text-slate-500">
+              <span className="text-emerald-700 font-medium">{t('Verde = criada aqui', 'Green = built here')}</span>
+              <span className="mx-1.5 text-slate-300">·</span>
+              <span className="text-violet-700 font-medium">{t('Roxo = vinda de outro app', 'Purple = from another app')}</span>
+            </p>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => onNavigate('secondary-apis')}
-              className="px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5"
+              className="px-3 py-1.5 text-xs font-medium text-violet-800 bg-violet-50 border border-violet-200 hover:bg-violet-100 rounded-lg flex items-center gap-1.5 cursor-pointer"
             >
-              <Zap className="w-3.5 h-3.5 text-[#1D4ED8]" />
-              <span>Gerir APIs Secundárias</span>
+              <Zap className="w-3.5 h-3.5" />
+              <span>{t('Ver todas as cópias', 'Manage copies')}</span>
             </button>
             <button
               type="button"
               onClick={() => onNavigate('events')}
-              className="px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5"
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
             >
-              <Send className="w-3.5 h-3.5 text-[#1D4ED8]" />
-              <span>Disparar Evento</span>
+              <Send className="w-3.5 h-3.5 text-sky-600" />
+              <span>{t('Testar evento', 'Send event')}</span>
             </button>
           </div>
         </div>
 
         {secondaryApis.length === 0 ? (
           <div className="p-8 text-center space-y-2">
-            <p className="text-sm font-medium text-slate-800">Nenhuma API secundária gerada ainda</p>
+            <p className="text-sm font-medium text-slate-800">
+              {t('Ainda não tem cópias de API criadas', 'No secondary APIs yet')}
+            </p>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Registe primeiro uma API principal e utilize o gerador para criar até 10 endpoints independentes com chaves próprias.
+              {t(
+                'Crie ou ligue primeiro uma API principal e depois gere até 10 cópias seguras com um clique.',
+                'Create or connect a primary API first, then generate up to 10 safe copies in one click.'
+              )}
             </p>
             <div className="pt-2">
               <button
                 type="button"
                 onClick={() => onNavigate('primary-apis')}
-                className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
+                className="px-4 py-2 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
               >
-                Registar API Principal
+                {t('Ir para APIs Principais', 'Go to Primary APIs')}
               </button>
             </div>
           </div>
@@ -705,38 +915,62 @@ export const DashboardOverview: React.FC<OverviewProps> = ({
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-500">
-                  <th className="py-2.5 px-4">API Secundária</th>
-                  <th className="py-2.5 px-4">Endpoint</th>
-                  <th className="py-2.5 px-4">Estado</th>
-                  <th className="py-2.5 px-4 text-right">Pedidos</th>
-                  <th className="py-2.5 px-4 text-right">Latência</th>
+                  <th className="py-2.5 px-4">{t('Nome e Origem', 'Name & Origin')}</th>
+                  <th className="py-2.5 px-4">{t('Endereço (Link)', 'Endpoint URL')}</th>
+                  <th className="py-2.5 px-4">{t('Estado', 'Status')}</th>
+                  <th className="py-2.5 px-4 text-right">{t('Pedidos', 'Calls')}</th>
+                  <th className="py-2.5 px-4 text-right">{t('Velocidade', 'Speed')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {secondaryApis.slice(0, 6).map((s) => (
-                  <tr key={s.id} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 px-4 font-medium text-slate-900">
-                      <div>{s.name}</div>
-                      <div className="text-xs text-slate-500">{s.primaryApiName}</div>
-                    </td>
-                    <td className="py-2.5 px-4 font-mono text-xs text-slate-700">
-                      <span className="block max-w-[300px] truncate" title={s.endpointUrl}>
-                        {s.endpointUrl}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-4 text-xs font-medium">
-                      <span className={s.status === 'active' ? 'text-emerald-700' : 'text-slate-500'}>
-                        {s.status === 'active' ? 'Activa' : 'Inactiva'}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-4 font-mono text-xs text-right tabular-nums text-slate-800">
-                      {s.totalRequests}
-                    </td>
-                    <td className="py-2.5 px-4 font-mono text-xs text-right tabular-nums text-slate-600">
-                      {s.avgLatencyMs} ms
-                    </td>
-                  </tr>
-                ))}
+                {secondaryApis.slice(0, 6).map((s) => {
+                  const parentManaged = primaryById.get(s.primaryApiId)?.isManaged ?? false;
+                  return (
+                    <tr key={s.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                              parentManaged
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-violet-100 text-violet-700'
+                            }`}
+                          >
+                            {parentManaged ? <Sparkles className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-900 truncate">{s.name}</div>
+                            <div
+                              className={`text-xs font-medium truncate ${
+                                parentManaged ? 'text-emerald-700' : 'text-violet-700'
+                              }`}
+                            >
+                              {parentManaged ? t('Criada pelo ApiGrade', 'Created by ApiGrade') : t('Vinda de outro app', 'From another app')}
+                              <span className="text-slate-300 mx-1">·</span>
+                              <span className="font-normal text-slate-500">{s.primaryApiName}</span>
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-700">
+                        <span className="block max-w-[300px] truncate" title={s.endpointUrl}>
+                          {s.endpointUrl}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-xs font-medium">
+                        <span className={s.status === 'active' ? 'text-emerald-700' : 'text-slate-500'}>
+                          {s.status === 'active' ? t('Ligada', 'Active') : t('Pausada', 'Paused')}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-right tabular-nums text-slate-800">
+                        {s.totalRequests}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-right tabular-nums text-slate-600">
+                        {s.avgLatencyMs} ms
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

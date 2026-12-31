@@ -177,7 +177,13 @@ export async function requireUserAuth(req: AuthedRequest, res: Response, next: N
     });
     return;
   }
-  const resolved = resolveSession(req, 'user');
+  let resolved = resolveSession(req, 'user');
+  if (!resolved && typeof req.cookies?.[USER_COOKIE_NAME] === 'string' && req.cookies[USER_COOKIE_NAME]) {
+    const updated = await store.syncFromPostgresIfNewer();
+    if (updated) {
+      resolved = resolveSession(req, 'user');
+    }
+  }
   if (resolved) {
     req.currentUser = resolved.user;
     req.currentSession = resolved.session;
@@ -187,8 +193,14 @@ export async function requireUserAuth(req: AuthedRequest, res: Response, next: N
   res.status(401).json({ error: 'Sessão inválida ou expirada. Inicie sessão novamente.' });
 }
 
-export function requireAdminAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const resolved = resolveSession(req, 'admin');
+export async function requireAdminAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+  let resolved = resolveSession(req, 'admin');
+  if (!resolved && typeof req.cookies?.[ADMIN_COOKIE_NAME] === 'string' && req.cookies[ADMIN_COOKIE_NAME]) {
+    const updated = await store.syncFromPostgresIfNewer();
+    if (updated) {
+      resolved = resolveSession(req, 'admin');
+    }
+  }
   if (!resolved) {
     res.status(401).json({ error: 'Autenticação administrativa obrigatória.' });
     return;
@@ -647,8 +659,14 @@ export function registerAuthRoutes(app: Express): void {
     res.json({ ok: true });
   });
 
-  app.get('/api/auth/me', (req, res) => {
-    const resolved = resolveSession(req, 'user');
+  app.get('/api/auth/me', async (req, res) => {
+    let resolved = resolveSession(req, 'user');
+    if (!resolved && typeof req.cookies?.[USER_COOKIE_NAME] === 'string' && req.cookies[USER_COOKIE_NAME]) {
+      const updated = await store.syncFromPostgresIfNewer();
+      if (updated) {
+        resolved = resolveSession(req, 'user');
+      }
+    }
     if (resolved) {
       res.json({ authenticated: true, user: store.toPublicUser(resolved.user) });
       return;
@@ -761,7 +779,7 @@ export function registerAuthRoutes(app: Express): void {
   });
 
   // Update profile (strict allowlist: fullName and preferences only)
-  app.patch('/api/auth/profile', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.patch('/api/auth/profile', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     if (typeof req.body?.fullName === 'string') {
       const cleaned = req.body.fullName.trim();
@@ -782,6 +800,7 @@ export function registerAuthRoutes(app: Express): void {
       }
     }
     store.save();
+    await store.flush();
     res.json({ user: store.toPublicUser(user) });
   });
 

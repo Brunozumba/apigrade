@@ -608,8 +608,8 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
                   className="w-full py-2.5 px-4 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
                 >
                   {loading
-                    ? t('A criar conta e testar API + Webhook...', 'Creating account & testing API + Webhook...')
-                    : t('Criar Conta e Gerar Minha API + Webhook', 'Create Account & Generate API + Webhook')}
+                    ? t('A criar conta...', 'Creating account...')
+                    : t('Criar Conta', 'Create Account')}
                 </button>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
                   {t(

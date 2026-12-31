@@ -189,7 +189,7 @@ export function verifyTokenHash(rawToken: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(candidate, expected);
 }
 
-export function generatePrefixedKey(prefix: 'ag_live' | 'whsec' | 'ing'): {
+export function generatePrefixedKey(prefix: 'ag_live' | 'ag_api' | 'whsec' | 'ing'): {
   rawKey: string;
   keyHash: string;
   keyPrefix: string;

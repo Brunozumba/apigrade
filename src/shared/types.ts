@@ -111,6 +111,7 @@ export interface PrimaryApiPublic {
   id: string;
   ownerId: string;
   name: string;
+  accentColor?: string | null;
   description: string;
   baseUrl: string;
   authType: PrimaryAuthType;
@@ -155,6 +156,7 @@ export interface SecondaryApiPublic {
   primaryApiId: string;
   primaryApiName: string;
   name: string;
+  accentColor?: string | null;
   slug: string;
   apiBaseUrl: string;
   endpointUrl: string;
@@ -186,6 +188,7 @@ export interface WebhookPublic {
   id: string;
   ownerId: string;
   name: string;
+  accentColor?: string | null;
   slug: string;
   direction: 'outbound' | 'inbound';
   targetUrl: string;
@@ -343,6 +346,12 @@ export interface PlatformSettings {
   webhookTimeoutMs: number;
   enforceHttpsOutbound: boolean;
   notificationsEnabled: boolean;
+  retentionRequestLogsDays?: number;
+  retentionDeliveryLogsDays?: number;
+  retentionInboundAttemptsDays?: number;
+  retentionNotificationsDays?: number;
+  retentionMetricsDays?: number;
+  retentionAuditLogsDays?: number;
 }
 
 export interface DashboardMetrics {

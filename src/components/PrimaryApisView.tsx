@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Copy,
   Edit3,
+  Globe,
   KeyRound,
   Layers,
   Pause,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -27,6 +29,14 @@ import type {
 import { apiRequest, ApiError, copyToClipboard, formatDateTime } from '../lib/apiClient';
 import { GeneratedBaseUrlsBar } from './GeneratedBaseUrlsBar';
 import { SectionGuideBanner, TermHelp } from './GlossaryAndHelp';
+import {
+  ColorPicker,
+  DEFAULT_EXTERNAL_COLOR,
+  DEFAULT_MANAGED_COLOR,
+  getColorLabel,
+  hexToRgba,
+  resolveAccentHex,
+} from '../lib/colorPalette';
 
 interface PrimaryApisViewProps {
   primaryApis: PrimaryApiPublic[];
@@ -35,6 +45,7 @@ interface PrimaryApisViewProps {
   onRefresh: () => Promise<void>;
   onOpenGenerator: (primary: PrimaryApiPublic) => void;
   onOpenGlossary?: () => void;
+  onNavigate?: (tab: string) => void;
 }
 
 const ALL_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'PROPFIND', 'PROPPATCH', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'SEARCH', 'REPORT', 'PURGE'];
@@ -46,9 +57,13 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
   onRefresh,
   onOpenGenerator,
   onOpenGlossary,
+  onNavigate,
 }) => {
+  const [integrationTab, setIntegrationTab] = useState<'apis' | 'mcp' | 'other'>('apis');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
+  const [originFilter, setOriginFilter] = useState<'all' | 'managed' | 'external'>('all');
+  const [sortBy, setSortBy] = useState<'recent' | 'name' | 'origin' | 'copies' | 'requests'>('recent');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -56,6 +71,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
   // Form state
   const [createMode, setCreateMode] = useState<'external' | 'managed'>('external');
   const [name, setName] = useState('');
+  const [accentColor, setAccentColor] = useState<string | null>(null);
   const [description, setDescription] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
   const [authType, setAuthType] = useState<PrimaryAuthType>('api_key');
@@ -86,24 +102,66 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
     rawPrimaryKey: string;
     conformity: ConformityTestReport | null;
   } | null>(null);
+  const [generateApiSecret, setGenerateApiSecret] = useState(false);
+  const [generateWebhookSecret, setGenerateWebhookSecret] = useState(false);
+  const [generatingSecretsId, setGeneratingSecretsId] = useState<string | null>(null);
+  const [generatedSecretsReveal, setGeneratedSecretsReveal] = useState<{
+    name: string;
+    baseUrl?: string;
+    plainApiSecret?: string;
+    plainWebhookSecret?: string;
+  } | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pollingId, setPollingId] = useState<string | null>(null);
+  const [testingApiId, setTestingApiId] = useState<string | null>(null);
+  const [testingAllApis, setTestingAllApis] = useState(false);
+  const [batchApiResults, setBatchApiResults] = useState<{
+    total: number;
+    passed: number;
+    failed: number;
+    skipped: number;
+    results: Array<{
+      id: string;
+      name: string;
+      isManaged: boolean;
+      ok: boolean;
+      skipped: boolean;
+      httpStatus: number;
+      latencyMs: number;
+      dispatchedCount: number;
+      error?: string;
+    }>;
+  } | null>(null);
+  const [mcpLoading, setMcpLoading] = useState(false);
+  const [mcpError, setMcpError] = useState<string | null>(null);
+  const [mcpData, setMcpData] = useState<{
+    serverUrl: string;
+    protocolVersion: string;
+    activeApisCount: number;
+    activeWebhooksCount: number;
+    tools: Array<{ name: string; description: string; sourceType: string; sourceId: string }>;
+    mcpClientConfig: Record<string, unknown>;
+  } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const openCreateModal = (initialMode: 'external' | 'managed' = 'external') => {
     setEditingId(null);
     setCreateMode(initialMode);
     setShowAdvanced(false);
     setName('');
+    setAccentColor(null);
     setDescription('');
     setBaseUrl('');
     setAuthType('api_key');
     setAuthHeaderName('X-API-Key');
     setSecret('');
     setWebhookSigningSecret('');
+    setGenerateApiSecret(false);
+    setGenerateWebhookSecret(false);
     setCustomHeadersText('{\n  "Accept": "application/json"\n}');
     setAllowedMethods(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
     setDefaultPayload('');
@@ -122,12 +180,15 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
     setEditingId(api.id);
     setShowAdvanced(Boolean(api.pollingEnabled || api.webhookSecretNeedsReentry));
     setName(api.name);
+    setAccentColor(api.accentColor ?? null);
     setDescription(api.description);
     setBaseUrl(api.baseUrl);
     setAuthType(api.authType);
     setAuthHeaderName(api.authHeaderName || 'X-API-Key');
     setSecret('');
     setWebhookSigningSecret('');
+    setGenerateApiSecret(false);
+    setGenerateWebhookSecret(false);
     setCustomHeadersText(JSON.stringify(api.customHeaders || {}, null, 2));
     setAllowedMethods(api.allowedMethods);
     setDefaultPayload(api.defaultPayload || '');
@@ -235,12 +296,15 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
       const body = {
         mode: editingId ? undefined : createMode,
         name: name.trim(),
+        accentColor,
         description: description.trim(),
         baseUrl: createMode === 'managed' && !editingId ? undefined : baseUrl.trim(),
         authType,
         authHeaderName,
         secret: secret.trim() || undefined,
         webhookSigningSecret: webhookSigningSecret.trim() || undefined,
+        generateApiSecret: !editingId && createMode === 'external' ? generateApiSecret : undefined,
+        generateWebhookSecret: !editingId && createMode === 'external' ? generateWebhookSecret : undefined,
         customHeaders: headers,
         allowedMethods,
         defaultPayload,
@@ -255,6 +319,8 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
         const res = await apiRequest<{
           primaryApi: PrimaryApiPublic;
           rawPrimaryKey?: string;
+          plainApiSecret?: string;
+          plainWebhookSecret?: string;
           conformityTest?: ConformityTestReport;
         }>('/api/primary-apis', {
           method: 'POST',
@@ -266,6 +332,14 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
             baseUrl: res.primaryApi.baseUrl,
             rawPrimaryKey: res.rawPrimaryKey,
             conformity: res.conformityTest ?? null,
+          });
+        }
+        if (res.plainApiSecret || res.plainWebhookSecret) {
+          setGeneratedSecretsReveal({
+            name: res.primaryApi.name,
+            baseUrl: res.primaryApi.baseUrl,
+            plainApiSecret: res.plainApiSecret,
+            plainWebhookSecret: res.plainWebhookSecret,
           });
         }
         const testNote = res.conformityTest
@@ -323,6 +397,136 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
     }
   };
 
+  const handleTestSavedApi = async (api: PrimaryApiPublic) => {
+    setTestingApiId(api.id);
+    setActionMessage(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        probe: { ok: boolean; method: string; httpStatus: number; latencyMs: number; bodyPreview: string; error?: string };
+        dispatchedCount: number;
+      }>(`/api/primary-apis/${api.id}/test`, {
+        method: 'POST',
+        body: { emitTestEvent: true },
+      });
+      const whNote =
+        res.dispatchedCount > 0
+          ? ` · Evento "api.test" enviado para ${res.dispatchedCount} webhook(s).`
+          : ' · Sem webhooks subscritos para receber "api.test" (crie um ou subscreva "*").';
+      if (res.ok) {
+        setActionMessage(
+          `Teste da API "${api.name}" concluído OK (${res.probe.method} · HTTP ${res.probe.httpStatus} · ${res.probe.latencyMs}ms)${whNote}`
+        );
+      } else {
+        setActionMessage(
+          `Teste da API "${api.name}" falhou: ${res.probe.error || `HTTP ${res.probe.httpStatus}`}${whNote}`
+        );
+      }
+      await onRefresh();
+    } catch (err) {
+      setActionMessage(err instanceof ApiError ? err.message : 'Erro ao testar a API.');
+    } finally {
+      setTestingApiId(null);
+    }
+  };
+
+  const handleTestAllApis = async () => {
+    setTestingAllApis(true);
+    setActionMessage(null);
+    setBatchApiResults(null);
+    try {
+      const res = await apiRequest<{
+        total: number;
+        passed: number;
+        failed: number;
+        skipped: number;
+        results: Array<{
+          id: string;
+          name: string;
+          isManaged: boolean;
+          ok: boolean;
+          skipped: boolean;
+          httpStatus: number;
+          latencyMs: number;
+          dispatchedCount: number;
+          error?: string;
+        }>;
+      }>('/api/primary-apis/test-all', {
+        method: 'POST',
+        body: { emitTestEvent: true },
+      });
+      setBatchApiResults(res);
+      setActionMessage(
+        `Teste de todas as APIs concluído: ${res.passed} OK · ${res.failed} falha(s) · ${res.skipped} pausada(s) (de ${res.total}).`
+      );
+      await onRefresh();
+    } catch (err) {
+      setActionMessage(err instanceof ApiError ? err.message : 'Erro ao testar todas as APIs.');
+    } finally {
+      setTestingAllApis(false);
+    }
+  };
+
+  const loadMcpConfig = async () => {
+    setMcpLoading(true);
+    setMcpError(null);
+    try {
+      const res = await apiRequest<{
+        serverUrl: string;
+        protocolVersion: string;
+        activeApisCount: number;
+        activeWebhooksCount: number;
+        tools: Array<{ name: string; description: string; sourceType: string; sourceId: string }>;
+        mcpClientConfig: Record<string, unknown>;
+      }>('/api/mcp/config');
+      setMcpData(res);
+    } catch (err) {
+      setMcpError(err instanceof ApiError ? err.message : 'Não foi possível carregar a configuração MCP.');
+    } finally {
+      setMcpLoading(false);
+    }
+  };
+
+  const handleManualRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await onRefresh();
+      if (integrationTab === 'mcp') await loadMcpConfig();
+      setActionMessage(`Lista de APIs e integrações actualizada às ${new Date().toLocaleTimeString()}.`);
+    } catch (err) {
+      setActionMessage(err instanceof ApiError ? err.message : 'Não foi possível actualizar os dados.');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleGenerateSecretsForApi = async (api: PrimaryApiPublic) => {
+    setGeneratingSecretsId(api.id);
+    setActionMessage(null);
+    try {
+      const res = await apiRequest<{
+        primaryApi: PrimaryApiPublic;
+        plainApiSecret?: string;
+        plainWebhookSecret?: string;
+      }>(`/api/primary-apis/${api.id}/generate-secrets`, {
+        method: 'POST',
+        body: { generateApiSecret: true, generateWebhookSecret: true },
+      });
+      setGeneratedSecretsReveal({
+        name: res.primaryApi.name,
+        baseUrl: res.primaryApi.baseUrl,
+        plainApiSecret: res.plainApiSecret,
+        plainWebhookSecret: res.plainWebhookSecret,
+      });
+      setActionMessage(`Novos secrets gerados para "${res.primaryApi.name}". Copie e guarde-os agora.`);
+      await onRefresh();
+    } catch (err) {
+      setActionMessage(err instanceof ApiError ? err.message : 'Erro ao gerar secrets para a API.');
+    } finally {
+      setGeneratingSecretsId(null);
+    }
+  };
+
   const handleDelete = async (api: PrimaryApiPublic) => {
     try {
       await apiRequest(`/api/primary-apis/${api.id}`, { method: 'DELETE' });
@@ -333,12 +537,25 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
     }
   };
 
-  const filtered = primaryApis.filter((api) => {
-    if (statusFilter !== 'all' && api.status !== statusFilter) return false;
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    return api.name.toLowerCase().includes(q) || api.baseUrl.toLowerCase().includes(q);
-  });
+  const filtered = primaryApis
+    .filter((api) => {
+      if (statusFilter !== 'all' && api.status !== statusFilter) return false;
+      if (originFilter === 'managed' && !api.isManaged) return false;
+      if (originFilter === 'external' && api.isManaged) return false;
+      if (!search.trim()) return true;
+      const q = search.toLowerCase();
+      return api.name.toLowerCase().includes(q) || api.baseUrl.toLowerCase().includes(q);
+    })
+    .sort((a, b) => {
+      if (sortBy === 'name') return a.name.localeCompare(b.name);
+      if (sortBy === 'origin') return Number(Boolean(b.isManaged)) - Number(Boolean(a.isManaged));
+      if (sortBy === 'copies') return b.secondaryCount - a.secondaryCount;
+      if (sortBy === 'requests') return b.totalRequests - a.totalRequests;
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+
+  const managedCount = primaryApis.filter((a) => a.isManaged).length;
+  const externalCount = primaryApis.filter((a) => !a.isManaged).length;
 
   const toggleMethod = (m: HttpMethod) => {
     setAllowedMethods((prev) =>
@@ -351,32 +568,130 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-slate-900">
-            Inserir API Original
+            Minhas APIs &amp; Integrações
             <TermHelp termKey="primary-api" />
           </h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Ligue aqui a sua API principal (com API Key opcional). Depois, gere até 10 cópias seguras sem partilhar a chave original.
+            Tudo num só lugar: APIs <strong className="text-emerald-700">verdes</strong> (criadas no ApiGrade), <strong className="text-violet-700">roxas</strong> (de outros apps), <strong>MCP</strong> e outras formas de integração.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {integrationTab === 'apis' && (
+            <button
+              type="button"
+              onClick={handleTestAllApis}
+              disabled={testingAllApis || primaryApis.length === 0}
+              title="Testar todas as APIs activas duma só vez e enviar evento api.test"
+              className="px-3.5 py-2 text-xs font-medium text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 disabled:opacity-50 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Play className={`w-3.5 h-3.5 ${testingAllApis ? 'animate-pulse' : ''}`} />
+              <span>{testingAllApis ? 'A testar todas...' : `Testar Todas (${primaryApis.filter((a) => a.status === 'active').length})`}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={refreshing}
+            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <span>{refreshing ? 'A actualizar...' : 'Actualizar'}</span>
+          </button>
           <button
             type="button"
             onClick={() => openCreateModal('managed')}
-            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap"
+            className="px-4 py-2 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Criar API Gerida</span>
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Criar API aqui (Verde)</span>
           </button>
           <button
             type="button"
             onClick={() => openCreateModal('external')}
-            className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap"
+            className="px-4 py-2 text-xs font-medium text-white bg-violet-600 hover:bg-violet-700 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Plus className="w-4 h-4" />
-            <span>Conectar API de Outra App</span>
+            <Globe className="w-4 h-4" />
+            <span>Ligar API de outro app (Roxa)</span>
           </button>
         </div>
       </div>
+
+      {/* Unified Integration Method Tabs: API / MCP / Other */}
+      <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-200/70 rounded-xl w-fit">
+        <button
+          type="button"
+          onClick={() => setIntegrationTab('apis')}
+          className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+            integrationTab === 'apis' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          APIs (REST / HTTP) · {primaryApis.length}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setIntegrationTab('mcp');
+            if (!mcpData) void loadMcpConfig();
+          }}
+          className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+            integrationTab === 'mcp' ? 'bg-indigo-600 text-white shadow-sm' : 'text-indigo-900 hover:bg-indigo-50'
+          }`}
+        >
+          MCP (Agentes &amp; IA)
+        </button>
+        <button
+          type="button"
+          onClick={() => setIntegrationTab('other')}
+          className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+            integrationTab === 'other' ? 'bg-sky-600 text-white shadow-sm' : 'text-sky-900 hover:bg-sky-50'
+          }`}
+        >
+          Outras Integrações
+        </button>
+      </div>
+
+      {batchApiResults && integrationTab === 'apis' && (
+        <div className="bg-white border border-sky-200 rounded-xl p-4 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-slate-900">
+              Resultado do Teste de Todas as APIs: <span className="text-emerald-700">{batchApiResults.passed} OK</span> ·{' '}
+              <span className="text-red-700">{batchApiResults.failed} falha(s)</span> ·{' '}
+              <span className="text-slate-500">{batchApiResults.skipped} pausada(s)</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setBatchApiResults(null)}
+              aria-label="Fechar resultados do teste em lote"
+              className="text-slate-500 hover:text-slate-900 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+            {batchApiResults.results.map((r) => (
+              <div
+                key={r.id}
+                className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 ${
+                  r.skipped
+                    ? 'bg-slate-50 border-slate-200 text-slate-500'
+                    : r.ok
+                      ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50/70 border-red-200 text-red-900'
+                }`}
+              >
+                <span className="truncate font-medium">{r.name}</span>
+                <span className="font-mono shrink-0">
+                  {r.skipped
+                    ? 'Pausada'
+                    : r.ok
+                      ? `OK · ${r.httpStatus} · ${r.latencyMs}ms${r.dispatchedCount > 0 ? ` · ${r.dispatchedCount} WH` : ''}`
+                      : r.error || `HTTP ${r.httpStatus}`}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {baseUrls && <GeneratedBaseUrlsBar baseUrls={baseUrls} />}
 
@@ -423,6 +738,84 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
         </div>
       )}
 
+      {generatedSecretsReveal && (
+        <div className="bg-[#0F172A] text-slate-100 rounded-xl p-5 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <span className="font-semibold text-white">
+                Secrets Gerados — {generatedSecretsReveal.name}
+              </span>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Mostrados apenas uma vez por segurança. Copie e guarde agora onde precisar.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGeneratedSecretsReveal(null)}
+              aria-label="Fechar secrets gerados"
+              className="text-slate-400 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          {generatedSecretsReveal.baseUrl && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
+              <span className="font-mono text-sky-300 break-all">URL Base: {generatedSecretsReveal.baseUrl}</span>
+              <button
+                type="button"
+                onClick={async () => {
+                  await copyToClipboard(generatedSecretsReveal.baseUrl!);
+                  setCopiedId('gen-sec-url');
+                  setTimeout(() => setCopiedId(null), 1500);
+                }}
+                className="text-slate-300 hover:text-white flex items-center gap-1 shrink-0"
+              >
+                {copiedId === 'gen-sec-url' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>Copiar</span>
+              </button>
+            </div>
+          )}
+          {generatedSecretsReveal.plainApiSecret && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
+              <span className="font-mono text-emerald-300 break-all">
+                Secret da API: {generatedSecretsReveal.plainApiSecret}
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  await copyToClipboard(generatedSecretsReveal.plainApiSecret!);
+                  setCopiedId('gen-sec-api');
+                  setTimeout(() => setCopiedId(null), 1500);
+                }}
+                className="text-slate-300 hover:text-white flex items-center gap-1 shrink-0"
+              >
+                {copiedId === 'gen-sec-api' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>Copiar</span>
+              </button>
+            </div>
+          )}
+          {generatedSecretsReveal.plainWebhookSecret && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
+              <span className="font-mono text-amber-300 break-all">
+                Secret do Webhook (HMAC): {generatedSecretsReveal.plainWebhookSecret}
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  await copyToClipboard(generatedSecretsReveal.plainWebhookSecret!);
+                  setCopiedId('gen-sec-wh');
+                  setTimeout(() => setCopiedId(null), 1500);
+                }}
+                className="text-slate-300 hover:text-white flex items-center gap-1 shrink-0"
+              >
+                {copiedId === 'gen-sec-wh' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>Copiar</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <SectionGuideBanner
         title="Como funciona o menu Inserir API?"
         description="Conecte APIs de outras aplicações (com auto-detecção de métodos, autenticação e assinaturas) ou crie uma API gerida instantânea no ApiGrade. Depois gere até 10 APIs secundárias e Webhooks."
@@ -448,6 +841,151 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
         </div>
       )}
 
+      {integrationTab === 'mcp' && (
+        <div className="space-y-4">
+          <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-indigo-950">Integração por MCP (Model Context Protocol)</h2>
+                <p className="text-xs text-indigo-900/80 mt-0.5">
+                  Ligue as suas APIs e Webhooks directamente a assistentes e agentes de IA (Claude Desktop, Cursor, Windsurf, agentes internos).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadMcpConfig()}
+                disabled={mcpLoading}
+                className="px-3 py-1.5 text-xs font-medium text-indigo-900 bg-white border border-indigo-300 hover:bg-indigo-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${mcpLoading ? 'animate-spin' : ''}`} />
+                <span>Actualizar MCP</span>
+              </button>
+            </div>
+            {mcpError && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">{mcpError}</div>
+            )}
+            {mcpData && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div className="bg-white border border-indigo-200 rounded-xl p-3">
+                    <div className="text-slate-500">Protocolo</div>
+                    <div className="font-mono font-semibold text-indigo-900 mt-0.5">{mcpData.protocolVersion}</div>
+                  </div>
+                  <div className="bg-white border border-indigo-200 rounded-xl p-3">
+                    <div className="text-slate-500">APIs Activas Expostas</div>
+                    <div className="font-mono font-semibold text-emerald-700 mt-0.5">{mcpData.activeApisCount}</div>
+                  </div>
+                  <div className="bg-white border border-indigo-200 rounded-xl p-3">
+                    <div className="text-slate-500">Ferramentas Geradas</div>
+                    <div className="font-mono font-semibold text-slate-900 mt-0.5">{mcpData.tools.length}</div>
+                  </div>
+                </div>
+                <div className="bg-[#0F172A] text-slate-100 rounded-xl p-4 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-indigo-300">Configuração JSON para Cliente MCP (sem secrets expostos)</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await copyToClipboard(JSON.stringify(mcpData.mcpClientConfig, null, 2));
+                        setCopiedId('mcp-json');
+                        setTimeout(() => setCopiedId(null), 1500);
+                      }}
+                      className="text-slate-300 hover:text-white flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedId === 'mcp-json' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedId === 'mcp-json' ? 'Copiado' : 'Copiar JSON'}</span>
+                    </button>
+                  </div>
+                  <pre className="font-mono text-[11px] overflow-x-auto whitespace-pre-wrap text-slate-200">
+                    {JSON.stringify(mcpData.mcpClientConfig, null, 2)}
+                  </pre>
+                </div>
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold text-slate-800">Ferramentas MCP Disponíveis ({mcpData.tools.length})</h3>
+                  {mcpData.tools.length === 0 ? (
+                    <div className="p-4 bg-white border border-slate-200 rounded-xl text-xs text-slate-500">
+                      Crie ou active uma API ou Webhook primeiro para gerar ferramentas MCP automaticamente.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {mcpData.tools.map((tool) => (
+                        <div key={`${tool.sourceType}:${tool.sourceId}`} className="bg-white border border-slate-200 rounded-xl p-3 text-xs space-y-1">
+                          <div className="font-mono font-semibold text-indigo-800 break-all">{tool.name}</div>
+                          <div className="text-slate-600">{tool.description}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {integrationTab === 'other' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="bg-white border border-sky-200 rounded-2xl p-5 space-y-3">
+            <div className="text-sm font-semibold text-sky-950">Webhooks Directos (HMAC-SHA256)</div>
+            <p className="text-xs text-slate-600">
+              Receba ou envie avisos em tempo real com verificação de assinatura, idempotência e janela anti-replay de 5 minutos.
+            </p>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('webhooks')}
+                className="px-3.5 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg cursor-pointer"
+              >
+                Abrir Webhooks
+              </button>
+            )}
+          </div>
+          <div className="bg-white border border-violet-200 rounded-2xl p-5 space-y-3">
+            <div className="text-sm font-semibold text-violet-950">APIs Externas (GraphQL / SOAP / XML / REST)</div>
+            <p className="text-xs text-slate-600">
+              Adicione qualquer serviço externo HTTP/HTTPS com auto-detecção de métodos, autenticação Bearer/Basic/API Key e cabeçalhos personalizados.
+            </p>
+            <button
+              type="button"
+              onClick={() => openCreateModal('external')}
+              className="px-3.5 py-1.5 text-xs font-medium text-white bg-violet-600 hover:bg-violet-700 rounded-lg cursor-pointer"
+            >
+              Ligar App Externo
+            </button>
+          </div>
+          <div className="bg-white border border-emerald-200 rounded-2xl p-5 space-y-3">
+            <div className="text-sm font-semibold text-emerald-950">Polling Automático (Sem Webhooks)</div>
+            <p className="text-xs text-slate-600">
+              Para apps antigos que não enviam webhooks, o ApiGrade consulta a API periodicamente e dispara eventos reais quando detecta mudanças.
+            </p>
+            <button
+              type="button"
+              onClick={() => setIntegrationTab('apis')}
+              className="px-3.5 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
+            >
+              Configurar nas APIs
+            </button>
+          </div>
+          <div className="bg-white border border-amber-200 rounded-2xl p-5 space-y-3">
+            <div className="text-sm font-semibold text-amber-950">SDKs, cURL &amp; Chaves Secundárias</div>
+            <p className="text-xs text-slate-600">
+              Gere até 10 cópias seguras por API com exemplos prontos em cURL, Node.js, Python e Go sem nunca expor o secret principal.
+            </p>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('docs')}
+                className="px-3.5 py-1.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-lg cursor-pointer"
+              >
+                Abrir Guia &amp; Exemplos
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {integrationTab === 'apis' && (
+      <>
       {/* Search & Segmented Filter */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative flex-1 min-w-[240px] max-w-md">
@@ -461,19 +999,62 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
             className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
           />
         </div>
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
-          {(['all', 'active', 'suspended'] as const).map((st) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
             <button
-              key={st}
               type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                statusFilter === st ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              onClick={() => setOriginFilter('all')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                originFilter === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {st === 'all' ? 'Todas' : st === 'active' ? 'Activas' : 'Suspensas'}
+              Todas ({primaryApis.length})
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setOriginFilter('managed')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                originFilter === 'managed' ? 'bg-emerald-600 text-white shadow-sm' : 'text-emerald-800 hover:bg-emerald-50'
+              }`}
+            >
+              Criadas aqui ({managedCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setOriginFilter('external')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                originFilter === 'external' ? 'bg-violet-600 text-white shadow-sm' : 'text-violet-800 hover:bg-violet-50'
+              }`}
+            >
+              Outros apps ({externalCount})
+            </button>
+          </div>
+          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+            {(['all', 'active', 'suspended'] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  statusFilter === st ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {st === 'all' ? 'Todos' : st === 'active' ? 'Ligadas' : 'Pausadas'}
+              </button>
+            ))}
+          </div>
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as 'recent' | 'name' | 'origin' | 'copies' | 'requests')}
+            aria-label="Ordenar APIs principais"
+            className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700"
+          >
+            <option value="recent">Ordenar: Mais recentes</option>
+            <option value="name">Ordenar: Nome (A–Z)</option>
+            <option value="origin">Ordenar: Origem (ApiGrade primeiro)</option>
+            <option value="copies">Ordenar: Mais cópias</option>
+            <option value="requests">Ordenar: Mais pedidos</option>
+          </select>
         </div>
       </div>
 
@@ -496,28 +1077,64 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
         </div>
       ) : (
         <div className="space-y-4">
-          {filtered.map((api) => (
-            <div key={api.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          {filtered.map((api) => {
+            const accentHex = resolveAccentHex(api.accentColor, Boolean(api.isManaged));
+            return (
+            <div
+              key={api.id}
+              className="rounded-2xl p-5 space-y-4 border transition-colors"
+              style={{
+                backgroundColor: hexToRgba(accentHex, 0.045),
+                borderColor: hexToRgba(accentHex, 0.35),
+                borderLeftWidth: '4px',
+                borderLeftColor: accentHex,
+              }}
+            >
               <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <h2 className="text-base font-semibold text-slate-900">{api.name}</h2>
-                    <span className="text-slate-300" aria-hidden="true">·</span>
-                    <span className="text-xs font-medium text-slate-600">
-                      {api.isManaged ? 'Gerida ApiGrade' : 'API Externa'}
-                    </span>
-                    <span className="text-slate-300" aria-hidden="true">·</span>
-                    <span
-                      className={`text-xs font-medium ${
-                        api.status === 'active' ? 'text-emerald-700' : 'text-amber-700'
-                      }`}
-                    >
-                      {api.status === 'active' ? 'Activa' : 'Pausada'}
-                    </span>
-                    <span className="text-slate-300" aria-hidden="true">·</span>
-                    <span className="text-xs font-mono text-slate-600 tabular-nums">
-                      {api.secondaryCount}/10 APIs geradas
-                    </span>
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <div
+                    className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 mt-0.5 text-white"
+                    style={{ backgroundColor: accentHex }}
+                  >
+                    {api.isManaged ? <Sparkles className="w-4 h-4" /> : <Globe className="w-4 h-4" />}
+                  </div>
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-base font-semibold text-slate-900">{api.name}</h2>
+                      <span
+                        className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full border bg-white"
+                        style={{
+                          borderColor: hexToRgba(accentHex, 0.4),
+                          color: accentHex,
+                        }}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: accentHex }}
+                          aria-hidden="true"
+                        />
+                        <span>{api.accentColor ? getColorLabel(api.accentColor) : api.isManaged ? 'ApiGrade' : 'Outro app'}</span>
+                      </span>
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span
+                        className={`text-xs font-semibold ${
+                          api.isManaged ? 'text-emerald-800' : 'text-violet-800'
+                        }`}
+                      >
+                        {api.isManaged ? 'Criada pelo ApiGrade' : 'Adicionada de outro app'}
+                      </span>
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span
+                        className={`text-xs font-medium ${
+                          api.status === 'active' ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
+                      >
+                        {api.status === 'active' ? 'Ligada' : 'Pausada'}
+                      </span>
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span className="text-xs font-mono text-slate-600 tabular-nums">
+                        {api.secondaryCount}/10 cópias geradas
+                      </span>
                     {api.lastTestStatus && (
                       <>
                         <span className="text-slate-300" aria-hidden="true">·</span>
@@ -543,7 +1160,8 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                     <span className="text-slate-500 shrink-0">URL Base:</span>
                     <code className="font-mono text-slate-700 break-all">{api.baseUrl}</code>
                   </div>
-                  {api.description && <p className="text-xs text-slate-500">{api.description}</p>}
+                    {api.description && <p className="text-xs text-slate-500">{api.description}</p>}
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -558,35 +1176,56 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                   </button>
                   <button
                     type="button"
+                    onClick={() => handleTestSavedApi(api)}
+                    disabled={testingApiId === api.id || api.status !== 'active'}
+                    title="Testar comunicação real com esta API e enviar evento de teste aos webhooks subscritos"
+                    className="px-3 py-2 text-xs font-medium text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 disabled:opacity-50 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <Play className={`w-3.5 h-3.5 ${testingApiId === api.id ? 'animate-pulse' : ''}`} />
+                    <span>{testingApiId === api.id ? 'A testar...' : 'Testar API'}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleRunPolling(api)}
                     disabled={pollingId === api.id}
                     title="Consultar esta API agora e reencaminhar novidades como evento"
-                    className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+                    className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${pollingId === api.id ? 'animate-spin' : ''}`} />
                     <span>Verificar Novidades</span>
                   </button>
                   <button
                     type="button"
+                    onClick={() => handleGenerateSecretsForApi(api)}
+                    disabled={generatingSecretsId === api.id}
+                    title="Gerar opcionalmente um novo Secret da API e Secret do Webhook (HMAC)"
+                    className="px-3 py-2 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 disabled:opacity-50 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>{generatingSecretsId === api.id ? 'A gerar...' : 'Gerar Secrets'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(api)}
+                    aria-label={`Editar nome e cor de ${api.name}`}
+                    className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Nome e Cor</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleToggleStatus(api)}
                     aria-label={api.status === 'active' ? `Pausar ${api.name}` : `Activar ${api.name}`}
-                    className="p-2 text-slate-600 hover:text-slate-900 border border-slate-300 rounded-lg hover:bg-slate-50"
+                    className="p-2 text-slate-600 hover:text-slate-900 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
                   >
                     {api.status === 'active' ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                   </button>
                   <button
                     type="button"
-                    onClick={() => openEditModal(api)}
-                    aria-label={`Editar ${api.name}`}
-                    className="p-2 text-slate-600 hover:text-slate-900 border border-slate-300 rounded-lg hover:bg-slate-50"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => handleDelete(api)}
                     aria-label={`Eliminar ${api.name}`}
-                    className="p-2 text-red-600 hover:text-red-800 border border-slate-300 rounded-lg hover:bg-red-50"
+                    className="p-2 text-red-600 hover:text-red-800 bg-white border border-slate-300 rounded-lg hover:bg-red-50"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -687,8 +1326,11 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                 </div>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
+      )}
+      </>
       )}
 
       {/* Modal: Register / Edit Primary API */}
@@ -791,6 +1433,23 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                     </select>
                   </div>
                 )}
+              </div>
+
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg">
+                <ColorPicker
+                  value={accentColor}
+                  onChange={setAccentColor}
+                  defaultHex={
+                    editingApi
+                      ? editingApi.isManaged
+                        ? DEFAULT_MANAGED_COLOR
+                        : DEFAULT_EXTERNAL_COLOR
+                      : createMode === 'managed'
+                        ? DEFAULT_MANAGED_COLOR
+                        : DEFAULT_EXTERNAL_COLOR
+                  }
+                  label="Cor de identificação desta API (opcional)"
+                />
               </div>
 
               {(editingId || createMode === 'external') && (
@@ -934,6 +1593,70 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                   <p className="text-[11px] text-slate-500">
                     Deixe vazio se a API for aberta. Se preencher, a chave fica protegida no servidor e nunca é revelada às outras aplicações.
                   </p>
+                </div>
+              )}
+
+              {!editingId && createMode === 'external' && (
+                <div className="p-4 bg-violet-50/70 border border-violet-200 rounded-lg space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-violet-950">
+                        Secrets de segurança <span className="font-normal text-violet-700">(Opcional)</span>
+                      </div>
+                      <p className="text-[11px] text-violet-800 mt-0.5">
+                        Pode deixar desligado ou gerar já um Secret da API e um Secret do Webhook (HMAC) para proteger esta ligação.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const bothOn = generateApiSecret && generateWebhookSecret;
+                        setGenerateApiSecret(!bothOn);
+                        setGenerateWebhookSecret(!bothOn);
+                      }}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        generateApiSecret && generateWebhookSecret
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          : 'bg-amber-500 hover:bg-amber-600 text-white'
+                      }`}
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>
+                        {generateApiSecret && generateWebhookSecret ? 'Secrets seleccionados ✓' : 'Gerar Secrets'}
+                      </span>
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <label className="flex items-start gap-2 bg-white border border-violet-200 rounded-lg px-3 py-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={generateApiSecret}
+                        onChange={(e) => setGenerateApiSecret(e.target.checked)}
+                        className="mt-0.5 accent-violet-600"
+                      />
+                      <span>
+                        <span className="font-medium text-slate-900 block">Secret da API</span>
+                        <span className="text-[11px] text-slate-500 font-mono">ag_api_... (mostrado ao guardar)</span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 bg-white border border-violet-200 rounded-lg px-3 py-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={generateWebhookSecret}
+                        onChange={(e) => setGenerateWebhookSecret(e.target.checked)}
+                        className="mt-0.5 accent-violet-600"
+                      />
+                      <span>
+                        <span className="font-medium text-slate-900 block">Secret do Webhook (HMAC)</span>
+                        <span className="text-[11px] text-slate-500 font-mono">whsec_... (mostrado ao guardar)</span>
+                      </span>
+                    </label>
+                  </div>
+                  {(generateApiSecret || generateWebhookSecret) && (
+                    <p className="text-[11px] text-emerald-800 font-medium">
+                      Ao guardar esta API, os secrets seleccionados serão criados em segurança e mostrados uma única vez para copiar.
+                    </p>
+                  )}
                 </div>
               )}
 

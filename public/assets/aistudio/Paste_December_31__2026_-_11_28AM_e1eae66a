@@ -1,0 +1,1039 @@
+# MISSÃO: IMPLEMENTAÇÃO COMPLETA DO SISTEMA DE ADMINISTRAÇÃO E GESTÃO DO APIGRADE
+
+Actua como arquitecto de software sénior, engenheiro Full-Stack, especialista em segurança, DevOps, SaaS, bases de dados, pagamentos, observabilidade e experiência do utilizador.
+
+O teu objectivo é transformar o ApiGrade numa plataforma SaaS profissional, moderna, escalável, segura, rápida e totalmente administrável.
+
+**Repositório oficial:** `Brunozumba/apigrade`
+
+Trabalha sobre o projecto existente. Antes de modificar qualquer componente, analisa a arquitectura, o código, a base de dados, as funcionalidades já implementadas, as integrações e as configurações existentes.
+
+Não cries funcionalidades duplicadas. Reutiliza e melhora aquilo que já funciona.
+
+Não te limites a criar interfaces. Implementa funcionalidades reais, backend, frontend, tabelas, operações, permissões, validações e integrações.
+
+## 1. PRINCÍPIOS GERAIS
+
+A plataforma deve respeitar os seguintes princípios:
+
+- Interface moderna, profissional, minimalista e intuitiva.
+- Design responsivo para computadores, tablets e telemóveis.
+- Carregamento rápido e consumo reduzido de recursos.
+- Navegação simples, sem excesso de elementos visuais.
+- Arquitectura modular e escalável.
+- Código organizado, reutilizável e de fácil manutenção.
+- Segurança em todas as operações.
+- Persistência real de dados na base de dados Neon PostgreSQL.
+- Actualização de informações em tempo real quando tecnicamente justificado.
+- Ausência de dados fictícios apresentados como dados reais.
+- Todas as operações administrativas devem deixar registos de auditoria.
+
+Manter as tecnologias e integrações já existentes, evitando introduzir fornecedores desnecessários.
+
+Não utilizar Supabase. Não migrar a base de dados para outro fornecedor.
+
+Não apagar dados existentes, não substituir funcionalidades funcionais sem necessidade e não efectuar operações destrutivas.
+
+## 2. ADMIN DASHBOARD — CENTRO DE CONTROLO
+
+Criar um painel administrativo centralizado, com acesso exclusivo a utilizadores devidamente autorizados.
+
+O painel deve ter navegação lateral organizada e apresentar:
+
+- Visão geral.
+- Utilizadores.
+- Empresas e organizações.
+- Funcionários.
+- Subscrições.
+- Planos e preços.
+- Pagamentos e facturação.
+- APIs e endpoints.
+- Eventos e webhooks.
+- Publicidade.
+- Anúncios.
+- Promoções.
+- Campanhas.
+- Notificações.
+- Comunicação.
+- Estatísticas e Analytics.
+- Logs e auditoria.
+- Segurança.
+- Infraestrutura.
+- Base de dados.
+- Estado do sistema.
+- Configurações gerais.
+- Suporte.
+- Relatórios.
+- Gestão de permissões.
+
+Criar uma página inicial com indicadores actualizados:
+
+- Total de utilizadores registados.
+- Utilizadores activos.
+- Novos registos por dia, semana e mês.
+- Utilizadores online, quando existir mecanismo de presença.
+- Total de empresas.
+- Total de APIs registadas.
+- Total de endpoints.
+- Eventos processados.
+- Webhooks entregues.
+- Webhooks com falhas.
+- Subscrições activas.
+- Subscrições expiradas.
+- Subscrições em período experimental.
+- Pagamentos recebidos.
+- Pagamentos pendentes.
+- Pagamentos falhados.
+- Receita mensal recorrente (MRR).
+- Receita anual recorrente (ARR).
+- Cancelamentos.
+- Taxa de conversão.
+- Crescimento da plataforma.
+
+Permitir filtrar por períodos, datas, planos e categorias.
+
+## 3. GESTÃO COMPLETA DE UTILIZADORES
+
+Criar um módulo completo de gestão de utilizadores.
+
+O administrador deve conseguir:
+
+- Consultar todos os utilizadores.
+- Pesquisar por nome, email, telefone, NIF ou identificador.
+- Filtrar por estado, plano, data de registo e actividade.
+- Consultar o perfil completo.
+- Editar informações do utilizador.
+- Alterar o estado da conta.
+- Bloquear temporariamente.
+- Desbloquear.
+- Banir permanentemente ou por período determinado.
+- Suspender contas.
+- Reactivar contas.
+- Eliminar contas mediante confirmação e regras de retenção.
+- Forçar encerramento de sessões.
+- Revogar API keys e tokens comprometidos.
+- Reenviar email de verificação.
+- Reenviar notificações.
+- Consultar histórico de acessos.
+- Consultar actividade e utilização da plataforma.
+- Consultar subscrições e pagamentos.
+- Adicionar notas administrativas privadas.
+- Consultar denúncias e incidentes associados.
+
+Cada acção sensível deve exigir confirmação e, quando apropriado, motivo obrigatório.
+
+Não permitir que um administrador comum elimine ou altere um Super Admin sem autorização específica.
+
+Implementar protecção contra eliminação acidental, acesso indevido e abuso de privilégios.
+
+## 4. GESTÃO DE FUNCIONÁRIOS E EQUIPA INTERNA
+
+Criar um módulo para gerir os funcionários e colaboradores da plataforma.
+
+Permitir:
+
+- Convidar funcionários.
+- Criar contas administrativas.
+- Editar dados.
+- Activar e desactivar contas.
+- Suspender ou bloquear.
+- Revogar acessos.
+- Definir departamentos.
+- Atribuir funções.
+- Definir permissões individuais.
+- Consultar actividade.
+- Consultar histórico de operações.
+- Definir datas de validade de acessos.
+- Exigir autenticação multifactor (MFA).
+
+Criar os seguintes perfis:
+
+1. Super Admin.
+2. Administrador.
+3. Gestor de operações.
+4. Gestor financeiro.
+5. Gestor de utilizadores.
+6. Gestor de suporte.
+7. Gestor de marketing.
+8. Analista.
+9. Auditor.
+10. Funcionário com permissões personalizadas.
+
+Implementar RBAC com permissões granulares.
+
+O sistema deve permitir criar novas funções e definir exactamente o que cada função pode visualizar, criar, editar, aprovar, suspender ou eliminar.
+
+Implementar separação de responsabilidades e protecção contra escalada de privilégios.
+
+## 5. GESTÃO DE PERFIS DOS UTILIZADORES
+
+Cada utilizador deve ter um perfil completo e editável.
+
+Permitir editar:
+
+- Nome completo.
+- Nome de apresentação.
+- Fotografia de perfil.
+- Email.
+- Telefone.
+- Endereço.
+- País.
+- Província.
+- Cidade.
+- Idioma.
+- Fuso horário.
+- Dados pessoais.
+- Dados empresariais.
+- NIF pessoal.
+- NIF da empresa.
+- Nome da empresa.
+- Endereço fiscal.
+- Contactos comerciais.
+- Website.
+- Cargo ou função.
+
+Permitir distinguir entre conta pessoal, conta empresarial e conta de organização.
+
+Implementar validação de dados e protecção das informações fiscais e pessoais.
+
+O NIF não deve ser obrigatório para todos os utilizadores. A sua obrigatoriedade deve depender do tipo de conta e das necessidades fiscais aplicáveis.
+
+Permitir carregamento e substituição de fotografias de perfil, com validação de formato e tamanho, armazenamento seguro e controlo de acesso.
+
+## 6. PARTILHA DE CONTAS E EQUIPAS
+
+Implementar funcionalidade de partilha de contas.
+
+Um utilizador ou empresa poderá convidar outros utilizadores para aceder à sua organização ou espaço de trabalho.
+
+Permitir:
+
+- Convidar por email.
+- Aceitar ou rejeitar convites.
+- Remover membros.
+- Suspender membros.
+- Definir funções.
+- Personalizar permissões.
+- Consultar actividade de cada membro.
+- Revogar acessos imediatamente.
+
+Criar níveis de acesso:
+
+- Proprietário.
+- Administrador da organização.
+- Gestor.
+- Programador.
+- Analista.
+- Visualizador.
+- Função personalizada.
+
+O proprietário deve poder controlar o acesso a APIs, endpoints, credenciais, webhooks, pagamentos, configurações e relatórios.
+
+Nunca partilhar palavras-passe entre utilizadores.
+
+Implementar isolamento de dados entre organizações, impedindo que uma organização aceda aos dados de outra.
+
+## 7. SISTEMA DE PREÇOS E PLANOS
+
+Criar um módulo de precificação totalmente administrável.
+
+Implementar os seguintes planos iniciais:
+
+FREE:
+- $0/mês.
+- 2 APIs.
+- 5 endpoints por API.
+- 1.000 eventos mensais.
+- 3 dias de histórico.
+- Funcionalidades básicas.
+
+STARTER:
+- $9/mês.
+- 5 APIs.
+- 20 endpoints por API.
+- 25.000 eventos mensais.
+- 7 dias de histórico.
+- Retries automáticos.
+- Logs e monitorização.
+
+PRO:
+- $29/mês.
+- 20 APIs.
+- 100 endpoints por API.
+- 250.000 eventos mensais.
+- 30 dias de histórico.
+- Replay de eventos.
+- Gestão de equipas.
+- Alertas avançados.
+
+BUSINESS:
+- $79/mês.
+- Limites elevados.
+- 1.000.000 eventos mensais.
+- 90 dias de histórico.
+- RBAC avançado.
+- Auditoria.
+- Suporte prioritário.
+
+ENTERPRISE:
+- Preço personalizado.
+- Limites personalizados.
+- SLA contratual.
+- Retenção personalizada.
+- Suporte dedicado.
+
+Os valores e limites devem ser editáveis pelo administrador.
+
+Permitir criar novos planos sem modificar o código.
+
+O administrador deve poder:
+
+- Criar planos.
+- Editar preços.
+- Activar ou desactivar planos.
+- Definir limites.
+- Definir funcionalidades incluídas.
+- Configurar períodos de teste.
+- Configurar descontos.
+- Criar planos personalizados.
+- Definir preços mensais e anuais.
+- Definir preços especiais para empresas.
+- Configurar limites de utilização.
+- Definir políticas de excedentes.
+- Configurar períodos de tolerância.
+
+Criar uma tabela de funcionalidades e limites associados aos planos.
+
+Não codificar os limites directamente nas páginas da aplicação. O backend deve consultar a configuração efectiva do plano.
+
+## 8. SUBSCRIÇÕES E PAGAMENTOS
+
+Criar um centro de gestão de assinaturas.
+
+Permitir ao administrador:
+
+- Consultar todas as subscrições.
+- Criar subscrições.
+- Alterar planos.
+- Actualizar datas.
+- Suspender subscrições.
+- Reactivar subscrições.
+- Cancelar subscrições.
+- Conceder períodos gratuitos.
+- Aplicar descontos.
+- Consultar histórico.
+- Consultar renovações.
+- Consultar pagamentos.
+- Identificar pagamentos pendentes.
+- Identificar pagamentos falhados.
+- Consultar comprovativos, quando existentes.
+- Gerir reembolsos quando suportados pelo fornecedor.
+- Consultar receita e movimentos financeiros.
+
+Estados das subscrições:
+
+- Trial.
+- Active.
+- Past due.
+- Suspended.
+- Cancelled.
+- Expired.
+- Pending.
+
+Implementar integração com os fornecedores de pagamento já existentes ou preparar uma camada de integração modular.
+
+Não inventar pagamentos aprovados.
+
+Implementar validação de assinaturas de webhooks, idempotência e reconciliação de pagamentos.
+
+Toda a alteração financeira deve ficar registada.
+
+## 9. SISTEMA DE PUBLICIDADE E ANÚNCIOS
+
+Criar um módulo completo de publicidade interna.
+
+O administrador poderá:
+
+- Criar anúncios.
+- Editar anúncios.
+- Eliminar anúncios.
+- Activar e desactivar anúncios.
+- Programar publicações.
+- Definir datas de início e fim.
+- Adicionar imagens.
+- Adicionar títulos.
+- Adicionar descrições.
+- Adicionar links.
+- Definir botões de acção.
+- Escolher páginas onde aparecem.
+- Definir públicos-alvo.
+- Definir planos elegíveis.
+- Definir frequência de apresentação.
+- Definir prioridades.
+
+Criar diferentes formatos:
+
+- Banners.
+- Pop-ups.
+- Avisos no dashboard.
+- Faixas informativas.
+- Anúncios de funcionalidades.
+- Comunicados administrativos.
+- Campanhas promocionais.
+
+Implementar estatísticas:
+
+- Impressões.
+- Cliques.
+- Taxa de cliques.
+- Conversões, quando mensuráveis.
+- Utilizadores alcançados.
+
+Permitir fechar anúncios e respeitar preferências de frequência.
+
+Não apresentar publicidade intrusiva ou repetitiva.
+
+## 10. PROMOÇÕES E CAMPANHAS
+
+Criar um sistema de promoções.
+
+Permitir:
+
+- Criar códigos promocionais.
+- Definir percentagens de desconto.
+- Definir descontos de valor fixo.
+- Oferecer meses gratuitos.
+- Oferecer upgrades temporários.
+- Criar campanhas para novos utilizadores.
+- Criar campanhas para empresas.
+- Definir validade.
+- Definir quantidade máxima de utilizações.
+- Definir utilizadores elegíveis.
+- Definir planos elegíveis.
+- Consultar utilização.
+- Desactivar campanhas.
+
+Implementar prevenção de abuso e utilização repetida indevida.
+
+## 11. NOTIFICAÇÕES E COMUNICAÇÃO
+
+Implementar um centro de notificações completo.
+
+**REGRA OBRIGATÓRIA: sempre que um novo utilizador concluir o registo, deve receber imediatamente uma notificação interna e um popup de boas-vindas no primeiro acesso ao dashboard.**
+
+O popup deve:
+
+- Dar as boas-vindas pelo nome do utilizador.
+- Apresentar uma mensagem de introdução ao ApiGrade.
+- Explicar os primeiros passos.
+- Apresentar atalhos para configurar a primeira API.
+- Permitir fechar.
+- Não voltar a aparecer automaticamente depois de ser confirmado, salvo se o administrador configurar uma nova campanha.
+
+Criar notificações para:
+
+- Registo concluído.
+- Verificação de email.
+- Primeiro acesso.
+- Nova API criada.
+- Novo endpoint.
+- Evento recebido.
+- Falha de webhook.
+- Limite de utilização atingido.
+- Subscrição criada.
+- Subscrição renovada.
+- Pagamento aprovado.
+- Pagamento falhado.
+- Plano actualizado.
+- Convite para equipa.
+- Alteração de permissões.
+- Segurança da conta.
+- Anúncios.
+- Promoções.
+- Manutenção.
+- Actualizações do sistema.
+
+O administrador poderá:
+
+- Notificar um utilizador.
+- Notificar vários utilizadores.
+- Notificar todos os utilizadores.
+- Notificar empresas.
+- Notificar apenas utilizadores de determinado plano.
+- Notificar funcionários.
+- Programar notificações.
+- Criar campanhas.
+- Consultar entregas.
+- Consultar leituras.
+- Reenviar notificações.
+
+Criar notificações internas, emails e outros canais quando estiverem configurados.
+
+Implementar preferências de notificação por utilizador.
+
+Não enviar comunicações comerciais sem respeitar consentimento e preferências aplicáveis.
+
+## 12. EVENTOS E ACTIVIDADES DA PLATAFORMA
+
+Criar um módulo para acompanhar a actividade global.
+
+Registar:
+
+- Registos.
+- Logins.
+- Logouts.
+- Alterações de perfil.
+- Criação de APIs.
+- Edição de APIs.
+- Eliminação de APIs.
+- Criação de endpoints.
+- Eventos recebidos.
+- Eventos processados.
+- Eventos falhados.
+- Entregas de webhooks.
+- Retries.
+- Alterações de planos.
+- Pagamentos.
+- Cancelamentos.
+- Convites.
+- Alterações de permissões.
+- Acções administrativas.
+
+Criar filtros por:
+
+- Utilizador.
+- Organização.
+- Tipo de evento.
+- Data.
+- Estado.
+- Origem.
+- Gravidade.
+
+Permitir consultar os detalhes técnicos de cada evento.
+
+## 13. LOGS E AUDITORIA
+
+Implementar um sistema de logs centralizado.
+
+Registar:
+
+- Actividade de utilizadores.
+- Actividade administrativa.
+- Erros de aplicação.
+- Erros de API.
+- Erros de webhooks.
+- Falhas de autenticação.
+- Tentativas de acesso indevido.
+- Alterações de configuração.
+- Alterações financeiras.
+- Alterações de permissões.
+- Operações de base de dados.
+- Incidentes de segurança.
+
+Cada registo deve incluir, quando aplicável:
+
+- Identificador.
+- Data e hora.
+- Utilizador.
+- Organização.
+- Tipo de operação.
+- Recurso afectado.
+- Resultado.
+- Endereço IP.
+- User-Agent.
+- Identificador de correlação.
+- Detalhes técnicos.
+
+Implementar níveis:
+
+- DEBUG.
+- INFO.
+- WARNING.
+- ERROR.
+- CRITICAL.
+
+Não registar palavras-passe, tokens completos, chaves API secretas ou dados bancários sensíveis.
+
+Criar logs de auditoria protegidos contra alterações e eliminações por utilizadores comuns, incluindo administradores sem autorização especial.
+
+## 14. ESTADO DO SISTEMA E INFRAESTRUTURA
+
+Criar uma página de monitorização técnica.
+
+Apresentar o estado real de:
+
+- Aplicação frontend.
+- Backend.
+- API.
+- Base de dados Neon.
+- Autenticação.
+- Processamento de eventos.
+- Webhooks.
+- Serviços de email.
+- Armazenamento.
+- Integrações externas.
+- Serviços de pagamentos.
+
+Apresentar:
+
+- Estado operacional.
+- Disponibilidade.
+- Tempo de resposta.
+- Latência.
+- Taxa de erros.
+- Número de pedidos.
+- Pedidos por segundo.
+- Utilização de recursos, quando disponibilizada pela infraestrutura.
+- Filas de processamento.
+- Eventos pendentes.
+- Falhas recentes.
+- Última verificação.
+
+Criar verificações automáticas de saúde (health checks).
+
+Estados:
+
+- Operational.
+- Degraded.
+- Maintenance.
+- Partial Outage.
+- Major Outage.
+
+Não apresentar valores fictícios. Se uma métrica não estiver disponível, indicar claramente que não está disponível.
+
+## 15. MONITORIZAÇÃO DA BASE DE DADOS NEON
+
+Criar uma área de gestão e monitorização da base de dados.
+
+Apresentar:
+
+- Estado da ligação.
+- Disponibilidade.
+- Latência de consultas.
+- Consultas lentas.
+- Erros de ligação.
+- Número de ligações.
+- Utilização de armazenamento.
+- Crescimento da base de dados.
+- Actividade recente.
+- Estado das migrações.
+- Última migração aplicada.
+- Tabelas principais.
+- Estatísticas de utilização, quando disponíveis.
+
+Implementar verificações de integridade e alertas.
+
+Criar protecção contra consultas excessivas e operações perigosas.
+
+Não permitir que o dashboard administrativo execute SQL arbitrário sem autorização especial e mecanismos de segurança.
+
+Não eliminar tabelas, dados ou registos automaticamente.
+
+Implementar políticas de retenção, arquivo e limpeza controlada de dados temporários.
+
+## 16. ANALYTICS E VISUALIZAÇÕES
+
+Criar um módulo de Analytics com gráficos, tabelas e indicadores.
+
+Apresentar:
+
+- Crescimento de utilizadores.
+- Novos registos.
+- Utilizadores activos diariamente.
+- Utilizadores activos semanalmente.
+- Utilizadores activos mensalmente.
+- Distribuição geográfica por país e província, quando os dados forem disponibilizados legitimamente.
+- Distribuição entre contas pessoais e empresariais.
+- Distribuição por plano.
+- APIs mais utilizadas.
+- Endpoints mais utilizados.
+- Eventos processados.
+- Taxa de sucesso.
+- Taxa de falhas.
+- Latência média.
+- Percentis de latência P50, P95 e P99.
+- Volume de tráfego.
+- Receita.
+- MRR.
+- ARR.
+- Churn.
+- Conversão de planos.
+- Retenção de utilizadores.
+- Utilização por organização.
+
+Permitir:
+
+- Filtrar por datas.
+- Comparar períodos.
+- Exportar relatórios.
+- Consultar detalhes.
+- Visualizar tendências.
+- Criar relatórios personalizados.
+
+Todos os gráficos devem utilizar dados reais.
+
+## 17. GESTÃO DE EMPRESAS E ORGANIZAÇÕES
+
+Criar um módulo para consultar todas as empresas e organizações que utilizam o ApiGrade.
+
+Apresentar:
+
+- Nome.
+- NIF.
+- País.
+- Contactos.
+- Proprietário.
+- Membros.
+- Número de APIs.
+- Utilização.
+- Plano.
+- Estado da conta.
+- Data de criação.
+- Actividade recente.
+
+Permitir editar, suspender, reactivar e gerir organizações.
+
+Criar estatísticas de adesão empresarial e utilização.
+
+## 18. PAINEL DO UTILIZADOR
+
+Melhorar o dashboard individual.
+
+O nome do utilizador deve aparecer na parte superior do painel, de forma clara e personalizada.
+
+Exemplo:
+
+"Bom dia, [Nome do utilizador]"
+
+O painel deve conter:
+
+- Visão geral.
+- Minhas APIs.
+- Endpoints.
+- Eventos.
+- Webhooks.
+- Logs.
+- Analytics.
+- Equipas.
+- Membros.
+- Subscrição.
+- Pagamentos.
+- Notificações.
+- Perfil.
+- Segurança.
+- Configurações.
+
+Permitir editar o perfil sem necessidade de intervenção administrativa.
+
+Permitir consultar os limites do plano e o consumo actual.
+
+Apresentar barras de progresso e alertas de consumo.
+
+Permitir gerir membros da equipa, permissões e convites de acordo com o plano.
+
+Garantir que, depois de actualizar a página, o utilizador permanece na mesma secção do dashboard, sempre que a sessão e a autorização continuarem válidas.
+
+## 19. SEGURANÇA E PROTECÇÃO
+
+Implementar:
+
+- Autenticação segura.
+- MFA para administradores.
+- RBAC.
+- Protecção contra CSRF.
+- Protecção contra XSS.
+- Protecção contra SQL injection.
+- Rate limiting.
+- Protecção contra brute force.
+- Gestão segura de sessões.
+- Expiração e revogação de tokens.
+- Verificação de email.
+- Recuperação segura de contas.
+- Separação de privilégios.
+- Isolamento entre organizações.
+- Validação de entradas.
+- Protecção de endpoints administrativos.
+- Registo de operações sensíveis.
+- Alertas de segurança.
+
+Implementar políticas específicas para Super Admin.
+
+Nenhuma conta administrativa deve poder contornar as verificações de segurança através de simples alterações no frontend.
+
+Todas as permissões devem ser validadas no backend.
+
+## 20. CENTRO DE CONFIGURAÇÕES GERAIS
+
+Permitir ao Super Admin configurar:
+
+- Nome da plataforma.
+- Logótipo.
+- Descrição.
+- Email de contacto.
+- Email de suporte.
+- Website.
+- Idiomas.
+- Fuso horário.
+- Moedas.
+- Configurações de email.
+- Configurações de notificações.
+- Políticas de segurança.
+- Políticas de retenção.
+- Configurações de subscrição.
+- Configurações de manutenção.
+- Limites globais.
+- Preferências de interface.
+
+Criar uma opção de modo de manutenção que permita bloquear temporariamente o acesso dos utilizadores, mantendo o acesso administrativo autorizado.
+
+## 21. CENTRO DE SUPORTE
+
+Criar um módulo de atendimento.
+
+Permitir:
+
+- Consultar pedidos de suporte.
+- Criar tickets.
+- Responder.
+- Atribuir funcionários.
+- Definir prioridades.
+- Alterar estados.
+- Adicionar notas privadas.
+- Anexar ficheiros com validação.
+- Consultar histórico.
+- Notificar utilizadores.
+
+Estados:
+
+- Open.
+- In Progress.
+- Waiting for User.
+- Resolved.
+- Closed.
+
+## 22. RELATÓRIOS E EXPORTAÇÃO
+
+Permitir exportar:
+
+- Lista de utilizadores.
+- Empresas.
+- Subscrições.
+- Pagamentos.
+- Receita.
+- Consumo de APIs.
+- Eventos.
+- Logs.
+- Actividade administrativa.
+- Relatórios de segurança.
+
+Formatos:
+
+- CSV.
+- XLSX.
+- PDF.
+
+Respeitar as permissões de acesso e proteger os ficheiros exportados.
+
+## 23. BASE DE DADOS E PERSISTÊNCIA
+
+Utilizar Neon PostgreSQL como base de dados principal.
+
+Rever o schema existente e implementar as tabelas e relações necessárias.
+
+Considerar, entre outras:
+
+- users.
+- user_profiles.
+- organizations.
+- organization_members.
+- invitations.
+- roles.
+- permissions.
+- role_permissions.
+- user_permissions.
+- admin_activity_logs.
+- audit_logs.
+- notifications.
+- notification_campaigns.
+- announcements.
+- advertisements.
+- promotions.
+- pricing_plans.
+- plan_features.
+- subscriptions.
+- subscription_items.
+- payments.
+- invoices.
+- usage_records.
+- usage_summaries.
+- system_events.
+- system_metrics.
+- health_checks.
+- support_tickets.
+- support_messages.
+- security_events.
+- system_settings.
+
+Antes de criar tabelas, verificar se já existem estruturas equivalentes.
+
+Implementar migrations seguras e compatíveis com os dados existentes.
+
+Criar índices adequados.
+
+Implementar transacções nas operações financeiras e administrativas críticas.
+
+Garantir persistência real após logout, login e reinício do servidor.
+
+Não utilizar armazenamento em memória como fonte principal de dados em produção.
+
+## 24. DESEMPENHO E OPTIMIZAÇÃO
+
+Optimizar:
+
+- Carregamento inicial.
+- Consultas à base de dados.
+- Paginação.
+- Pesquisa.
+- Cache.
+- Carregamento de gráficos.
+- Processamento de eventos.
+- Carregamento de imagens.
+- Operações assíncronas.
+
+Evitar carregar todos os utilizadores, eventos ou logs de uma só vez.
+
+Implementar paginação no backend, filtros e ordenação.
+
+Utilizar processamento em background quando necessário.
+
+Evitar operações bloqueantes.
+
+Garantir que o dashboard permanece rápido mesmo com muitos utilizadores e eventos.
+
+## 25. EXPERIÊNCIA DE ADMINISTRAÇÃO
+
+Criar uma interface administrativa profissional.
+
+Implementar:
+
+- Menu lateral recolhível.
+- Pesquisa global.
+- Filtros avançados.
+- Tabelas com paginação.
+- Acções rápidas.
+- Modais de confirmação.
+- Indicadores visuais.
+- Gráficos.
+- Notificações administrativas.
+- Atalhos.
+- Tema claro e escuro.
+- Estados de carregamento.
+- Mensagens de erro claras.
+- Estados vazios informativos.
+
+O painel deve ser simples de utilizar mesmo para um administrador sem conhecimentos de programação.
+
+## 26. IMPLEMENTAÇÃO REAL E AUTONOMIA
+
+Não interrompas o trabalho para pedir ao utilizador que crie manualmente tabelas, componentes ou ficheiros que possas implementar directamente no repositório.
+
+Utiliza as integrações já configuradas.
+
+Verifica a disponibilidade das variáveis de ambiente sem revelar os seus valores.
+
+Se uma variável estiver ausente, identifica o nome e a finalidade, sem inventar credenciais.
+
+Não criar custos, subscrições pagas ou contratar serviços sem autorização.
+
+Sempre que existir uma alternativa própria, gratuita e tecnicamente adequada, dá-lhe prioridade.
+
+Não substituir integrações funcionais.
+
+Não alterar ou eliminar dados existentes.
+
+Implementar as funcionalidades em etapas coerentes, sem deixar módulos apenas com interfaces demonstrativas.
+
+## 27. TESTES OBRIGATÓRIOS
+
+Depois da implementação, executar testes reais:
+
+1. Registo de utilizador.
+2. Popup de boas-vindas.
+3. Notificação automática de registo.
+4. Edição do perfil.
+5. Carregamento de fotografia.
+6. Adição de NIF.
+7. Criação de organização.
+8. Convite de membros.
+9. Alteração de permissões.
+10. Bloqueio de utilizadores.
+11. Desbloqueio.
+12. Gestão de funcionários.
+13. Criação e edição de planos.
+14. Alteração de preços.
+15. Gestão de subscrições.
+16. Registo de pagamentos.
+17. Criação de anúncios.
+18. Envio de notificações.
+19. Campanhas promocionais.
+20. Registo de logs.
+21. Analytics.
+22. Monitorização da base de dados.
+23. Isolamento entre organizações.
+24. Controlo de acesso administrativo.
+25. MFA.
+26. Paginação e pesquisa.
+27. Persistência após reiniciar o servidor.
+28. Responsividade.
+29. Performance.
+30. Testes de segurança.
+
+Executar testes unitários, de integração e end-to-end sempre que aplicável.
+
+Não declarar uma funcionalidade concluída apenas porque a página abre.
+
+## 28. VALIDAÇÃO FINAL
+
+No final, apresentar um relatório técnico com:
+
+- Funcionalidades já existentes e preservadas.
+- Funcionalidades novas implementadas.
+- Tabelas criadas ou actualizadas.
+- Migrations executadas.
+- Integrações verificadas.
+- Testes executados.
+- Resultados reais.
+- Falhas encontradas.
+- Falhas corrigidas.
+- Funcionalidades ainda pendentes.
+- Variáveis de ambiente necessárias.
+- Estado da ligação ao Neon.
+- Estado da autenticação.
+- Estado do painel administrativo.
+- Estado do controlo de permissões.
+- Estado da produção.
+
+Verificar também a existência de:
+
+- Chaves API expostas.
+- Passwords no código.
+- Secrets em ficheiros públicos.
+- Endpoints administrativos sem protecção.
+- Permissões incorrectas.
+- Dados fictícios em produção.
+- Erros de compilação.
+- Problemas de desempenho.
+
+Corrigir os problemas encontrados antes de concluir.
+
+## RESULTADO FINAL ESPERADO
+
+O ApiGrade deve tornar-se uma plataforma SaaS profissional, com um sistema administrativo completo, capaz de gerir utilizadores, funcionários, organizações, planos, preços, subscrições, pagamentos, anúncios, promoções, notificações, eventos, segurança, infraestrutura, base de dados e analytics.
+
+O administrador deve conseguir controlar a operação diária da plataforma através do dashboard, sem precisar de editar código para efectuar operações administrativas normais.
+
+Os utilizadores devem ter uma experiência personalizada, segura e simples.
+
+**Prioridade absoluta: funcionalidades reais, persistência real, segurança, velocidade, simplicidade e controlo administrativo total.**
+
+Executa a implementação no projecto existente, sincroniza as alterações com o repositório GitHub oficial e verifica o resultado da compilação e da integração contínua antes de declarar o trabalho concluído.

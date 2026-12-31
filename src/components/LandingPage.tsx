@@ -916,7 +916,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             onClick={onGetStarted}
             className="px-7 py-4 text-sm sm:text-base font-bold text-[#0F172A] bg-white hover:bg-slate-100 rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <span>{t('Criar Conta e Gerar Minha API', 'Create Account & Generate API')}</span>
+            <span>{t('Criar Conta', 'Create Account')}</span>
             <ArrowRight className="w-4 h-4 shrink-0" />
           </button>
         </div>

@@ -35,6 +35,15 @@ import type {
 } from '../shared/types';
 import { apiRequest, ApiError, copyToClipboard, formatDateTime } from '../lib/apiClient';
 import { GeneratedBaseUrlsBar } from './GeneratedBaseUrlsBar';
+import { LiveEventsPanel } from './LiveEventsPanel';
+import {
+  ColorPicker,
+  DEFAULT_EXTERNAL_COLOR,
+  DEFAULT_MANAGED_COLOR,
+  getColorLabel,
+  hexToRgba,
+  resolveAccentHex,
+} from '../lib/colorPalette';
 import { useI18n } from '../lib/i18n';
 
 function toClientWebhookSlug(input: string): string {
@@ -54,6 +63,12 @@ interface WebhooksViewProps {
   secondaryApis: SecondaryApiPublic[];
   baseUrls?: WorkspaceBaseUrls;
   events: EventDefinitionPublic[];
+  inboundAttempts?: InboundWebhookAttemptPublic[];
+  deliveries?: DeliveryLogPublic[];
+  requestLogs?: RequestLogPublic[];
+  liveMode?: boolean;
+  onToggleLive?: () => void;
+  lastRefreshedAt?: Date | null;
   onRefresh: () => Promise<void>;
 }
 
@@ -63,11 +78,21 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   secondaryApis,
   baseUrls,
   events,
+  inboundAttempts = [],
+  deliveries = [],
+  requestLogs = [],
+  liveMode = false,
+  onToggleLive,
+  lastRefreshedAt = null,
   onRefresh,
 }) => {
+  const [viewMode, setViewMode] = useState<'list' | 'live'>('list');
+  const [originFilter, setOriginFilter] = useState<'all' | 'inbound' | 'outbound'>('all');
+  const [whSortBy, setWhSortBy] = useState<'recent' | 'name' | 'api' | 'delivered' | 'failed'>('recent');
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'inbound' | 'outbound'>('inbound');
   const [name, setName] = useState('');
+  const [accentColor, setAccentColor] = useState<string | null>(null);
   const [customSlug, setCustomSlug] = useState('');
   const [slugTouched, setSlugTouched] = useState(false);
   const [targetUrl, setTargetUrl] = useState('');
@@ -103,15 +128,26 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [variantPrefix, setVariantPrefix] = useState('');
   const [variantTargetUrlsText, setVariantTargetUrlsText] = useState('');
   const [variantAuthType, setVariantAuthType] = useState<'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header'>('hmac');
+  const [variantGenerateSecrets, setVariantGenerateSecrets] = useState(true);
   const [variantSaving, setVariantSaving] = useState(false);
   const [variantError, setVariantError] = useState<string | null>(null);
+  const [rotatingVariantId, setRotatingVariantId] = useState<string | null>(null);
 
   // Inline Variant Edit State
   const [editingVariantId, setEditingVariantId] = useState<string | null>(null);
+  const [editVariantName, setEditVariantName] = useState('');
+  const [editVariantColor, setEditVariantColor] = useState<string | null>(null);
   const [editVariantTargetUrl, setEditVariantTargetUrl] = useState('');
   const [editVariantSlug, setEditVariantSlug] = useState('');
   const [editVariantSaving, setEditVariantSaving] = useState(false);
   const [editVariantError, setEditVariantError] = useState<string | null>(null);
+
+  // Principal Webhook Edit Name & Color Modal State
+  const [editingWh, setEditingWh] = useState<WebhookPublic | null>(null);
+  const [editWhName, setEditWhName] = useState('');
+  const [editWhColor, setEditWhColor] = useState<string | null>(null);
+  const [editWhSaving, setEditWhSaving] = useState(false);
+  const [editWhError, setEditWhError] = useState<string | null>(null);
 
   // Signing Secret Update / Rotation Modal State
   const [secretTarget, setSecretTarget] = useState<WebhookPublic | null>(null);
@@ -121,8 +157,73 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
 
   const [notice, setNotice] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [testingAll, setTestingAll] = useState(false);
+  const [batchWhResults, setBatchWhResults] = useState<{
+    total: number;
+    passed: number;
+    failed: number;
+    skipped: number;
+    results: Array<{
+      id: string;
+      name: string;
+      direction: 'inbound' | 'outbound';
+      isVariant: boolean;
+      ok: boolean;
+      skipped: boolean;
+      httpStatus: number;
+      latencyMs: number;
+      error?: string;
+    }>;
+  } | null>(null);
   const [simulatingId, setSimulatingId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleTestAllWebhooks = async () => {
+    setTestingAll(true);
+    setNotice(null);
+    setBatchWhResults(null);
+    try {
+      const res = await apiRequest<{
+        total: number;
+        passed: number;
+        failed: number;
+        skipped: number;
+        results: Array<{
+          id: string;
+          name: string;
+          direction: 'inbound' | 'outbound';
+          isVariant: boolean;
+          ok: boolean;
+          skipped: boolean;
+          httpStatus: number;
+          latencyMs: number;
+          error?: string;
+        }>;
+      }>('/api/webhooks/test-all', { method: 'POST' });
+      setBatchWhResults(res);
+      setNotice(
+        `Teste em lote concluído: ${res.passed} OK · ${res.failed} falha(s) · ${res.skipped} inactivo(s) (de ${res.total} webhook(s)/variante(s)).`
+      );
+      await onRefresh();
+    } catch (err) {
+      setNotice(err instanceof ApiError ? err.message : 'Erro ao testar todos os webhooks.');
+    } finally {
+      setTestingAll(false);
+    }
+  };
+
+  const handleManualRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await onRefresh();
+      setNotice(`Webhooks actualizados às ${new Date().toLocaleTimeString()}.`);
+    } catch (err) {
+      setNotice(err instanceof ApiError ? err.message : 'Não foi possível actualizar os webhooks.');
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const principalWebhooks = webhooks.filter((w) => !w.parentWebhookId);
   const variantsByParent = new Map<string, WebhookPublic[]>();
@@ -146,6 +247,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const openCreateModal = (mode: 'inbound' | 'outbound') => {
     setModalMode(mode);
     setName('');
+    setAccentColor(null);
     setCustomSlug('');
     setSlugTouched(false);
     setTargetUrl('');
@@ -171,6 +273,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
     setVariantPrefix(parent.slug || toClientWebhookSlug(parent.name));
     setVariantTargetUrlsText('');
     setVariantAuthType(parent.authType);
+    setVariantGenerateSecrets(parent.authType !== 'none');
     setVariantError(null);
   };
 
@@ -235,6 +338,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
         method: 'POST',
         body: {
           name: name.trim(),
+          accentColor,
           slug: resolvedSlug ? toClientWebhookSlug(resolvedSlug) : undefined,
           direction: modalMode,
           targetUrl: targetUrl.trim(),
@@ -292,7 +396,8 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
         body: {
           count: variantCount,
           prefix: toClientWebhookSlug(variantPrefix || variantParent.slug),
-          authType: variantAuthType,
+          authType: variantGenerateSecrets ? variantAuthType : 'none',
+          generateSecrets: variantGenerateSecrets,
           subscribedEvents: variantParent.subscribedEvents,
           targetUrls,
         },
@@ -320,17 +425,53 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
       await apiRequest(`/api/webhooks/${variant.id}`, {
         method: 'PATCH',
         body: {
+          name: editVariantName.trim() || variant.name,
+          accentColor: editVariantColor,
           slug: toClientWebhookSlug(editVariantSlug || variant.slug),
           targetUrl: editVariantTargetUrl.trim(),
         },
       });
       setEditingVariantId(null);
-      setNotice(`Variante "${variant.name}" actualizada com sucesso.`);
+      setNotice(`Variante "${editVariantName.trim() || variant.name}" actualizada com sucesso.`);
       await onRefresh();
     } catch (err) {
       setEditVariantError(err instanceof ApiError ? err.message : 'Erro ao actualizar variante.');
     } finally {
       setEditVariantSaving(false);
+    }
+  };
+
+  const openEditWhModal = (wh: WebhookPublic) => {
+    setEditingWh(wh);
+    setEditWhName(wh.name);
+    setEditWhColor(wh.accentColor ?? null);
+    setEditWhError(null);
+  };
+
+  const handleSaveWhEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingWh) return;
+    if (editWhName.trim().length < 2) {
+      setEditWhError('O nome do Webhook deve ter pelo menos 2 caracteres.');
+      return;
+    }
+    setEditWhSaving(true);
+    setEditWhError(null);
+    try {
+      await apiRequest(`/api/webhooks/${editingWh.id}`, {
+        method: 'PATCH',
+        body: {
+          name: editWhName.trim(),
+          accentColor: editWhColor,
+        },
+      });
+      setNotice(`Nome e cor de "${editWhName.trim()}" guardados com sucesso.`);
+      setEditingWh(null);
+      await onRefresh();
+    } catch (err) {
+      setEditWhError(err instanceof ApiError ? err.message : 'Erro ao actualizar nome e cor.');
+    } finally {
+      setEditWhSaving(false);
     }
   };
 
@@ -400,6 +541,34 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
       setSecretError(err instanceof ApiError ? err.message : 'Erro ao gerar novo segredo de assinatura.');
     } finally {
       setSecretSaving(false);
+    }
+  };
+
+  const handleGenerateVariantSecret = async (variant: WebhookPublic) => {
+    setRotatingVariantId(variant.id);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ webhook: WebhookPublic; plainSigningSecret?: string }>(
+        `/api/webhooks/${variant.id}`,
+        {
+          method: 'PATCH',
+          body: { rotateSigningSecret: true },
+        }
+      );
+      if (res.plainSigningSecret) {
+        setRevealedSecret({
+          name: `${res.webhook.name} (secret gerado)`,
+          secret: res.plainSigningSecret,
+          brandedUrl: res.webhook.brandedWebhookUrl,
+          liveIngestUrl: res.webhook.generatedIngestUrl,
+        });
+      }
+      setNotice(`Novo secret gerado para a variante "${res.webhook.name}". Copie e guarde-o agora.`);
+      await onRefresh();
+    } catch (err) {
+      setNotice(err instanceof ApiError ? err.message : 'Erro ao gerar secret para a variante.');
+    } finally {
+      setRotatingVariantId(null);
     }
   };
 
@@ -532,33 +701,184 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900">Webhooks ApiGrade &amp; Variantes</h1>
+          <h1 className="font-display text-2xl font-bold text-slate-900">Webhooks (Avisos Automáticos)</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Gere URLs HTTPS reais e activos no servidor ApiGrade com segurança HMAC-SHA256 / Bearer e replique eventos até 10 variantes por webhook principal.
+            Os <strong className="text-emerald-700">verdes</strong> são gerados aqui pelo ApiGrade. Os <strong className="text-violet-700">roxos</strong> vêm de outro site ou app. Cada um pode ter até 10 variantes.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={() => openCreateModal('outbound')}
-            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+            onClick={handleTestAllWebhooks}
+            disabled={testingAll || webhooks.length === 0}
+            title="Testar todos os webhooks principais e variantes activos duma só vez"
+            className="px-3.5 py-2 text-xs font-medium text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 disabled:opacity-50 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Link2 className="w-4 h-4 text-slate-500" />
-            <span>Inserir Webhook Existente</span>
+            <Send className={`w-3.5 h-3.5 ${testingAll ? 'animate-pulse' : ''}`} />
+            <span>{testingAll ? 'A testar todos...' : `Testar Todos (${webhooks.filter((w) => w.status === 'active').length})`}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={refreshing}
+            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <span>{refreshing ? 'A actualizar...' : 'Actualizar'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openCreateModal('outbound')}
+            className="px-4 py-2 text-xs font-medium text-white bg-violet-600 hover:bg-violet-700 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <Globe className="w-4 h-4" />
+            <span>Ligar Webhook de outro app (Roxo)</span>
           </button>
           <button
             type="button"
             onClick={() => openCreateModal('inbound')}
-            className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+            className="px-4 py-2 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Sparkles className="w-4 h-4" />
-            <span>Gerar URL de Webhook</span>
+            <span>Criar Webhook aqui (Verde)</span>
           </button>
         </div>
       </div>
 
+      {batchWhResults && (
+        <div className="bg-white border border-sky-200 rounded-xl p-4 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-slate-900">
+              Resultado do Teste de Todos os Webhooks: <span className="text-emerald-700">{batchWhResults.passed} OK</span> ·{' '}
+              <span className="text-red-700">{batchWhResults.failed} falha(s)</span> ·{' '}
+              <span className="text-slate-500">{batchWhResults.skipped} inactivo(s)</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setBatchWhResults(null)}
+              className="text-slate-500 hover:text-slate-900 cursor-pointer"
+              aria-label="Fechar resultados do teste em lote"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+            {batchWhResults.results.map((r) => (
+              <div
+                key={r.id}
+                className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 ${
+                  r.skipped
+                    ? 'bg-slate-50 border-slate-200 text-slate-500'
+                    : r.ok
+                      ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50/70 border-red-200 text-red-900'
+                }`}
+              >
+                <span className="truncate font-medium">
+                  {r.name}{r.isVariant ? ' (variante)' : ''}
+                </span>
+                <span className="font-mono shrink-0">
+                  {r.skipped ? 'Pausado' : r.ok ? `OK · ${r.httpStatus} · ${r.latencyMs}ms` : r.error || `HTTP ${r.httpStatus}`}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {baseUrls && <GeneratedBaseUrlsBar baseUrls={baseUrls} />}
 
+      {/* View Switcher & Organization Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl">
+          <button
+            type="button"
+            onClick={() => setViewMode('list')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+              viewMode === 'list' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Meus Webhooks ({principalWebhooks.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('live')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer ${
+              viewMode === 'live' ? 'bg-sky-600 text-white shadow-sm' : 'text-sky-900 hover:bg-sky-50'
+            }`}
+          >
+            <span className={`w-2 h-2 rounded-full ${liveMode ? 'bg-emerald-300 animate-pulse' : 'bg-sky-400'}`} />
+            <span>Eventos em Tempo Real ({inboundAttempts.length + deliveries.length})</span>
+          </button>
+        </div>
+
+        {viewMode === 'list' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg text-xs">
+              <button
+                type="button"
+                onClick={() => setOriginFilter('all')}
+                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                  originFilter === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                Todos ({principalWebhooks.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOriginFilter('inbound')}
+                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                  originFilter === 'inbound' ? 'bg-emerald-600 text-white shadow-sm' : 'text-emerald-800'
+                }`}
+              >
+                Criados aqui
+              </button>
+              <button
+                type="button"
+                onClick={() => setOriginFilter('outbound')}
+                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                  originFilter === 'outbound' ? 'bg-violet-600 text-white shadow-sm' : 'text-violet-800'
+                }`}
+              >
+                Outros apps
+              </button>
+            </div>
+            <select
+              value={whSortBy}
+              onChange={(e) => setWhSortBy(e.target.value as 'recent' | 'name' | 'api' | 'delivered' | 'failed')}
+              aria-label="Ordenar webhooks"
+              className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700"
+            >
+              <option value="recent">Ordenar: Mais recentes</option>
+              <option value="name">Ordenar: Nome (A–Z)</option>
+              <option value="api">Ordenar: Por API ligada</option>
+              <option value="delivered">Ordenar: Mais entregues</option>
+              <option value="failed">Ordenar: Mais falhas</option>
+            </select>
+          </div>
+        )}
+      </div>
+
+      {viewMode === 'live' && (
+        <LiveEventsPanel
+          inboundAttempts={inboundAttempts}
+          deliveries={deliveries}
+          requestLogs={requestLogs}
+          primaryApis={primaryApis}
+          secondaryApis={secondaryApis}
+          webhooks={webhooks}
+          liveMode={liveMode}
+          onToggleLive={onToggleLive ?? (() => {})}
+          onRefresh={onRefresh}
+          lastRefreshedAt={lastRefreshedAt}
+          defaultKind="all"
+          title="Eventos de Webhooks em Tempo Real"
+          subtitle="Acompanhe quem mandou, para qual webhook/API veio, data, hora e resposta em directo."
+        />
+      )}
+
+      {viewMode === 'list' && (
+      <>
       {/* Plain-language operational strip */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -695,7 +1015,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                 <div className="min-w-0">
                   <div className="font-mono text-sky-300 break-all">{item.webhook.brandedWebhookUrl}</div>
                   <div className="font-mono text-[11px] text-emerald-300 break-all">
-                    Segredo: {item.plainSigningSecret}
+                    {item.plainSigningSecret ? `Segredo: ${item.plainSigningSecret}` : 'Sem secret (opcional — pode gerar depois)'}
                   </div>
                 </div>
                 <button
@@ -744,38 +1064,85 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
         </div>
       ) : (
         <div className="space-y-4">
-          {principalWebhooks.map((wh) => {
+          {[...principalWebhooks]
+            .filter((wh) => originFilter === 'all' || wh.direction === originFilter)
+            .sort((a, b) => {
+              const apiNameA = primaryApis.find((p) => p.id === a.primaryApiId)?.name ?? '';
+              const apiNameB = primaryApis.find((p) => p.id === b.primaryApiId)?.name ?? '';
+              if (whSortBy === 'name') return a.name.localeCompare(b.name);
+              if (whSortBy === 'api') return apiNameA.localeCompare(apiNameB) || a.name.localeCompare(b.name);
+              if (whSortBy === 'delivered') return b.deliveredCount - a.deliveredCount;
+              if (whSortBy === 'failed') return b.failedCount - a.failedCount;
+              return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+            })
+            .map((wh) => {
             const childVariants = variantsByParent.get(wh.id) ?? [];
             const remaining = Math.max(0, 10 - childVariants.length);
 
+            const isGenerated = wh.direction === 'inbound';
+            const linkedPrimary = wh.primaryApiId ? primaryApis.find((p) => p.id === wh.primaryApiId) : undefined;
+            const whAccent = resolveAccentHex(wh.accentColor, isGenerated, linkedPrimary?.accentColor ?? null);
             return (
-              <div key={wh.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div
+                key={wh.id}
+                className="rounded-2xl overflow-hidden border transition-colors"
+                style={{
+                  backgroundColor: hexToRgba(whAccent, 0.04),
+                  borderColor: hexToRgba(whAccent, 0.35),
+                  borderLeftWidth: '4px',
+                  borderLeftColor: whAccent,
+                }}
+              >
                 {/* Principal Webhook Header & Info */}
                 <div className="p-5 space-y-3.5">
                   <div className="flex flex-wrap items-start justify-between gap-4">
-                    <div className="space-y-1.5 min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-sm font-semibold text-slate-900">{wh.name}</h2>
-                        {wh.lastTestStatus && <span className={wh.lastTestStatus === 'passed' ? 'text-[10px] font-semibold text-emerald-700' : 'text-[10px] font-semibold text-red-700'}>Teste automático: {wh.lastTestStatus === 'passed' ? 'VALIDADO' : 'FALHOU'} · HTTP {wh.lastTestHttpStatus ?? 0}</span>}
-                        <span className="text-slate-300">·</span>
-                        <span className="text-xs font-medium text-[#1D4ED8]">
-                          {wh.direction === 'inbound' ? 'Webhook Gerado ApiGrade' : 'Webhook Inserido'}
-                        </span>
-                        <span className="text-slate-300">·</span>
-                        <span
-                          className={`text-xs font-medium ${
-                            wh.status === 'active' ? 'text-emerald-700' : 'text-slate-500'
-                          }`}
-                        >
-                          {wh.status === 'active' ? 'Activo' : 'Inactivo'}
-                        </span>
-                        <span className="text-slate-300">·</span>
-                        <span className="text-xs font-mono text-slate-600 uppercase">{wh.authType}</span>
-                        <span className="text-slate-300">·</span>
-                        <span className="text-xs font-mono font-medium text-slate-700 tabular-nums">
-                          {childVariants.length}/10 variantes
-                        </span>
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <div
+                        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 mt-0.5 text-white"
+                        style={{ backgroundColor: whAccent }}
+                      >
+                        {isGenerated ? <Sparkles className="w-4 h-4" /> : <Globe className="w-4 h-4" />}
                       </div>
+                      <div className="space-y-1.5 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-sm font-semibold text-slate-900">{wh.name}</h2>
+                          <span
+                            className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full border bg-white"
+                            style={{ borderColor: hexToRgba(whAccent, 0.4), color: whAccent }}
+                          >
+                            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: whAccent }} />
+                            <span>{wh.accentColor ? getColorLabel(wh.accentColor) : isGenerated ? 'ApiGrade' : 'Outro app'}</span>
+                          </span>
+                          {linkedPrimary && (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-slate-600">
+                              <span>API:</span>
+                              <span
+                                className="w-2 h-2 rounded-full"
+                                style={{ backgroundColor: resolveAccentHex(linkedPrimary.accentColor, Boolean(linkedPrimary.isManaged)) }}
+                              />
+                              <span className="font-medium text-slate-800">{linkedPrimary.name}</span>
+                            </span>
+                          )}
+                          {wh.lastTestStatus && <span className={wh.lastTestStatus === 'passed' ? 'text-[10px] font-semibold text-emerald-700' : 'text-[10px] font-semibold text-red-700'}>Teste: {wh.lastTestStatus === 'passed' ? 'OK' : 'FALHOU'} · HTTP {wh.lastTestHttpStatus ?? 0}</span>}
+                          <span className="text-slate-300">·</span>
+                          <span className={`text-xs font-semibold ${isGenerated ? 'text-emerald-800' : 'text-violet-800'}`}>
+                            {isGenerated ? 'Criado pelo ApiGrade' : 'Ligado de outro app'}
+                          </span>
+                          <span className="text-slate-300">·</span>
+                          <span
+                            className={`text-xs font-medium ${
+                              wh.status === 'active' ? 'text-emerald-700' : 'text-slate-500'
+                            }`}
+                          >
+                            {wh.status === 'active' ? 'Ligado' : 'Pausado'}
+                          </span>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-xs font-mono text-slate-600 uppercase">{wh.authType}</span>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-xs font-mono font-medium text-slate-700 tabular-nums">
+                            {childVariants.length}/10 variantes
+                          </span>
+                        </div>
 
                       {wh.lastTestStatus === 'failed' && wh.lastTestError && (
                         <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-[11px] text-red-800 leading-relaxed">
@@ -847,9 +1214,10 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                         </div>
                       )}
 
-                      <div className="text-xs text-slate-500">
-                        Eventos subscritos:{' '}
-                        <span className="font-mono text-slate-700">{wh.subscribedEvents.join(', ')}</span>
+                        <div className="text-xs text-slate-500">
+                          Eventos subscritos:{' '}
+                          <span className="font-mono text-slate-700">{wh.subscribedEvents.join(', ')}</span>
+                        </div>
                       </div>
                     </div>
 
@@ -877,28 +1245,36 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                         <span>{simulatingId === wh.id ? 'A distribuir...' : 'Simular Evento'}</span>
                       </button>
 
-                      {wh.targetUrl && (
-                        <button
-                          type="button"
-                          onClick={() => handleTest(wh)}
-                          disabled={testingId === wh.id}
-                          className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5"
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          <span>{testingId === wh.id ? 'A enviar...' : 'Testar HTTPS'}</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleTest(wh)}
+                        disabled={testingId === wh.id || wh.status !== 'active'}
+                        title="Enviar evento de teste real para este webhook e verificar segurança/entrega"
+                        className="px-3 py-1.5 text-xs font-medium text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 disabled:opacity-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{testingId === wh.id ? 'A enviar teste...' : 'Testar Webhook'}</span>
+                      </button>
 
                       {wh.authType === 'hmac' && (
                         <button
                           type="button"
                           onClick={() => openSecretModal(wh)}
-                          className="px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg flex items-center gap-1.5"
+                          className="px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg flex items-center gap-1.5 cursor-pointer"
                         >
                           <KeyRound className="w-3.5 h-3.5" />
-                          <span>Actualizar Segredo</span>
+                          <span>Gerar / Mudar Secret</span>
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => openEditWhModal(wh)}
+                        className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Nome e Cor</span>
+                      </button>
 
                       <button
                         type="button"
@@ -974,18 +1350,32 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                     <div className="space-y-2">
                       {childVariants.map((variant) => {
                         const isEditing = editingVariantId === variant.id;
+                        const varAccent = resolveAccentHex(variant.accentColor, variant.direction === 'inbound', whAccent);
                         return (
                           <div
                             key={variant.id}
                             className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5 space-y-2"
+                            style={{ borderLeft: `4px solid ${varAccent}` }}
                           >
                             <div className="flex flex-wrap items-center justify-between gap-3">
                               <div className="min-w-0 flex-1 space-y-0.5">
                                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                                  <span className="font-mono font-semibold text-[#1D4ED8]">
+                                  <span
+                                    className="font-mono font-semibold"
+                                    style={{ color: varAccent }}
+                                  >
                                     #{String(variant.variantIndex ?? 1).padStart(2, '0')}
                                   </span>
                                   <span className="font-medium text-slate-900">{variant.name}</span>
+                                  {variant.accentColor && (
+                                    <span
+                                      className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded-full border bg-white"
+                                      style={{ borderColor: hexToRgba(varAccent, 0.4), color: varAccent }}
+                                    >
+                                      <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: varAccent }} />
+                                      {getColorLabel(variant.accentColor)}
+                                    </span>
+                                  )}
                                   <span className="text-slate-300">·</span>
                                   <span
                                     className={`font-medium ${
@@ -1028,7 +1418,27 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleTest(variant)}
+                                  disabled={testingId === variant.id || variant.status !== 'active'}
+                                  title="Enviar evento de teste real para esta variante"
+                                  className="px-2.5 py-1 text-xs font-medium text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 disabled:opacity-50 rounded-md flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Send className="w-3 h-3" />
+                                  <span>{testingId === variant.id ? 'A testar...' : 'Testar'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleGenerateVariantSecret(variant)}
+                                  disabled={rotatingVariantId === variant.id}
+                                  title="Gerar opcionalmente um novo secret para esta variante"
+                                  className="px-2.5 py-1 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 disabled:opacity-50 rounded-md flex items-center gap-1 cursor-pointer"
+                                >
+                                  <KeyRound className="w-3 h-3" />
+                                  <span>{rotatingVariantId === variant.id ? 'A gerar...' : 'Gerar Secret'}</span>
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -1036,6 +1446,8 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                                       setEditingVariantId(null);
                                     } else {
                                       setEditingVariantId(variant.id);
+                                      setEditVariantName(variant.name);
+                                      setEditVariantColor(variant.accentColor ?? null);
                                       setEditVariantSlug(variant.slug);
                                       setEditVariantTargetUrl(variant.targetUrl || '');
                                       setEditVariantError(null);
@@ -1044,7 +1456,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                                   className="px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md flex items-center gap-1"
                                 >
                                   <Edit3 className="w-3 h-3" />
-                                  <span>{isEditing ? 'Fechar' : 'Editar / Ligar App'}</span>
+                                  <span>{isEditing ? 'Fechar' : 'Editar / Cor'}</span>
                                 </button>
                                 <button
                                   type="button"
@@ -1072,7 +1484,19 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                                     {editVariantError}
                                   </div>
                                 )}
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                                  <div>
+                                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                                      Nome da variante
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={editVariantName}
+                                      onChange={(e) => setEditVariantName(e.target.value)}
+                                      placeholder="Ex: Loja Luanda"
+                                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
+                                    />
+                                  </div>
                                   <div>
                                     <label className="block text-[11px] font-medium text-slate-700 mb-1">
                                       Nome personalizado no URL ApiGrade
@@ -1101,6 +1525,15 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                                       className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
                                     />
                                   </div>
+                                </div>
+                                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-md">
+                                  <ColorPicker
+                                    value={editVariantColor}
+                                    onChange={setEditVariantColor}
+                                    defaultHex={whAccent}
+                                    label="Cor desta variante"
+                                    compact
+                                  />
                                 </div>
                                 <div className="flex justify-end gap-2">
                                   <button
@@ -1131,6 +1564,8 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
             );
           })}
         </div>
+      )}
+      </>
       )}
 
       {/* Create / Generate Webhook Modal */}
@@ -1204,6 +1639,15 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   onChange={(e) => setName(e.target.value)}
                   placeholder={modalMode === 'inbound' ? 'Ex: Pagamentos Loja' : 'Ex: App CRM — Notificações'}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+                <ColorPicker
+                  value={accentColor}
+                  onChange={setAccentColor}
+                  defaultHex={modalMode === 'inbound' ? DEFAULT_MANAGED_COLOR : DEFAULT_EXTERNAL_COLOR}
+                  label="Cor de identificação deste Webhook (opcional)"
                 />
               </div>
 
@@ -1498,7 +1942,11 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                   <select
                     id="var-auth"
                     value={variantAuthType}
-                    onChange={(e) => setVariantAuthType(e.target.value as 'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header')}
+                    onChange={(e) => {
+                      const next = e.target.value as 'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header';
+                      setVariantAuthType(next);
+                      if (next === 'none') setVariantGenerateSecrets(false);
+                    }}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="hmac">Assinatura HMAC-SHA256</option>
@@ -1509,6 +1957,43 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                     <option value="none">Nenhuma</option>
                   </select>
                 </div>
+              </div>
+
+              <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-lg flex flex-wrap items-center justify-between gap-3">
+                <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-[200px]">
+                  <input
+                    type="checkbox"
+                    checked={variantGenerateSecrets}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setVariantGenerateSecrets(checked);
+                      if (checked && variantAuthType === 'none') setVariantAuthType('hmac');
+                    }}
+                    className="mt-0.5 accent-amber-600"
+                  />
+                  <span className="text-xs">
+                    <span className="font-semibold text-amber-950 block">Gerar secret único para cada variante (opcional)</span>
+                    <span className="text-[11px] text-amber-800">
+                      Desligue se preferir criar as variantes sem secret e gerar depois quando precisar.
+                    </span>
+                  </span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !variantGenerateSecrets;
+                    setVariantGenerateSecrets(next);
+                    if (next && variantAuthType === 'none') setVariantAuthType('hmac');
+                  }}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
+                    variantGenerateSecrets
+                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                      : 'bg-amber-500 hover:bg-amber-600 text-white'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>{variantGenerateSecrets ? 'Gerar Secrets ✓' : 'Gerar Secrets'}</span>
+                </button>
               </div>
 
               <div>
@@ -1680,16 +2165,102 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal: Edit Principal Webhook Name & Color */}
+      {editingWh && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-wh-modal-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h2 id="edit-wh-modal-title" className="text-sm font-semibold text-slate-900">
+                Editar Nome e Cor — Webhook
+              </h2>
+              <button type="button" onClick={() => setEditingWh(null)} aria-label="Fechar">
+                <X className="w-4 h-4 text-slate-400 hover:text-slate-700" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveWhEdit} className="p-5 space-y-4">
+              {editWhError && (
+                <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+                  {editWhError}
+                </div>
+              )}
+              <div>
+                <label htmlFor="edit-wh-name" className="block text-xs font-medium text-slate-700 mb-1">
+                  Nome de identificação
+                </label>
+                <input
+                  id="edit-wh-name"
+                  type="text"
+                  required
+                  value={editWhName}
+                  onChange={(e) => setEditWhName(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+                <ColorPicker
+                  value={editWhColor}
+                  onChange={setEditWhColor}
+                  defaultHex={editingWh.direction === 'inbound' ? DEFAULT_MANAGED_COLOR : DEFAULT_EXTERNAL_COLOR}
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingWh(null)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={editWhSaving}
+                  className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
+                >
+                  {editWhSaving ? 'A guardar...' : 'Guardar alterações'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
 
 interface EventsViewProps {
   events: EventDefinitionPublic[];
+  primaryApis?: PrimaryApiPublic[];
+  secondaryApis?: SecondaryApiPublic[];
+  webhooks?: WebhookPublic[];
+  inboundAttempts?: InboundWebhookAttemptPublic[];
+  deliveries?: DeliveryLogPublic[];
+  requestLogs?: RequestLogPublic[];
+  liveMode?: boolean;
+  onToggleLive?: () => void;
+  lastRefreshedAt?: Date | null;
   onRefresh: () => Promise<void>;
 }
 
-export const EventsView: React.FC<EventsViewProps> = ({ events, onRefresh }) => {
+export const EventsView: React.FC<EventsViewProps> = ({
+  events,
+  primaryApis = [],
+  secondaryApis = [],
+  webhooks = [],
+  inboundAttempts = [],
+  deliveries = [],
+  requestLogs = [],
+  liveMode = false,
+  onToggleLive,
+  lastRefreshedAt = null,
+  onRefresh,
+}) => {
+  const [eventsTab, setEventsTab] = useState<'live' | 'catalog'>('live');
   const [newEventName, setNewEventName] = useState('');
   const [newCategory, setNewCategory] = useState('Personalizado');
   const [newDescription, setNewDescription] = useState('');
@@ -1755,11 +2326,34 @@ export const EventsView: React.FC<EventsViewProps> = ({ events, onRefresh }) => 
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-slate-900">Catálogo & Motor de Eventos</h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Gira eventos padrão e personalizados, e teste a distribuição em tempo real com idempotência.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl font-bold text-slate-900">Eventos em Tempo Real &amp; Catálogo</h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Acompanhe tudo em directo (data, hora, origem, API e cor) ou crie e dispare novos tipos de eventos.
+          </p>
+        </div>
+        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl shrink-0">
+          <button
+            type="button"
+            onClick={() => setEventsTab('live')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer ${
+              eventsTab === 'live' ? 'bg-sky-600 text-white shadow-sm' : 'text-slate-700 hover:text-slate-900'
+            }`}
+          >
+            <span className={`w-2 h-2 rounded-full ${liveMode ? 'bg-emerald-300 animate-pulse' : 'bg-sky-400'}`} />
+            <span>Tempo Real ({inboundAttempts.length + deliveries.length + requestLogs.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setEventsTab('catalog')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+              eventsTab === 'catalog' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-700 hover:text-slate-900'
+            }`}
+          >
+            Catálogo &amp; Disparar ({events.length})
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -1773,6 +2367,23 @@ export const EventsView: React.FC<EventsViewProps> = ({ events, onRefresh }) => 
         </div>
       )}
 
+      {eventsTab === 'live' && (
+        <LiveEventsPanel
+          inboundAttempts={inboundAttempts}
+          deliveries={deliveries}
+          requestLogs={requestLogs}
+          primaryApis={primaryApis}
+          secondaryApis={secondaryApis}
+          webhooks={webhooks}
+          liveMode={liveMode}
+          onToggleLive={onToggleLive ?? (() => {})}
+          onRefresh={onRefresh}
+          lastRefreshedAt={lastRefreshedAt}
+          defaultKind="all"
+        />
+      )}
+
+      {eventsTab === 'catalog' && (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Dispatch Event Panel */}
         <form onSubmit={handleDispatch} className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -1914,6 +2525,7 @@ export const EventsView: React.FC<EventsViewProps> = ({ events, onRefresh }) => 
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };
@@ -2161,6 +2773,26 @@ export const LogsAndDlqView: React.FC<
     }
   };
 
+  const [refreshingLogs, setRefreshingLogs] = useState(false);
+
+  const handleManualRefresh = async () => {
+    setRefreshingLogs(true);
+    setBulkMessage(null);
+    try {
+      await onRefresh();
+      setBulkMessage(
+        t(
+          `Registos actualizados às ${new Date().toLocaleTimeString()}.`,
+          `Logs refreshed at ${new Date().toLocaleTimeString()}.`
+        )
+      );
+    } catch (err) {
+      setBulkMessage(err instanceof ApiError ? err.message : t('Erro ao actualizar registos.', 'Failed to refresh logs.'));
+    } finally {
+      setRefreshingLogs(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -2206,11 +2838,12 @@ export const LogsAndDlqView: React.FC<
           )}
           <button
             type="button"
-            onClick={onRefresh}
-            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+            onClick={handleManualRefresh}
+            disabled={refreshingLogs}
+            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-lg flex items-center gap-1.5 cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>{t('Actualizar', 'Refresh')}</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshingLogs ? 'animate-spin' : ''}`} />
+            <span>{refreshingLogs ? t('A actualizar...', 'Refreshing...') : t('Actualizar', 'Refresh')}</span>
           </button>
         </div>
       </div>

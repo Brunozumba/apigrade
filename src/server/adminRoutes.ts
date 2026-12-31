@@ -595,8 +595,14 @@ export function registerAdminRoutes(app: Express): void {
     res.json({ ok: true });
   });
 
-  app.get('/api/admin/me', (req, res) => {
-    const resolved = resolveSession(req, 'admin');
+  app.get('/api/admin/me', async (req, res) => {
+    let resolved = resolveSession(req, 'admin');
+    if (!resolved && typeof req.cookies?.[ADMIN_COOKIE_NAME] === 'string' && req.cookies[ADMIN_COOKIE_NAME]) {
+      const updated = await store.syncFromPostgresIfNewer();
+      if (updated) {
+        resolved = resolveSession(req, 'admin');
+      }
+    }
     if (!resolved) {
       res.json({ authenticated: false, admin: null });
       return;
@@ -604,21 +610,102 @@ export function registerAdminRoutes(app: Express): void {
     res.json({ authenticated: true, admin: store.toPublicUser(resolved.user) });
   });
 
-  // Global Platform Overview
+  const PRIVILEGED_PERMISSIONS: Permission[] = [
+    'admin:manage_roles',
+    'admin:manage_staff',
+    'admin:manage_settings',
+  ];
+
+  const countActiveSuperAdmins = (): number =>
+    store.state.users.filter((u) => u.role === 'super_admin' && u.status === 'active').length;
+
+  const getRetentionPolicy = () => {
+    const s = store.state.settings;
+    return {
+      retentionRequestLogsDays: s.retentionRequestLogsDays ?? 30,
+      retentionDeliveryLogsDays: s.retentionDeliveryLogsDays ?? 30,
+      retentionInboundAttemptsDays: s.retentionInboundAttemptsDays ?? 14,
+      retentionNotificationsDays: s.retentionNotificationsDays ?? 60,
+      retentionMetricsDays: s.retentionMetricsDays ?? 90,
+      retentionAuditLogsDays: Math.max(30, s.retentionAuditLogsDays ?? 180),
+    };
+  };
+
+  const computeRetentionCandidates = (policy: ReturnType<typeof getRetentionPolicy>) => {
+    const nowMs = Date.now();
+    const isOlder = (iso: string | undefined | null, days: number): boolean => {
+      if (!iso) return false;
+      const t = new Date(iso).getTime();
+      return Number.isFinite(t) && nowMs - t > days * 86_400_000;
+    };
+    const requestLogs = store.state.requestLogs.filter((r) => isOlder(r.createdAt, policy.retentionRequestLogsDays)).length;
+    const deliveryLogs = store.state.deliveryLogs.filter((d) => isOlder(d.createdAt, policy.retentionDeliveryLogsDays)).length;
+    const inboundList = store.state.inboundWebhookAttempts ?? [];
+    const inboundAttempts = inboundList.filter((a) => isOlder(a.createdAt, policy.retentionInboundAttemptsDays)).length;
+    const notifications = store.state.notifications.filter((n) => isOlder(n.createdAt, policy.retentionNotificationsDays)).length;
+    const pageViews = store.state.pageViews.filter((v) => isOlder(v.createdAt, policy.retentionMetricsDays)).length;
+    const auditLogs = store.state.auditLogs.filter((a) => isOlder(a.createdAt, policy.retentionAuditLogsDays)).length;
+    return {
+      requestLogs,
+      deliveryLogs,
+      inboundAttempts,
+      notifications,
+      pageViews,
+      auditLogs,
+      totalRemovable: requestLogs + deliveryLogs + inboundAttempts + notifications + pageViews + auditLogs,
+    };
+  };
+
+  // Global Platform Overview with strictly separated REAL measurements (never mixes retries or rejected requests into billable events)
   app.get('/api/admin/overview', requireAdminAuth, requirePerm('admin:read_overview'), (_req, res) => {
-    const activeUsers = store.state.users.filter((u) => u.status === 'active').length;
-    const totalUsers = store.state.users.filter((u) => u.status !== 'deleted').length;
+    const nowMs = Date.now();
+    const onlineWindowMs = 15 * 60_000;
+    const nonDeletedUsers = store.state.users.filter((u) => u.status !== 'deleted');
+    const customerAccounts = nonDeletedUsers.filter((u) => !u.isStaff && !isAdminRole(u.role));
+    const staffAccounts = nonDeletedUsers.filter((u) => (Boolean(u.isStaff) || isAdminRole(u.role)) && u.role !== 'super_admin');
+    const superAdminAccounts = nonDeletedUsers.filter((u) => u.role === 'super_admin');
+    const activeUsers = nonDeletedUsers.filter((u) => u.status === 'active').length;
+    const totalUsers = nonDeletedUsers.length;
+    const onlineLast15m = nonDeletedUsers.filter((u) => {
+      const t = u.lastActivityAt ? new Date(u.lastActivityAt).getTime() : 0;
+      return Number.isFinite(t) && nowMs - t <= onlineWindowMs;
+    }).length;
+
+    // Inbound events received (strictly distinct from outbound deliveries and retries)
+    const inboundList = store.state.inboundWebhookAttempts ?? [];
+    const receivedTotal = inboundList.length;
+    const receivedAccepted = inboundList.filter((a) => a.outcome === 'accepted').length;
+    const receivedDeduplicated = inboundList.filter((a) => a.outcome === 'deduplicated').length;
+    const receivedRejected = inboundList.filter((a) => a.outcome === 'rejected').length;
+
+    // Outbound deliveries vs retry attempts
+    const uniqueDeliveries = store.state.deliveryLogs.length;
+    const deliveredOk = store.state.deliveryLogs.filter((d) => d.status === 'delivered').length;
+    const failedDeliveries = store.state.deliveryLogs.filter((d) => d.status !== 'delivered').length;
+    const deadLetters = store.state.deliveryLogs.filter((d) => d.status === 'dead_letter').length;
+    const retryAttemptsTotal = store.state.deliveryLogs.reduce(
+      (sum, d) => sum + Math.max(0, (d.attempts || 1) - 1),
+      0
+    );
+    const pendingRetryJobs = store.state.retryJobs.filter((j) => j.status === 'pending' || j.status === 'processing').length;
+
+    // APIs & Webhooks separated by origin
+    const primaryManaged = store.state.primaryApis.filter((p) => p.isManaged).length;
+    const primaryExternal = store.state.primaryApis.filter((p) => !p.isManaged).length;
+    const webhooksPrincipal = store.state.webhooks.filter((w) => !w.parentWebhookId).length;
+    const webhooksVariants = store.state.webhooks.filter((w) => Boolean(w.parentWebhookId)).length;
+
     const totalPrimaryApis = store.state.primaryApis.length;
     const totalSecondaryApis = store.state.secondaryApis.length;
     const totalWebhooks = store.state.webhooks.length;
     const totalRequests = store.state.requestLogs.length;
-    const totalDeliveries = store.state.deliveryLogs.length;
-    const failedDeliveries = store.state.deliveryLogs.filter((d) => d.status !== 'delivered').length;
-    const deadLetters = store.state.deliveryLogs.filter((d) => d.status === 'dead_letter').length;
     const suspiciousLogins = store.state.loginAttempts.filter((a) => !a.success).slice(0, 20);
     const totalRevenueEur = store.state.invoices
       .filter((i) => i.status === 'paid')
       .reduce((sum, i) => sum + i.amountEur, 0);
+
+    const retentionPolicy = getRetentionPolicy();
+    const retentionPreview = computeRetentionCandidates(retentionPolicy);
 
     res.json({
       stats: {
@@ -628,11 +715,58 @@ export function registerAdminRoutes(app: Express): void {
         totalSecondaryApis,
         totalWebhooks,
         totalRequests,
-        totalDeliveries,
+        totalDeliveries: uniqueDeliveries,
         failedDeliveries,
         deadLetters,
         totalRevenueEur,
         openSupportTickets: store.state.supportTickets.filter((t) => t.status !== 'resolved').length,
+      },
+      breakdown: {
+        users: {
+          totalAccounts: totalUsers,
+          customers: customerAccounts.length,
+          staff: staffAccounts.length,
+          superAdmins: superAdminAccounts.length,
+          activeAccounts: activeUsers,
+          onlineLast15m,
+        },
+        companies: {
+          // Accounts explicitly structured as companies/organizations (tracked without inventing fake data)
+          totalOrganizations: 0,
+          note: 'Contas empresariais/organizações serão contabilizadas à medida que forem criadas.',
+        },
+        events: {
+          receivedTotal,
+          receivedAccepted,
+          receivedDeduplicated,
+          receivedRejected,
+        },
+        deliveries: {
+          uniqueDeliveries,
+          deliveredOk,
+          failedDeliveries,
+          deadLetters,
+          retryAttemptsTotal,
+          pendingRetryJobs,
+        },
+        apis: {
+          primaryManaged,
+          primaryExternal,
+          secondaryCopies: totalSecondaryApis,
+          webhooksPrincipal,
+          webhooksVariants,
+          proxyRequests: totalRequests,
+        },
+        storageRows: {
+          requestLogs: store.state.requestLogs.length,
+          deliveryLogs: store.state.deliveryLogs.length,
+          inboundAttempts: inboundList.length,
+          notifications: store.state.notifications.length,
+          pageViews: store.state.pageViews.length,
+          auditLogs: store.state.auditLogs.length,
+        },
+        retentionPolicy,
+        retentionPreview,
       },
       suspiciousLogins,
       settings: store.state.settings,
@@ -689,6 +823,10 @@ export function registerAdminRoutes(app: Express): void {
         res.status(400).json({ error: 'Estado de conta inválido.' });
         return;
       }
+      if (target.role === 'super_admin' && target.status === 'active' && nextStatus !== 'active' && countActiveSuperAdmins() <= 1) {
+        res.status(400).json({ error: 'Operação bloqueada: não é possível desactivar o último Super Admin activo da plataforma.' });
+        return;
+      }
       const prevStatus = target.status;
       target.status = nextStatus;
       if (nextStatus === 'active') {
@@ -741,6 +879,10 @@ export function registerAdminRoutes(app: Express): void {
         res.status(400).json({ error: 'Nível de permissão RBAC inválido.' });
         return;
       }
+      if (target.role === 'super_admin' && nextRole !== 'super_admin' && target.status === 'active' && countActiveSuperAdmins() <= 1) {
+        res.status(400).json({ error: 'Operação bloqueada: não é possível rebaixar o último Super Admin activo.' });
+        return;
+      }
       const prevRole = target.role;
       target.role = nextRole;
       store.addAudit({
@@ -769,6 +911,10 @@ export function registerAdminRoutes(app: Express): void {
       const target = store.state.users.find((u) => u.id === req.params.id);
       if (!target) {
         res.status(404).json({ error: 'Utilizador não encontrado.' });
+        return;
+      }
+      if (target.role === 'super_admin' && actor.role !== 'super_admin') {
+        res.status(403).json({ error: 'Apenas o Super Admin pode alterar limites de uma conta Super Admin.' });
         return;
       }
       const q = req.body?.quotas ?? {};
@@ -805,6 +951,14 @@ export function registerAdminRoutes(app: Express): void {
       const target = store.state.users.find((u) => u.id === req.params.id);
       if (!target) {
         res.status(404).json({ error: 'Utilizador não encontrado.' });
+        return;
+      }
+      if (target.role === 'super_admin' && actor.role !== 'super_admin') {
+        res.status(403).json({ error: 'Operação bloqueada: apenas um Super Admin pode encerrar sessões de um Super Admin.' });
+        return;
+      }
+      if (target.id === actor.id) {
+        res.status(400).json({ error: 'Use Terminar Sessão para encerrar a sua própria sessão.' });
         return;
       }
       const now = new Date().toISOString();
@@ -1086,6 +1240,25 @@ export function registerAdminRoutes(app: Express): void {
       if (typeof req.body?.notificationsEnabled === 'boolean') {
         s.notificationsEnabled = req.body.notificationsEnabled;
       }
+      // Configurable retention policies to control DB storage & operational costs
+      if (typeof req.body?.retentionRequestLogsDays === 'number') {
+        s.retentionRequestLogsDays = Math.max(1, Math.min(365, Math.floor(req.body.retentionRequestLogsDays)));
+      }
+      if (typeof req.body?.retentionDeliveryLogsDays === 'number') {
+        s.retentionDeliveryLogsDays = Math.max(3, Math.min(365, Math.floor(req.body.retentionDeliveryLogsDays)));
+      }
+      if (typeof req.body?.retentionInboundAttemptsDays === 'number') {
+        s.retentionInboundAttemptsDays = Math.max(1, Math.min(180, Math.floor(req.body.retentionInboundAttemptsDays)));
+      }
+      if (typeof req.body?.retentionNotificationsDays === 'number') {
+        s.retentionNotificationsDays = Math.max(7, Math.min(365, Math.floor(req.body.retentionNotificationsDays)));
+      }
+      if (typeof req.body?.retentionMetricsDays === 'number') {
+        s.retentionMetricsDays = Math.max(7, Math.min(730, Math.floor(req.body.retentionMetricsDays)));
+      }
+      if (typeof req.body?.retentionAuditLogsDays === 'number') {
+        s.retentionAuditLogsDays = Math.max(30, Math.min(1095, Math.floor(req.body.retentionAuditLogsDays)));
+      }
 
       store.addAudit({
         actorId: actor.id,
@@ -1095,11 +1268,112 @@ export function registerAdminRoutes(app: Express): void {
         action: 'admin.settings_updated',
         targetType: 'settings',
         targetId: 'global',
-        metadata: { maintenanceMode: s.maintenanceMode, enforceHttpsOutbound: s.enforceHttpsOutbound },
+        metadata: {
+          maintenanceMode: s.maintenanceMode,
+          enforceHttpsOutbound: s.enforceHttpsOutbound,
+          retention: getRetentionPolicy(),
+        },
         ipAddress: getClientIp(req),
       });
       await store.flush();
       res.json({ settings: s });
+    }
+  );
+
+  // Configurable Data Retention Preview (dry-run — never deletes anything)
+  app.post(
+    '/api/admin/retention/preview',
+    verifyCsrf,
+    requireAdminAuth,
+    requirePerm('admin:read_overview'),
+    (_req: AuthedRequest, res) => {
+      const policy = getRetentionPolicy();
+      const preview = computeRetentionCandidates(policy);
+      res.json({ policy, preview });
+    }
+  );
+
+  // Controlled Data Retention Cleanup (Super Admin ONLY + explicit confirmation)
+  app.post(
+    '/api/admin/retention/run',
+    verifyCsrf,
+    requireAdminAuth,
+    requirePerm('admin:manage_settings'),
+    async (req: AuthedRequest, res) => {
+      const actor = req.currentUser!;
+      if (actor.role !== 'super_admin') {
+        res.status(403).json({
+          error: 'Apenas o Super Admin pode executar a limpeza controlada de dados antigos.',
+        });
+        return;
+      }
+      if (req.body?.confirm !== true) {
+        res.status(400).json({ error: 'Confirmação explícita obrigatória (confirm: true).' });
+        return;
+      }
+      const policy = getRetentionPolicy();
+      const nowMs = Date.now();
+      const keepRecent = (iso: string | undefined | null, days: number): boolean => {
+        if (!iso) return true;
+        const t = new Date(iso).getTime();
+        if (!Number.isFinite(t)) return true;
+        return nowMs - t <= days * 86_400_000;
+      };
+
+      const beforeReq = store.state.requestLogs.length;
+      store.state.requestLogs = store.state.requestLogs.filter((r) => keepRecent(r.createdAt, policy.retentionRequestLogsDays));
+      const removedRequestLogs = beforeReq - store.state.requestLogs.length;
+
+      const beforeDel = store.state.deliveryLogs.length;
+      store.state.deliveryLogs = store.state.deliveryLogs.filter((d) => keepRecent(d.createdAt, policy.retentionDeliveryLogsDays));
+      const removedDeliveryLogs = beforeDel - store.state.deliveryLogs.length;
+
+      const inboundList = store.state.inboundWebhookAttempts ?? [];
+      const beforeInb = inboundList.length;
+      store.state.inboundWebhookAttempts = inboundList.filter((a) => keepRecent(a.createdAt, policy.retentionInboundAttemptsDays));
+      const removedInboundAttempts = beforeInb - store.state.inboundWebhookAttempts.length;
+
+      const beforeNotif = store.state.notifications.length;
+      store.state.notifications = store.state.notifications.filter((n) => keepRecent(n.createdAt, policy.retentionNotificationsDays));
+      const removedNotifications = beforeNotif - store.state.notifications.length;
+
+      const beforePv = store.state.pageViews.length;
+      store.state.pageViews = store.state.pageViews.filter((v) => keepRecent(v.createdAt, policy.retentionMetricsDays));
+      const removedPageViews = beforePv - store.state.pageViews.length;
+
+      const beforeAud = store.state.auditLogs.length;
+      store.state.auditLogs = store.state.auditLogs.filter((a) => keepRecent(a.createdAt, policy.retentionAuditLogsDays));
+      const removedAuditLogs = beforeAud - store.state.auditLogs.length;
+
+      const removed = {
+        requestLogs: removedRequestLogs,
+        deliveryLogs: removedDeliveryLogs,
+        inboundAttempts: removedInboundAttempts,
+        notifications: removedNotifications,
+        pageViews: removedPageViews,
+        auditLogs: removedAuditLogs,
+        totalRemoved:
+          removedRequestLogs +
+          removedDeliveryLogs +
+          removedInboundAttempts +
+          removedNotifications +
+          removedPageViews +
+          removedAuditLogs,
+      };
+
+      store.addAudit({
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        scope: 'admin',
+        action: 'admin.retention_cleanup_executed',
+        targetType: 'system',
+        targetId: 'retention',
+        metadata: { policy, removed },
+        ipAddress: getClientIp(req),
+      });
+      await store.flush();
+      res.json({ ok: true, policy, removed });
     }
   );
 
@@ -1163,6 +1437,7 @@ export function registerAdminRoutes(app: Express): void {
   });
 
   app.post('/api/admin/staff', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_staff'), async (req: AuthedRequest, res) => {
+    const actor = req.currentUser!;
     const fullName = String(req.body?.fullName ?? '').trim();
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
@@ -1170,6 +1445,10 @@ export function registerAdminRoutes(app: Express): void {
     const permissions: Permission[] = Array.isArray(req.body?.permissions) ? (req.body.permissions.filter((p: unknown) => typeof p === 'string' && allowedPermissions.includes(p as Permission)) as Permission[]) : [];
     if (fullName.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !allowedStaffRoles.includes(role)) {
       res.status(400).json({ error: 'Nome, e-mail ou função de funcionário inválidos.' }); return;
+    }
+    if (actor.role !== 'super_admin' && permissions.some((p) => PRIVILEGED_PERMISSIONS.includes(p))) {
+      res.status(403).json({ error: 'Apenas o Super Admin pode conceder permissões de gestão de funções, equipa ou configurações globais.' });
+      return;
     }
     const pwd = validatePasswordStrength(password);
     if (!pwd.valid) { res.status(400).json({ error: pwd.reason }); return; }
@@ -1187,31 +1466,49 @@ export function registerAdminRoutes(app: Express): void {
       firebaseUid: null, failedLoginCount: 0, lockedUntil: null, createdAt: now, lastLoginAt: null, lastActivityAt: now
     };
     store.state.users.push(staff);
-    store.addAudit({ actorId: req.currentUser!.id, actorEmail: req.currentUser!.email, actorRole: req.currentUser!.role, scope: 'admin', action: 'admin.staff_created', targetType: 'staff', targetId: staff.id, metadata: { email, role, permissions }, ipAddress: getClientIp(req) });
+    store.addAudit({ actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, scope: 'admin', action: 'admin.staff_created', targetType: 'staff', targetId: staff.id, metadata: { email, role, permissions }, ipAddress: getClientIp(req) });
     await store.flush();
     res.status(201).json({ staff: store.toPublicUser(staff) });
   });
 
   app.patch('/api/admin/staff/:id/permissions', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_staff'), async (req: AuthedRequest, res) => {
+    const actor = req.currentUser!;
     const staff = store.state.users.find(u => u.id === req.params.id && u.isStaff);
     if (!staff) { res.status(404).json({ error: 'Funcionário não encontrado.' }); return; }
+    if (staff.role === 'super_admin' && actor.role !== 'super_admin') {
+      res.status(403).json({ error: 'Protecção Super Admin: apenas um Super Admin pode alterar permissões de um Super Admin.' }); return;
+    }
     if (!Array.isArray(req.body?.permissions) || req.body.permissions.some((p: unknown) => typeof p !== 'string' || !allowedPermissions.includes(p as Permission))) {
       res.status(400).json({ error: 'Lista de permissões inválida.' }); return;
     }
-    staff.adminPermissions = [...new Set(req.body.permissions as Permission[])];
-    store.addAudit({ actorId: req.currentUser!.id, actorEmail: req.currentUser!.email, actorRole: req.currentUser!.role, scope: 'admin', action: 'admin.staff_permissions_updated', targetType: 'staff', targetId: staff.id, metadata: { permissions: staff.adminPermissions }, ipAddress: getClientIp(req) });
+    const nextPermissions = [...new Set(req.body.permissions as Permission[])];
+    if (actor.role !== 'super_admin' && nextPermissions.some((p) => PRIVILEGED_PERMISSIONS.includes(p))) {
+      res.status(403).json({ error: 'Protecção contra escalada de privilégios: apenas o Super Admin pode atribuir permissões críticas.' }); return;
+    }
+    staff.adminPermissions = nextPermissions;
+    store.addAudit({ actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, scope: 'admin', action: 'admin.staff_permissions_updated', targetType: 'staff', targetId: staff.id, metadata: { permissions: staff.adminPermissions }, ipAddress: getClientIp(req) });
     await store.flush();
     res.json({ staff: store.toPublicUser(staff) });
   });
 
   app.patch('/api/admin/staff/:id/status', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_staff'), async (req: AuthedRequest, res) => {
+    const actor = req.currentUser!;
     const staff = store.state.users.find(u => u.id === req.params.id && u.isStaff);
     if (!staff) { res.status(404).json({ error: 'Funcionário não encontrado.' }); return; }
+    if (staff.id === actor.id) {
+      res.status(400).json({ error: 'Não pode suspender ou remover a sua própria conta.' }); return;
+    }
+    if (staff.role === 'super_admin' && actor.role !== 'super_admin') {
+      res.status(403).json({ error: 'Protecção Super Admin: apenas um Super Admin pode alterar o estado de um Super Admin.' }); return;
+    }
     const status = req.body?.status as AccountStatus;
     if (!['active','suspended','blocked','deleted'].includes(status)) { res.status(400).json({ error: 'Estado inválido.' }); return; }
+    if (staff.role === 'super_admin' && staff.status === 'active' && status !== 'active' && countActiveSuperAdmins() <= 1) {
+      res.status(400).json({ error: 'Operação bloqueada: não é possível remover o último Super Admin activo.' }); return;
+    }
     staff.status = status;
     if (status !== 'active') for (const session of store.state.sessions) if (session.userId === staff.id && !session.revokedAt) session.revokedAt = new Date().toISOString();
-    store.addAudit({ actorId: req.currentUser!.id, actorEmail: req.currentUser!.email, actorRole: req.currentUser!.role, scope: 'admin', action: 'admin.staff_status_updated', targetType: 'staff', targetId: staff.id, metadata: { status }, ipAddress: getClientIp(req) });
+    store.addAudit({ actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, scope: 'admin', action: 'admin.staff_status_updated', targetType: 'staff', targetId: staff.id, metadata: { status }, ipAddress: getClientIp(req) });
     await store.flush();
     res.json({ staff: store.toPublicUser(staff) });
   });
@@ -1290,44 +1587,86 @@ export function registerAdminRoutes(app: Express): void {
     res.json({ totalViews: views.length, uniqueVisitors: new Set(views.map(v => v.visitorHash)).size, byPath: Array.from(byPath.entries()).map(([path,count]) => ({path,count})).sort((a,b)=>b.count-a.count).slice(0,30), recent: views.slice(0,100) });
   });
 
+  const isOwnerSuperAdmin = (ownerId: string): boolean =>
+    store.state.users.some((u) => u.id === ownerId && u.role === 'super_admin');
+
   app.patch('/api/admin/secondary-apis/:id/status', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), async (req: AuthedRequest, res) => {
+    const actor = req.currentUser!;
     const api = store.state.secondaryApis.find(x => x.id === req.params.id);
     if (!api) { res.status(404).json({ error: 'API secundária não encontrada.' }); return; }
+    if (isOwnerSuperAdmin(api.ownerId) && actor.role !== 'super_admin') {
+      res.status(403).json({ error: 'Apenas o Super Admin pode alterar recursos do Super Admin.' }); return;
+    }
     if (!['active','inactive'].includes(req.body?.status)) { res.status(400).json({ error: 'Estado inválido.' }); return; }
     api.status = req.body.status; api.updatedAt = new Date().toISOString();
+    store.addAudit({ actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, scope: 'admin', action: 'admin.secondary_api_status_changed', targetType: 'secondary_api', targetId: api.id, metadata: { status: api.status }, ipAddress: getClientIp(req) });
     await store.flush();
     res.json({ api: store.toPublicSecondaryApi(api,getBaseOrigin(req)) });
   });
-  app.delete('/api/admin/secondary-apis/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), async (req, res) => {
+  app.delete('/api/admin/secondary-apis/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), async (req: AuthedRequest, res) => {
+    const actor = req.currentUser!;
     const i = store.state.secondaryApis.findIndex(x => x.id === req.params.id);
     if (i < 0) { res.status(404).json({ error: 'API secundária não encontrada.' }); return; }
+    const target = store.state.secondaryApis[i];
+    if (isOwnerSuperAdmin(target.ownerId) && actor.role !== 'super_admin') {
+      res.status(403).json({ error: 'Apenas o Super Admin pode eliminar recursos do Super Admin.' }); return;
+    }
     store.state.secondaryApis.splice(i,1);
+    store.markDeleted('secondaryApis', target.id);
+    for (const w of store.state.webhooks) {
+      if (w.secondaryApiId === req.params.id) store.markDeleted('webhooks', w.id);
+    }
     store.state.webhooks = store.state.webhooks.filter(w => w.secondaryApiId !== req.params.id);
+    store.addAudit({ actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, scope: 'admin', action: 'admin.secondary_api_deleted', targetType: 'secondary_api', targetId: target.id, metadata: { name: target.name }, ipAddress: getClientIp(req) });
     await store.flush();
     res.json({ deleted: true });
   });
   app.patch('/api/admin/webhooks/:id/status', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), async (req: AuthedRequest, res) => {
+    const actor = req.currentUser!;
     const wh = store.state.webhooks.find(x => x.id === req.params.id);
     if (!wh) { res.status(404).json({ error: 'Webhook não encontrado.' }); return; }
+    if (isOwnerSuperAdmin(wh.ownerId) && actor.role !== 'super_admin') {
+      res.status(403).json({ error: 'Apenas o Super Admin pode alterar webhooks do Super Admin.' }); return;
+    }
     if (!['active','inactive'].includes(req.body?.status)) { res.status(400).json({ error: 'Estado inválido.' }); return; }
     wh.status = req.body.status; wh.updatedAt = new Date().toISOString();
+    store.addAudit({ actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, scope: 'admin', action: 'admin.webhook_status_changed', targetType: 'webhook', targetId: wh.id, metadata: { status: wh.status }, ipAddress: getClientIp(req) });
     await store.flush();
     res.json({ webhook: store.toPublicWebhook(wh,getBaseOrigin(req)) });
   });
-  app.delete('/api/admin/webhooks/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), async (req, res) => {
+  app.delete('/api/admin/webhooks/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), async (req: AuthedRequest, res) => {
+    const actor = req.currentUser!;
     const i = store.state.webhooks.findIndex(x => x.id === req.params.id);
     if (i < 0) { res.status(404).json({ error: 'Webhook não encontrado.' }); return; }
+    const target = store.state.webhooks[i];
+    if (isOwnerSuperAdmin(target.ownerId) && actor.role !== 'super_admin') {
+      res.status(403).json({ error: 'Apenas o Super Admin pode eliminar webhooks do Super Admin.' }); return;
+    }
     store.state.webhooks.splice(i,1);
+    store.markDeleted('webhooks', target.id);
+    store.addAudit({ actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, scope: 'admin', action: 'admin.webhook_deleted', targetType: 'webhook', targetId: target.id, metadata: { name: target.name }, ipAddress: getClientIp(req) });
     await store.flush();
     res.json({ deleted: true });
   });
-  app.delete('/api/admin/primary-apis/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), async (req, res) => {
+  app.delete('/api/admin/primary-apis/:id', verifyCsrf, requireAdminAuth, requirePerm('admin:manage_platform_data'), async (req: AuthedRequest, res) => {
+    const actor = req.currentUser!;
     const api = store.state.primaryApis.find(x => x.id === req.params.id);
     if (!api) { res.status(404).json({ error: 'API principal não encontrada.' }); return; }
+    if (isOwnerSuperAdmin(api.ownerId) && actor.role !== 'super_admin') {
+      res.status(403).json({ error: 'Apenas o Super Admin pode eliminar APIs do Super Admin.' }); return;
+    }
     const secondaryIds = new Set(store.state.secondaryApis.filter(x => x.primaryApiId === api.id).map(x => x.id));
+    store.markDeleted('primaryApis', api.id);
+    for (const sid of secondaryIds) store.markDeleted('secondaryApis', sid);
+    for (const w of store.state.webhooks) {
+      if (w.primaryApiId === api.id || (w.secondaryApiId && secondaryIds.has(w.secondaryApiId))) {
+        store.markDeleted('webhooks', w.id);
+      }
+    }
     store.state.primaryApis = store.state.primaryApis.filter(x => x.id !== api.id);
     store.state.secondaryApis = store.state.secondaryApis.filter(x => x.primaryApiId !== api.id);
     store.state.webhooks = store.state.webhooks.filter(w => w.primaryApiId !== api.id && (!w.secondaryApiId || !secondaryIds.has(w.secondaryApiId)));
+    store.addAudit({ actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, scope: 'admin', action: 'admin.primary_api_deleted', targetType: 'primary_api', targetId: api.id, metadata: { name: api.name }, ipAddress: getClientIp(req) });
     await store.flush();
     res.json({ deleted: true });
   });

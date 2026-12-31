@@ -6,6 +6,7 @@ import type {
   EventDefinitionPublic,
   HttpMethod,
   PrimaryAuthType,
+  RequestLogPublic,
   SupportTicketPublic,
 } from '../shared/types.ts';
 import { getBaseOrigin, getClientIp, requireUserAuth, verifyCsrf, type AuthedRequest } from './authRoutes.ts';
@@ -48,6 +49,17 @@ import { store, type PrimaryApiInternal, type SecondaryApiInternal, type Webhook
 
 const VALID_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'PROPFIND', 'PROPPATCH', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'SEARCH', 'REPORT', 'PURGE'];
 const VALID_AUTH_TYPES: PrimaryAuthType[] = ['none', 'api_key', 'bearer', 'basic', 'custom_header'];
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function normalizeAccentColor(input: unknown): string | null | undefined | 'invalid' {
+  if (input === undefined) return undefined;
+  if (input === null || input === '') return null;
+  if (typeof input !== 'string') return 'invalid';
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (!HEX_COLOR_RE.test(trimmed)) return 'invalid';
+  return trimmed.toLowerCase();
+}
 
 function parseStringRecord(input: unknown): Record<string, string> {
   if (!input || typeof input !== 'object') return {};
@@ -361,6 +373,237 @@ export function registerWorkspaceRoutes(app: Express): void {
     res.json({ probe });
   });
 
+  // Batch test ALL active Primary APIs owned by the user in one click
+  app.post('/api/primary-apis/test-all', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const origin = getBaseOrigin(req);
+    const emitTestEvent = req.body?.emitTestEvent !== false;
+    const apis = store.state.primaryApis.filter((p) => p.ownerId === user.id);
+    const results: Array<{
+      id: string;
+      name: string;
+      isManaged: boolean;
+      ok: boolean;
+      skipped: boolean;
+      httpStatus: number;
+      latencyMs: number;
+      dispatchedCount: number;
+      error?: string;
+    }> = [];
+
+    for (const primary of apis) {
+      if (primary.status !== 'active') {
+        results.push({
+          id: primary.id,
+          name: primary.name,
+          isManaged: Boolean(primary.isManaged),
+          ok: false,
+          skipped: true,
+          httpStatus: 0,
+          latencyMs: 0,
+          dispatchedCount: 0,
+          error: 'API pausada',
+        });
+        continue;
+      }
+
+      const now = new Date().toISOString();
+      const method: HttpMethod = primary.allowedMethods.includes('GET')
+        ? 'GET'
+        : primary.allowedMethods[0] || 'GET';
+      let probeOk = false;
+      let httpStatus = 0;
+      let latencyMs = 0;
+      let bodyPreview = '';
+      let probeError: string | undefined;
+
+      if (primary.isManaged) {
+        const managedRes = executeManagedPrimaryApiRequest({
+          primary,
+          method,
+          subPath: '',
+          queryParams: primary.defaultParams ?? {},
+          bodyString: '',
+          emitEvents: false,
+        });
+        probeOk = managedRes.status >= 200 && managedRes.status < 400;
+        httpStatus = managedRes.status;
+        latencyMs = managedRes.latencyMs;
+        bodyPreview = managedRes.body;
+        if (!probeOk) probeError = `HTTP ${managedRes.status}`;
+      } else {
+        const dnsCheck = await validateExternalUrlWithDns(primary.baseUrl, {
+          requireHttps: store.state.settings.enforceHttpsOutbound,
+        });
+        if (!dnsCheck.ok) {
+          probeOk = false;
+          probeError = `DNS/URL: ${dnsCheck.error}`;
+        } else {
+          let rawSecret = '';
+          if (primary.secretEncrypted) {
+            try {
+              rawSecret = decryptSecret(primary.secretEncrypted);
+            } catch {
+              rawSecret = '';
+            }
+          }
+          const probe = await executeHttpProbe({
+            url: primary.baseUrl,
+            method,
+            authType: primary.authType,
+            authHeaderName: primary.authHeaderName,
+            rawSecret,
+            customHeaders: primary.customHeaders,
+            queryParams: primary.defaultParams,
+            payload: '',
+            requireHttps: store.state.settings.enforceHttpsOutbound,
+          });
+          probeOk = probe.ok || (probe.httpStatus >= 200 && probe.httpStatus < 400);
+          httpStatus = probe.httpStatus;
+          latencyMs = probe.latencyMs;
+          bodyPreview = probe.bodyPreview;
+          probeError = probe.error;
+        }
+      }
+
+      primary.totalRequests += 1;
+      primary.totalLatencyMs += latencyMs;
+      primary.lastTestAt = now;
+      primary.lastTestStatus = probeOk ? 'passed' : httpStatus > 0 ? 'warning' : 'failed';
+      primary.lastTestHttpStatus = httpStatus;
+      primary.lastTestLatencyMs = latencyMs;
+      primary.lastTestError = probeOk ? null : probeError || `HTTP ${httpStatus}`;
+      primary.updatedAt = now;
+
+      store.state.requestLogs.unshift({
+        id: `req_${crypto.randomBytes(6).toString('hex')}`,
+        ownerId: user.id,
+        primaryApiId: primary.id,
+        secondaryApiId: null,
+        method,
+        path: primary.isManaged ? `/managed/${primary.id}` : primary.baseUrl,
+        httpStatus: httpStatus || 502,
+        latencyMs,
+        requestHeaders: {
+          'User-Agent': 'ApiGrade-Batch-Tester',
+          'X-ApiGrade-Test': 'true',
+        },
+        responsePreview: bodyPreview.slice(0, 600),
+        errorMessage: probeError ?? null,
+        createdAt: now,
+      });
+      if (store.state.requestLogs.length > 400) store.state.requestLogs.length = 400;
+
+      let dispatchedCount = 0;
+      if (emitTestEvent) {
+        const dispatchRes = await dispatchEvent({
+          ownerId: user.id,
+          eventName: 'api.test',
+          payload: {
+            test: true,
+            batch: true,
+            primary_api_id: primary.id,
+            primary_api_name: primary.name,
+            http_status: httpStatus,
+            latency_ms: latencyMs,
+            ok: probeOk,
+            timestamp: now,
+          },
+          sourceType: 'manual_dispatch',
+          sourceId: primary.id,
+          publicOrigin: origin,
+        });
+        dispatchedCount = dispatchRes.matchedWebhooks;
+      }
+
+      results.push({
+        id: primary.id,
+        name: primary.name,
+        isManaged: Boolean(primary.isManaged),
+        ok: probeOk,
+        skipped: false,
+        httpStatus,
+        latencyMs,
+        dispatchedCount,
+        ...(probeError ? { error: probeError } : {}),
+      });
+    }
+
+    store.save();
+    await store.flush();
+
+    const passed = results.filter((r) => r.ok && !r.skipped).length;
+    const failed = results.filter((r) => !r.ok && !r.skipped).length;
+    const skipped = results.filter((r) => r.skipped).length;
+
+    res.json({
+      total: results.length,
+      passed,
+      failed,
+      skipped,
+      results,
+    });
+  });
+
+  // Real MCP (Model Context Protocol) server configuration generated from user's active APIs (zero secrets exposed)
+  app.get('/api/mcp/config', requireUserAuth, (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    const origin = getBaseOrigin(req);
+    const activeApis = store.state.primaryApis.filter((p) => p.ownerId === uid && p.status === 'active');
+    const activeWebhooks = store.state.webhooks.filter((w) => w.ownerId === uid && w.status === 'active');
+
+    const tools = [
+      ...activeApis.map((api) => ({
+        name: `apigrade_call_${api.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 32) || api.id}`,
+        description: `Executa pedidos HTTP (${api.allowedMethods.join(', ')}) na API "${api.name}" (${api.isManaged ? 'ApiGrade' : 'Externa'}).`,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            method: { type: 'string', enum: api.allowedMethods },
+            path: { type: 'string', description: 'Subcaminho opcional da API' },
+            payload: { type: 'object', description: 'Corpo JSON opcional' },
+          },
+          required: ['method'],
+        },
+        sourceType: 'primary_api',
+        sourceId: api.id,
+      })),
+      ...activeWebhooks.slice(0, 20).map((wh) => ({
+        name: `apigrade_webhook_test_${(wh.slug || wh.id).toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 28)}`,
+        description: `Dispara um evento de teste para o Webhook "${wh.name}" (${wh.direction === 'inbound' ? 'Recepção' : 'Saída'}).`,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            eventName: { type: 'string', default: wh.subscribedEvents[0] || 'webhook.test' },
+          },
+        },
+        sourceType: 'webhook',
+        sourceId: wh.id,
+      })),
+    ];
+
+    const mcpClientConfig = {
+      mcpServers: {
+        apigrade: {
+          url: `${origin}/api/mcp/rpc`,
+          transport: 'streamable-http',
+          headers: {
+            'X-ApiGrade-Key': '<INSIRA_SUA_API_KEY_AQUI>',
+          },
+        },
+      },
+    };
+
+    res.json({
+      serverUrl: `${origin}/api/mcp/rpc`,
+      protocolVersion: '2025-03-26',
+      activeApisCount: activeApis.length,
+      activeWebhooksCount: activeWebhooks.length,
+      tools,
+      mcpClientConfig,
+    });
+  });
+
   // List Primary APIs (strict tenant isolation)
   app.get('/api/primary-apis', requireUserAuth, (req: AuthedRequest, res) => {
     const uid = req.currentUser!.id;
@@ -390,6 +633,11 @@ export function registerWorkspaceRoutes(app: Express): void {
     const mode = req.body?.mode === 'managed' ? 'managed' : 'external';
     const name = String(req.body?.name ?? '').trim();
     const description = String(req.body?.description ?? '').trim().slice(0, 300);
+    const parsedAccentColor = normalizeAccentColor(req.body?.accentColor);
+    if (parsedAccentColor === 'invalid') {
+      res.status(400).json({ error: 'Cor de identificação inválida. Use um código hexadecimal (ex: #10b981).' });
+      return;
+    }
     const allowedMethods = Array.isArray(req.body?.allowedMethods)
       ? (req.body.allowedMethods.filter((m: unknown) => VALID_METHODS.includes(m as HttpMethod)) as HttpMethod[])
       : (['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as HttpMethod[]);
@@ -410,6 +658,9 @@ export function registerWorkspaceRoutes(app: Express): void {
         allowedMethods: allowedMethods.length > 0 ? allowedMethods : ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
         pollingEventName,
       });
+      if (parsedAccentColor !== undefined) {
+        primary.accentColor = parsedAccentColor;
+      }
 
       const liveCheck = executeManagedPrimaryApiRequest({
         primary,
@@ -455,6 +706,7 @@ export function registerWorkspaceRoutes(app: Express): void {
         ipAddress: getClientIp(req),
       });
 
+      await store.flush();
       res.status(201).json({
         primaryApi: store.toPublicPrimaryApi(primary, origin),
         rawPrimaryKey,
@@ -469,10 +721,23 @@ export function registerWorkspaceRoutes(app: Express): void {
       VALID_AUTH_TYPES.includes(req.body?.authType) ? req.body.authType : 'api_key'
     ) as PrimaryAuthType;
     const authHeaderName = String(req.body?.authHeaderName ?? 'X-API-Key').trim().slice(0, 64);
-    const normalizedAuth = normalizePrimaryAuthConfig(requestedAuthType, String(req.body?.secret ?? ''));
+    const shouldGenerateApiSecret = req.body?.generateApiSecret === true;
+    const shouldGenerateWebhookSecret = req.body?.generateWebhookSecret === true;
+    const providedSecret = String(req.body?.secret ?? '').trim();
+    const generatedApiSecret = !providedSecret && shouldGenerateApiSecret ? generatePrefixedKey('ag_api').rawKey : '';
+    const generatedWebhookSecret =
+      !String(req.body?.webhookSigningSecret ?? '').trim() && shouldGenerateWebhookSecret
+        ? generatePrefixedKey('whsec').rawKey
+        : '';
+    const normalizedAuth = normalizePrimaryAuthConfig(
+      requestedAuthType,
+      providedSecret || generatedApiSecret
+    );
     const authType = normalizedAuth.authType;
     const rawSecret = normalizedAuth.secret;
-    const rawWebhookSecret = String(req.body?.webhookSigningSecret ?? '').trim();
+    // Do not send a brand-new locally generated secret to the remote host during pre-flight probe
+    const probeSecret = providedSecret ? rawSecret : '';
+    const rawWebhookSecret = String(req.body?.webhookSigningSecret ?? '').trim() || generatedWebhookSecret;
     const customHeaders = parseStringRecord(req.body?.customHeaders);
     const defaultParams = parseStringRecord(req.body?.defaultParams);
     const defaultPayload = typeof req.body?.defaultPayload === 'string' ? req.body.defaultPayload.slice(0, 4000) : '';
@@ -492,9 +757,9 @@ export function registerWorkspaceRoutes(app: Express): void {
     const probe = await executeHttpProbe({
       url: urlCheck.url.toString(),
       method: probeMethod,
-      authType,
+      authType: probeSecret ? authType : 'none',
       authHeaderName,
-      rawSecret,
+      rawSecret: probeSecret,
       customHeaders,
       queryParams: defaultParams,
       payload: probeMethod === 'GET' ? '' : defaultPayload,
@@ -544,6 +809,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       id: `pri_${crypto.randomBytes(8).toString('hex')}`,
       ownerId: user.id,
       name,
+      accentColor: parsedAccentColor ?? null,
       description,
       baseUrl: urlCheck.url.toString(),
       authType,
@@ -598,11 +864,70 @@ export function registerWorkspaceRoutes(app: Express): void {
     res.status(201).json({
       primaryApi: store.toPublicPrimaryApi(primary, origin),
       conformityTest,
+      ...(generatedApiSecret ? { plainApiSecret: generatedApiSecret } : {}),
+      ...(generatedWebhookSecret ? { plainWebhookSecret: generatedWebhookSecret } : {}),
+    });
+  });
+
+  // Optional one-click secret generator for any Primary API (external or managed)
+  app.post('/api/primary-apis/:id/generate-secrets', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    if (!hasPermission(user.role, 'user:manage_own_apis', user.adminPermissions)) {
+      res.status(403).json({ error: 'Sem permissão para gerar secrets nesta API.' });
+      return;
+    }
+    const primary = store.state.primaryApis.find((p) => p.id === req.params.id && p.ownerId === user.id);
+    if (!primary) {
+      res.status(404).json({ error: 'API principal não encontrada.' });
+      return;
+    }
+    const generateApiSecret = req.body?.generateApiSecret !== false;
+    const generateWebhookSecret = req.body?.generateWebhookSecret !== false;
+    if (!generateApiSecret && !generateWebhookSecret) {
+      res.status(400).json({ error: 'Seleccione pelo menos um tipo de secret para gerar.' });
+      return;
+    }
+    let plainApiSecret: string | undefined;
+    let plainWebhookSecret: string | undefined;
+    if (generateApiSecret) {
+      plainApiSecret = generatePrefixedKey('ag_api').rawKey;
+      primary.secretEncrypted = encryptSecret(plainApiSecret);
+      primary.maskedSecretHint = maskSecretHint(plainApiSecret);
+      if (primary.authType === 'none') {
+        primary.authType = 'api_key';
+        primary.authHeaderName = primary.authHeaderName || 'X-API-Key';
+      }
+    }
+    if (generateWebhookSecret) {
+      plainWebhookSecret = generatePrefixedKey('whsec').rawKey;
+      primary.webhookSigningSecretEncrypted = encryptSecret(plainWebhookSecret);
+    }
+    primary.updatedAt = new Date().toISOString();
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'security',
+      action: 'primary_api.secrets_generated',
+      targetType: 'primary_api',
+      targetId: primary.id,
+      metadata: {
+        name: primary.name,
+        generatedApiSecret: generateApiSecret,
+        generatedWebhookSecret: generateWebhookSecret,
+      },
+      ipAddress: getClientIp(req),
+    });
+    await store.flush();
+    res.json({
+      primaryApi: store.toPublicPrimaryApi(primary, getBaseOrigin(req)),
+      ...(plainApiSecret ? { plainApiSecret } : {}),
+      ...(plainWebhookSecret ? { plainWebhookSecret } : {}),
     });
   });
 
   // Update Primary API
-  app.patch('/api/primary-apis/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.patch('/api/primary-apis/:id', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     if (!hasPermission(user.role, 'user:manage_own_apis', user.adminPermissions)) {
       res.status(403).json({ error: 'Sem permissão para alterar APIs.' });
@@ -618,6 +943,14 @@ export function registerWorkspaceRoutes(app: Express): void {
     }
     if (typeof req.body?.description === 'string') {
       primary.description = req.body.description.trim().slice(0, 300);
+    }
+    const nextColor = normalizeAccentColor(req.body?.accentColor);
+    if (nextColor === 'invalid') {
+      res.status(400).json({ error: 'Cor de identificação inválida. Use um código hexadecimal (ex: #10b981).' });
+      return;
+    }
+    if (nextColor !== undefined) {
+      primary.accentColor = nextColor;
     }
     if (typeof req.body?.baseUrl === 'string') {
       const check = validateExternalUrl(req.body.baseUrl, { requireHttps: store.state.settings.enforceHttpsOutbound });
@@ -678,6 +1011,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     } else {
       store.save();
     }
+    await store.flush();
 
     res.json({ primaryApi: store.toPublicPrimaryApi(primary, getBaseOrigin(req)) });
   });
@@ -691,6 +1025,10 @@ export function registerWorkspaceRoutes(app: Express): void {
       return;
     }
     const [removed] = store.state.primaryApis.splice(idx, 1);
+    store.markDeleted('primaryApis', removed.id);
+    for (const s of store.state.secondaryApis) {
+      if (s.primaryApiId === removed.id) store.markDeleted('secondaryApis', s.id);
+    }
     store.state.secondaryApis = store.state.secondaryApis.filter((s) => s.primaryApiId !== removed.id);
     store.addAudit({
       actorId: user.id,
@@ -716,7 +1054,173 @@ export function registerWorkspaceRoutes(app: Express): void {
       return;
     }
     const result = await runPollingForPrimaryApi(primary);
+    await store.flush();
     res.json({ result, primaryApi: store.toPublicPrimaryApi(primary, getBaseOrigin(req)) });
+  });
+
+  // Test a saved Primary API directly (Managed or External) + optionally send real `api.test` event to subscribed webhooks
+  app.post('/api/primary-apis/:id/test', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const primary = store.state.primaryApis.find((p) => p.id === req.params.id && p.ownerId === user.id);
+    if (!primary) {
+      res.status(404).json({ error: 'API principal não encontrada.' });
+      return;
+    }
+    if (primary.status !== 'active') {
+      res.status(400).json({ error: 'Active esta API principal antes de enviar um teste.' });
+      return;
+    }
+
+    const origin = getBaseOrigin(req);
+    const requestedMethod = req.body?.method;
+    const defaultMethod: HttpMethod = primary.allowedMethods.includes('GET')
+      ? 'GET'
+      : primary.allowedMethods[0] || 'GET';
+    const method: HttpMethod = VALID_METHODS.includes(requestedMethod) ? requestedMethod : defaultMethod;
+    const subPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
+    const emitTestEvent = req.body?.emitTestEvent !== false;
+    const payload = typeof req.body?.payload === 'string' ? req.body.payload : primary.defaultPayload || '';
+    const now = new Date().toISOString();
+
+    let probeOk = false;
+    let httpStatus = 0;
+    let latencyMs = 0;
+    let bodyPreview = '';
+    let probeError: string | undefined;
+
+    if (primary.isManaged) {
+      const managedRes = executeManagedPrimaryApiRequest({
+        primary,
+        method,
+        subPath,
+        queryParams: primary.defaultParams ?? {},
+        bodyString: method === 'GET' || method === 'HEAD' ? '' : payload,
+        emitEvents: false,
+      });
+      probeOk = managedRes.status >= 200 && managedRes.status < 400;
+      httpStatus = managedRes.status;
+      latencyMs = managedRes.latencyMs;
+      bodyPreview = managedRes.body;
+      if (!probeOk) probeError = `HTTP ${managedRes.status}`;
+    } else {
+      const targetUrl = subPath
+        ? `${primary.baseUrl.replace(/\/+$/, '')}/${subPath.replace(/^\/+/, '')}`
+        : primary.baseUrl;
+      const dnsCheck = await validateExternalUrlWithDns(targetUrl, {
+        requireHttps: store.state.settings.enforceHttpsOutbound,
+      });
+      if (!dnsCheck.ok) {
+        probeOk = false;
+        httpStatus = 0;
+        latencyMs = 0;
+        probeError = `Validação DNS/URL falhou: ${dnsCheck.error}`;
+      } else {
+        let rawSecret = '';
+        if (primary.secretEncrypted) {
+          try {
+            rawSecret = decryptSecret(primary.secretEncrypted);
+          } catch {
+            res.status(503).json({
+              error: 'O segredo desta API não pôde ser desencriptado com a chave actual. Gere ou actualize o secret antes de testar.',
+            });
+            return;
+          }
+        }
+        const probe = await executeHttpProbe({
+          url: targetUrl,
+          method,
+          authType: primary.authType,
+          authHeaderName: primary.authHeaderName,
+          rawSecret,
+          customHeaders: primary.customHeaders,
+          queryParams: primary.defaultParams,
+          payload: method === 'GET' || method === 'HEAD' ? '' : payload,
+          requireHttps: store.state.settings.enforceHttpsOutbound,
+        });
+        probeOk = probe.ok || (probe.httpStatus >= 200 && probe.httpStatus < 400);
+        httpStatus = probe.httpStatus;
+        latencyMs = probe.latencyMs;
+        bodyPreview = probe.bodyPreview;
+        probeError = probe.error;
+      }
+    }
+
+    primary.totalRequests += 1;
+    primary.totalLatencyMs += latencyMs;
+    primary.lastTestAt = now;
+    primary.lastTestStatus = probeOk ? 'passed' : httpStatus > 0 ? 'warning' : 'failed';
+    primary.lastTestHttpStatus = httpStatus;
+    primary.lastTestLatencyMs = latencyMs;
+    primary.lastTestError = probeOk ? null : probeError || `HTTP ${httpStatus}`;
+    primary.updatedAt = now;
+
+    const reqLog: RequestLogPublic = {
+      id: `req_${crypto.randomBytes(6).toString('hex')}`,
+      ownerId: user.id,
+      primaryApiId: primary.id,
+      secondaryApiId: null,
+      method,
+      path: primary.isManaged
+        ? `/managed/${primary.id}${subPath ? `/${subPath.replace(/^\/+/, '')}` : ''}`
+        : primary.baseUrl,
+      httpStatus: httpStatus || 502,
+      latencyMs,
+      requestHeaders: {
+        'User-Agent': 'ApiGrade-Console-Tester',
+        'X-ApiGrade-Test': 'true',
+      },
+      responsePreview: bodyPreview.slice(0, 600),
+      errorMessage: probeError ?? null,
+      createdAt: now,
+    };
+    store.state.requestLogs.unshift(reqLog);
+    if (store.state.requestLogs.length > 400) {
+      store.state.requestLogs.length = 400;
+    }
+
+    let dispatchedCount = 0;
+    let testDeliveries: typeof store.state.deliveryLogs = [];
+    if (emitTestEvent) {
+      const dispatchRes = await dispatchEvent({
+        ownerId: user.id,
+        eventName: 'api.test',
+        payload: {
+          test: true,
+          primary_api_id: primary.id,
+          primary_api_name: primary.name,
+          is_managed: Boolean(primary.isManaged),
+          method,
+          http_status: httpStatus,
+          latency_ms: latencyMs,
+          ok: probeOk,
+          timestamp: now,
+          message: `Evento de teste enviado a partir da API "${primary.name}".`,
+        },
+        sourceType: 'manual_dispatch',
+        sourceId: primary.id,
+        publicOrigin: origin,
+      });
+      dispatchedCount = dispatchRes.matchedWebhooks;
+      testDeliveries = dispatchRes.deliveries;
+    }
+
+    store.save();
+    await store.flush();
+
+    res.json({
+      ok: probeOk,
+      primaryApi: store.toPublicPrimaryApi(primary, origin),
+      probe: {
+        ok: probeOk,
+        method,
+        httpStatus,
+        latencyMs,
+        bodyPreview: bodyPreview.slice(0, 800),
+        error: probeError,
+      },
+      dispatchedCount,
+      deliveries: testDeliveries,
+    });
   });
 
   // CORE FEATURE: Generate 1 to 10 Secondary APIs (+ optional paired Webhooks) with Pre-flight & Post-Generation Conformity Tests
@@ -969,6 +1473,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       ipAddress: getClientIp(req),
     });
 
+    await store.flush();
     res.status(201).json({ preflight, created });
   });
 
@@ -983,7 +1488,7 @@ export function registerWorkspaceRoutes(app: Express): void {
   });
 
   // Update Secondary API
-  app.patch('/api/secondary-apis/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.patch('/api/secondary-apis/:id', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const sec = store.state.secondaryApis.find((s) => s.id === req.params.id && s.ownerId === user.id);
     if (!sec) {
@@ -992,6 +1497,14 @@ export function registerWorkspaceRoutes(app: Express): void {
     }
     if (typeof req.body?.name === 'string' && req.body.name.trim().length >= 2) {
       sec.name = req.body.name.trim().slice(0, 120);
+    }
+    const nextColor = normalizeAccentColor(req.body?.accentColor);
+    if (nextColor === 'invalid') {
+      res.status(400).json({ error: 'Cor de identificação inválida. Use um código hexadecimal (ex: #8b5cf6).' });
+      return;
+    }
+    if (nextColor !== undefined) {
+      sec.accentColor = nextColor;
     }
     if (req.body?.status === 'active' || req.body?.status === 'inactive') {
       sec.status = req.body.status;
@@ -1005,7 +1518,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       sec.rateLimitPerMin = Math.max(10, Math.min(10_000, req.body.rateLimitPerMin));
     }
     sec.updatedAt = new Date().toISOString();
-    store.save();
+    await store.flush();
     res.json({ secondaryApi: store.toPublicSecondaryApi(sec, getBaseOrigin(req)) });
   });
 
@@ -1070,13 +1583,14 @@ export function registerWorkspaceRoutes(app: Express): void {
       incomingHeaders: { 'X-ApiGrade-Key': sec.keyPrefix, 'User-Agent': 'ApiGrade-Console-Tester' },
     });
 
+    await store.flush();
     res.json({
       result,
       secondaryApi: store.toPublicSecondaryApi(sec, getBaseOrigin(req)),
     });
   });
 
-  app.delete('/api/secondary-apis/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.delete('/api/secondary-apis/:id', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const idx = store.state.secondaryApis.findIndex((s) => s.id === req.params.id && s.ownerId === user.id);
     if (idx === -1) {
@@ -1084,6 +1598,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       return;
     }
     const [removed] = store.state.secondaryApis.splice(idx, 1);
+    store.markDeleted('secondaryApis', removed.id);
     store.addAudit({
       actorId: user.id,
       actorEmail: user.email,
@@ -1095,6 +1610,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       metadata: { slug: removed.slug },
       ipAddress: getClientIp(req),
     });
+    await store.flush();
     res.json({ ok: true });
   });
 
@@ -1188,10 +1704,16 @@ export function registerWorkspaceRoutes(app: Express): void {
     const rawSigningSecret = String(req.body?.signingSecret ?? '').trim() || (authType === 'basic' ? `basic_${crypto.randomBytes(8).toString('hex')}:${crypto.randomBytes(16).toString('hex')}` : generatedSecret.rawKey);
     const now = new Date().toISOString();
 
+    const parsedWhColor = normalizeAccentColor(req.body?.accentColor);
+    if (parsedWhColor === 'invalid') {
+      res.status(400).json({ error: 'Cor de identificação inválida. Use um código hexadecimal (ex: #0ea5e9).' });
+      return;
+    }
     const wh: WebhookInternal = {
       id: `wh_${crypto.randomBytes(8).toString('hex')}`,
       ownerId: user.id,
       name,
+      accentColor: parsedWhColor ?? null,
       slug: cleanSlug,
       direction,
       targetUrl: validatedTargetUrl,
@@ -1432,6 +1954,7 @@ export function registerWorkspaceRoutes(app: Express): void {
 
     const created: Array<{ webhook: ReturnType<typeof store.toPublicWebhook>; plainSigningSecret: string }> = [];
 
+    const generateSecrets = req.body?.generateSecrets !== false;
     let nextIndex = 1;
     for (let i = 0; i < requestedCount; i++) {
       while (usedIndexes.has(nextIndex) && nextIndex <= maxVariants) {
@@ -1444,8 +1967,12 @@ export function registerWorkspaceRoutes(app: Express): void {
       existingSlugs.add(variantSlug);
 
       const targetUrl = validatedTargets[i] || '';
-      const generatedSecret = generatePrefixedKey('whsec');
-      const variantSecret = authType === 'basic' ? `basic_${crypto.randomBytes(8).toString('hex')}:${crypto.randomBytes(16).toString('hex')}` : generatedSecret.rawKey;
+      const generatedSecret = generateSecrets ? generatePrefixedKey('whsec') : null;
+      const variantSecret = !generateSecrets
+        ? ''
+        : authType === 'basic'
+          ? `basic_${crypto.randomBytes(8).toString('hex')}:${crypto.randomBytes(16).toString('hex')}`
+          : generatedSecret!.rawKey;
 
       const variant: WebhookInternal = {
         id: `wh_${crypto.randomBytes(8).toString('hex')}`,
@@ -1461,10 +1988,10 @@ export function registerWorkspaceRoutes(app: Express): void {
         variantIndex: nextIndex,
         subscribedEvents: subscribedEvents.length > 0 ? subscribedEvents : ['*'],
         customHeaders: { ...parent.customHeaders },
-        authType,
+        authType: generateSecrets ? authType : 'none',
         authHeaderName: parent.authHeaderName || 'X-API-Key',
-        signingSecretEncrypted: encryptSecret(variantSecret),
-        signingSecretHint: maskSecretHint(variantSecret),
+        signingSecretEncrypted: variantSecret ? encryptSecret(variantSecret) : '',
+        signingSecretHint: variantSecret ? maskSecretHint(variantSecret) : '',
         maxRetries: parent.maxRetries,
         retryBackoffMs: parent.retryBackoffMs,
         status: 'active',
@@ -1494,11 +2021,13 @@ export function registerWorkspaceRoutes(app: Express): void {
         parentName: parent.name,
         parentDirection: parent.direction,
         generatedCount: created.length,
+        generateSecrets,
         slugs: created.map((c) => c.webhook.slug),
       },
       ipAddress: getClientIp(req),
     });
 
+    await store.flush();
     res.status(201).json({
       parentWebhook: store.toPublicWebhook(parent, origin),
       created,
@@ -1514,6 +2043,14 @@ export function registerWorkspaceRoutes(app: Express): void {
     }
     if (typeof req.body?.name === 'string' && req.body.name.trim().length >= 2) {
       wh.name = req.body.name.trim().slice(0, 120);
+    }
+    const nextWhColor = normalizeAccentColor(req.body?.accentColor);
+    if (nextWhColor === 'invalid') {
+      res.status(400).json({ error: 'Cor de identificação inválida. Use um código hexadecimal (ex: #0ea5e9).' });
+      return;
+    }
+    if (nextWhColor !== undefined) {
+      wh.accentColor = nextWhColor;
     }
     if (typeof req.body?.slug === 'string' && req.body.slug.trim()) {
       const desiredSlug = slugifyWebhookSlug(req.body.slug.trim());
@@ -1570,6 +2107,9 @@ export function registerWorkspaceRoutes(app: Express): void {
       const generated = generatePrefixedKey('whsec');
       wh.signingSecretEncrypted = encryptSecret(generated.rawKey);
       wh.signingSecretHint = maskSecretHint(generated.rawKey);
+      if (wh.authType === 'none') {
+        wh.authType = 'hmac';
+      }
       rotatedPlainSecret = generated.rawKey;
       store.addAudit({
         actorId: user.id,
@@ -1607,6 +2147,211 @@ export function registerWorkspaceRoutes(app: Express): void {
     res.json({
       webhook: store.toPublicWebhook(wh, getBaseOrigin(req)),
       ...(rotatedPlainSecret ? { plainSigningSecret: rotatedPlainSecret } : {}),
+    });
+  });
+
+  // Batch test ALL active Webhooks & Variants owned by the user in one click
+  app.post('/api/webhooks/test-all', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const origin = getBaseOrigin(req);
+    const localPort = Number(process.env['PORT']) || 3000;
+    const list = store.state.webhooks.filter((w) => w.ownerId === user.id);
+    const results: Array<{
+      id: string;
+      name: string;
+      direction: 'inbound' | 'outbound';
+      isVariant: boolean;
+      ok: boolean;
+      skipped: boolean;
+      httpStatus: number;
+      latencyMs: number;
+      error?: string;
+    }> = [];
+
+    for (const wh of list) {
+      if (wh.status !== 'active') {
+        results.push({
+          id: wh.id,
+          name: wh.name,
+          direction: wh.direction,
+          isVariant: Boolean(wh.parentWebhookId),
+          ok: false,
+          skipped: true,
+          httpStatus: 0,
+          latencyMs: 0,
+          error: 'Webhook inactivo',
+        });
+        continue;
+      }
+
+      const eventName = wh.subscribedEvents.find((e) => e !== '*') ?? 'webhook.test';
+      const activeSlug = wh.slug || wh.ingestToken;
+
+      if (wh.targetUrl && wh.targetUrl.trim()) {
+        const dnsCheck = await validateExternalUrlWithDns(wh.targetUrl, {
+          requireHttps: store.state.settings.enforceHttpsOutbound,
+        });
+        if (!dnsCheck.ok) {
+          wh.lastTestAt = new Date().toISOString();
+          wh.lastTestStatus = 'failed';
+          wh.lastTestHttpStatus = 0;
+          wh.lastTestLatencyMs = 0;
+          wh.lastTestError = `DNS/URL: ${dnsCheck.error}`;
+          results.push({
+            id: wh.id,
+            name: wh.name,
+            direction: wh.direction,
+            isVariant: Boolean(wh.parentWebhookId),
+            ok: false,
+            skipped: false,
+            httpStatus: 0,
+            latencyMs: 0,
+            error: wh.lastTestError,
+          });
+          continue;
+        }
+        const dispatchRes = await dispatchEvent({
+          ownerId: user.id,
+          eventName,
+          payload: {
+            test: true,
+            batch: true,
+            webhook_id: wh.id,
+            webhook_name: wh.name,
+            timestamp: new Date().toISOString(),
+          },
+          sourceType: 'webhook_test',
+          sourceId: wh.id,
+          explicitWebhookId: wh.id,
+          publicOrigin: origin,
+        });
+        const first = dispatchRes.deliveries[0];
+        const ok = first?.status === 'delivered';
+        wh.lastTestAt = new Date().toISOString();
+        wh.lastTestStatus = ok ? 'passed' : 'failed';
+        wh.lastTestHttpStatus = first?.httpStatus ?? 0;
+        wh.lastTestLatencyMs = first?.latencyMs ?? 0;
+        wh.lastTestError = ok ? null : first?.errorMessage ?? 'Falha na entrega';
+        results.push({
+          id: wh.id,
+          name: wh.name,
+          direction: wh.direction,
+          isVariant: Boolean(wh.parentWebhookId),
+          ok,
+          skipped: false,
+          httpStatus: first?.httpStatus ?? 0,
+          latencyMs: first?.latencyMs ?? 0,
+          ...(wh.lastTestError ? { error: wh.lastTestError } : {}),
+        });
+      } else {
+        const localEndpoint = `http://127.0.0.1:${localPort}/webhooks/${encodeURIComponent(activeSlug)}`;
+        const idempotencyKey = `btest_${crypto.randomBytes(8).toString('hex')}`;
+        const bodyString = JSON.stringify({
+          test: true,
+          batch: true,
+          webhook_id: wh.id,
+          webhook_name: wh.name,
+          event: eventName,
+          timestamp: new Date().toISOString(),
+        });
+        const signedHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-ApiGrade-Event': eventName,
+          'X-ApiGrade-Idempotency-Key': idempotencyKey,
+        };
+        let secretError: string | null = null;
+        if (wh.signingSecretEncrypted && wh.authType !== 'none') {
+          try {
+            const secret = decryptSecret(wh.signingSecretEncrypted);
+            if (wh.authType === 'hmac') {
+              signedHeaders['X-ApiGrade-Signature'] = signHmacPayload(secret, bodyString).signatureHeader;
+            } else if (wh.authType === 'bearer') {
+              signedHeaders['Authorization'] = `Bearer ${secret}`;
+            } else if (wh.authType === 'basic') {
+              signedHeaders['Authorization'] = `Basic ${Buffer.from(secret, 'utf8').toString('base64')}`;
+            } else {
+              signedHeaders[wh.authHeaderName || 'X-API-Key'] = secret;
+            }
+          } catch {
+            secretError = 'Falha ao desencriptar segredo.';
+          }
+        }
+        if (secretError) {
+          wh.lastTestAt = new Date().toISOString();
+          wh.lastTestStatus = 'failed';
+          wh.lastTestHttpStatus = 0;
+          wh.lastTestLatencyMs = 0;
+          wh.lastTestError = secretError;
+          results.push({
+            id: wh.id,
+            name: wh.name,
+            direction: wh.direction,
+            isVariant: Boolean(wh.parentWebhookId),
+            ok: false,
+            skipped: false,
+            httpStatus: 0,
+            latencyMs: 0,
+            error: secretError,
+          });
+          continue;
+        }
+        const startedAt = Date.now();
+        try {
+          const livePostRes = await fetch(localEndpoint, {
+            method: 'POST',
+            headers: signedHeaders,
+            body: bodyString,
+          });
+          const latencyMs = Date.now() - startedAt;
+          const ok = livePostRes.status >= 200 && livePostRes.status < 300;
+          wh.lastTestAt = new Date().toISOString();
+          wh.lastTestStatus = ok ? 'passed' : 'failed';
+          wh.lastTestHttpStatus = livePostRes.status;
+          wh.lastTestLatencyMs = latencyMs;
+          wh.lastTestError = ok ? null : `HTTP ${livePostRes.status}`;
+          results.push({
+            id: wh.id,
+            name: wh.name,
+            direction: wh.direction,
+            isVariant: Boolean(wh.parentWebhookId),
+            ok,
+            skipped: false,
+            httpStatus: livePostRes.status,
+            latencyMs,
+            ...(wh.lastTestError ? { error: wh.lastTestError } : {}),
+          });
+        } catch (err) {
+          const latencyMs = Date.now() - startedAt;
+          const msg = err instanceof Error ? err.message : 'Erro de ligação local';
+          wh.lastTestAt = new Date().toISOString();
+          wh.lastTestStatus = 'failed';
+          wh.lastTestHttpStatus = 0;
+          wh.lastTestLatencyMs = latencyMs;
+          wh.lastTestError = msg;
+          results.push({
+            id: wh.id,
+            name: wh.name,
+            direction: wh.direction,
+            isVariant: Boolean(wh.parentWebhookId),
+            ok: false,
+            skipped: false,
+            httpStatus: 0,
+            latencyMs,
+            error: msg,
+          });
+        }
+      }
+    }
+
+    store.save();
+    await store.flush();
+
+    res.json({
+      total: results.length,
+      passed: results.filter((r) => r.ok && !r.skipped).length,
+      failed: results.filter((r) => !r.ok && !r.skipped).length,
+      skipped: results.filter((r) => r.skipped).length,
+      results,
     });
   });
 
@@ -1653,13 +2398,22 @@ export function registerWorkspaceRoutes(app: Express): void {
         explicitWebhookId: wh.id,
         publicOrigin: origin,
       });
+      const firstDelivery = result.deliveries[0];
+      const accepted = firstDelivery?.status === 'delivered';
+      wh.lastTestAt = new Date().toISOString();
+      wh.lastTestStatus = accepted ? 'passed' : 'failed';
+      wh.lastTestHttpStatus = firstDelivery?.httpStatus ?? 0;
+      wh.lastTestLatencyMs = firstDelivery?.latencyMs ?? 0;
+      wh.lastTestError = accepted ? null : firstDelivery?.errorMessage ?? 'Falha na entrega de teste';
+      store.save();
+      await store.flush();
       res.json({
         verifiedUrl: wh.targetUrl,
         securityCheck: {
           authType: wh.authType,
           dnsValidated: true,
-          signedRequestAccepted: result.deliveries[0]?.status === 'delivered',
-          signedStatus: result.deliveries[0]?.httpStatus ?? 0,
+          signedRequestAccepted: accepted,
+          signedStatus: firstDelivery?.httpStatus ?? 0,
         },
         result,
       });
@@ -1749,6 +2503,14 @@ export function registerWorkspaceRoutes(app: Express): void {
       (d) => d.ownerId === user.id && d.idempotencyKey === (postJson.idempotencyKey || idempotencyKey)
     );
 
+    wh.lastTestAt = new Date().toISOString();
+    wh.lastTestStatus = signedAccepted ? 'passed' : 'failed';
+    wh.lastTestHttpStatus = livePostRes.status;
+    wh.lastTestLatencyMs = latencyMs;
+    wh.lastTestError = signedAccepted ? null : `HTTP ${livePostRes.status}`;
+    store.save();
+    await store.flush();
+
     res.json({
       verifiedUrl: verifiedLiveUrl,
       securityCheck: {
@@ -1809,6 +2571,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       sourceWebhookId: wh.id,
       publicOrigin: origin,
     });
+    await store.flush();
     res.json({
       received: true,
       eventName,
@@ -1826,8 +2589,11 @@ export function registerWorkspaceRoutes(app: Express): void {
       return;
     }
     const [removed] = store.state.webhooks.splice(idx, 1);
-    const removedVariants = store.state.webhooks.filter((w) => w.parentWebhookId === removed.id).length;
+    store.markDeleted('webhooks', removed.id);
+    const variantIds = store.state.webhooks.filter((w) => w.parentWebhookId === removed.id).map((w) => w.id);
+    const removedVariants = variantIds.length;
     if (removedVariants > 0) {
+      for (const vid of variantIds) store.markDeleted('webhooks', vid);
       store.state.webhooks = store.state.webhooks.filter((w) => w.parentWebhookId !== removed.id);
     }
     store.addAudit({
@@ -1852,7 +2618,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     res.json({ events });
   });
 
-  app.post('/api/events', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.post('/api/events', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const eventName = String(req.body?.eventName ?? '').trim().toLowerCase();
     const category = String(req.body?.category ?? 'Personalizado').trim().slice(0, 60);
@@ -1891,10 +2657,11 @@ export function registerWorkspaceRoutes(app: Express): void {
     };
     store.state.eventDefinitions.push(def);
     store.save();
+    await store.flush();
     res.status(201).json({ event: def });
   });
 
-  app.delete('/api/events/:id', verifyCsrf, requireUserAuth, (req: AuthedRequest, res) => {
+  app.delete('/api/events/:id', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const idx = store.state.eventDefinitions.findIndex(
       (e) => e.id === req.params.id && !e.isSystem && e.ownerId === user.id
@@ -1903,8 +2670,10 @@ export function registerWorkspaceRoutes(app: Express): void {
       res.status(404).json({ error: 'Evento personalizado não encontrado.' });
       return;
     }
-    store.state.eventDefinitions.splice(idx, 1);
+    const [removed] = store.state.eventDefinitions.splice(idx, 1);
+    store.markDeleted('eventDefinitions', removed.id);
     store.save();
+    await store.flush();
     res.json({ ok: true });
   });
 
@@ -1936,6 +2705,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       sourceId: user.id,
       idempotencyKey,
     });
+    await store.flush();
     res.json({ result });
   });
 
@@ -2003,6 +2773,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       res.status(400).json({ error: result.error });
       return;
     }
+    await store.flush();
     res.json({ delivery: result.delivery });
   });
 
@@ -2036,6 +2807,7 @@ export function registerWorkspaceRoutes(app: Express): void {
       sourceId: delivery.id,
       explicitWebhookId: targetWebhookId,
     });
+    await store.flush();
     res.json({
       forwardedCount: result.matchedWebhooks,
       deliveries: result.deliveries,

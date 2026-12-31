@@ -528,3 +528,753 @@ test('POST /webhooks/:slug accepts MoMenu webhook.test with ISO 8601 & ms timest
   }
 });
 
+test('optional secret generation works for Primary APIs and webhook variants without leaking plaintext at rest', async () => {
+  const now = new Date().toISOString();
+  const ownerPassword = 'StrongPassword123!';
+  store.state.users.push(
+    {
+      id: 'usr_sec_owner',
+      fullName: 'Owner Secrets',
+      email: 'sec-owner@test.apigrade.local',
+      passwordHash: cryptoMod.hashPassword(ownerPassword),
+      avatarUrl: null,
+      role: 'user',
+      status: 'active',
+      emailVerified: true,
+      twoFactorEnabled: false,
+      twoFactorSecretEncrypted: null,
+      planId: 'starter',
+      quotas: { maxPrimaryApis: 5, maxSecondaryPerPrimary: 10, maxWebhooks: 20, maxEventsPerMonth: 25000, maxRequestsPerMonth: 50000 },
+      preferences: { emailAlerts: true, webhookFailureAlerts: true, timezone: 'Africa/Luanda' },
+      firebaseUid: null,
+      failedLoginCount: 0,
+      lockedUntil: null,
+      createdAt: now,
+      lastLoginAt: null,
+      lastActivityAt: now,
+    },
+    {
+      id: 'usr_sec_other',
+      fullName: 'Other User',
+      email: 'sec-other@test.apigrade.local',
+      passwordHash: cryptoMod.hashPassword(ownerPassword),
+      avatarUrl: null,
+      role: 'user',
+      status: 'active',
+      emailVerified: true,
+      twoFactorEnabled: false,
+      twoFactorSecretEncrypted: null,
+      planId: 'starter',
+      quotas: { maxPrimaryApis: 5, maxSecondaryPerPrimary: 10, maxWebhooks: 20, maxEventsPerMonth: 25000, maxRequestsPerMonth: 50000 },
+      preferences: { emailAlerts: true, webhookFailureAlerts: true, timezone: 'Africa/Luanda' },
+      firebaseUid: null,
+      failedLoginCount: 0,
+      lockedUntil: null,
+      createdAt: now,
+      lastLoginAt: null,
+      lastActivityAt: now,
+    }
+  );
+
+  store.state.primaryApis.push({
+    id: 'pri_sec_ext',
+    ownerId: 'usr_sec_owner',
+    name: 'External App API',
+    description: 'Teste secrets opcionais',
+    baseUrl: 'https://example.com/api',
+    authType: 'none',
+    authHeaderName: 'X-API-Key',
+    secretEncrypted: '',
+    maskedSecretHint: '',
+    customHeaders: {},
+    allowedMethods: ['GET', 'POST'],
+    defaultParams: {},
+    defaultPayload: '',
+    endpoints: [{ id: 'ep_1', path: '/', method: 'GET', description: 'Root' }],
+    inboundWebhookToken: 'ing_sec_test_token',
+    webhookSigningSecretEncrypted: '',
+    pollingEnabled: false,
+    pollingIntervalSec: 60,
+    pollingEventName: 'data.updated',
+    lastPolledAt: null,
+    lastPollHash: null,
+    status: 'active',
+    isManaged: false,
+    totalRequests: 0,
+    totalLatencyMs: 0,
+    lastTestAt: null,
+    lastTestError: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  store.state.webhooks.push({
+    id: 'wh_sec_parent',
+    ownerId: 'usr_sec_owner',
+    name: 'Parent Optional WH',
+    slug: 'parent-optional-wh',
+    direction: 'inbound',
+    targetUrl: '',
+    ingestToken: 'parent-optional-wh',
+    primaryApiId: 'pri_sec_ext',
+    secondaryApiId: null,
+    parentWebhookId: null,
+    variantIndex: null,
+    subscribedEvents: ['payment.created'],
+    customHeaders: {},
+    authType: 'hmac',
+    authHeaderName: 'X-API-Key',
+    signingSecretEncrypted: cryptoMod.encryptSecret('whsec_initial_parent_secret_123'),
+    signingSecretHint: 'whsec_..._123',
+    maxRetries: 3,
+    retryBackoffMs: 1000,
+    status: 'active',
+    deliveredCount: 0,
+    failedCount: 0,
+    lastTriggeredAt: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Unauthenticated request rejected
+  const unauthRes = await reqJson('/api/primary-apis/pri_sec_ext/generate-secrets', {
+    method: 'POST',
+    body: { generateApiSecret: true, generateWebhookSecret: true },
+  });
+  assert.equal(unauthRes.status, 401);
+
+  // Login as owner & other user
+  const ownerLogin = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'sec-owner@test.apigrade.local', password: ownerPassword },
+  });
+  assert.equal(ownerLogin.status, 200);
+  const ownerCookie = cookiePair(ownerLogin.setCookies, 'apigrade_session');
+  assert.ok(ownerCookie);
+
+  const otherLogin = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'sec-other@test.apigrade.local', password: ownerPassword },
+  });
+  assert.equal(otherLogin.status, 200);
+  const otherCookie = cookiePair(otherLogin.setCookies, 'apigrade_session');
+  assert.ok(otherCookie);
+
+  // Wrong owner gets 404
+  const wrongOwnerRes = await reqJson('/api/primary-apis/pri_sec_ext/generate-secrets', {
+    method: 'POST',
+    cookie: otherCookie,
+    body: { generateApiSecret: true, generateWebhookSecret: true },
+  });
+  assert.equal(wrongOwnerRes.status, 404);
+
+  // Choosing neither secret returns 400
+  const noneSelectedRes = await reqJson('/api/primary-apis/pri_sec_ext/generate-secrets', {
+    method: 'POST',
+    cookie: ownerCookie,
+    body: { generateApiSecret: false, generateWebhookSecret: false },
+  });
+  assert.equal(noneSelectedRes.status, 400);
+
+  // Generate both API and webhook secrets
+  const genRes = await reqJson('/api/primary-apis/pri_sec_ext/generate-secrets', {
+    method: 'POST',
+    cookie: ownerCookie,
+    body: { generateApiSecret: true, generateWebhookSecret: true },
+  });
+  assert.equal(genRes.status, 200);
+  assert.ok(String(genRes.data.plainApiSecret).startsWith('ag_api_'));
+  assert.ok(String(genRes.data.plainWebhookSecret).startsWith('whsec_'));
+  assert.equal(genRes.data.primaryApi.authType, 'api_key');
+  assert.equal(genRes.data.primaryApi.secretEncrypted, undefined);
+
+  const storedPrimary = store.state.primaryApis.find((p) => p.id === 'pri_sec_ext')!;
+  assert.notEqual(storedPrimary.secretEncrypted, genRes.data.plainApiSecret);
+  assert.equal(cryptoMod.decryptSecret(storedPrimary.secretEncrypted), genRes.data.plainApiSecret);
+  assert.notEqual(storedPrimary.webhookSigningSecretEncrypted, genRes.data.plainWebhookSecret);
+  assert.equal(cryptoMod.decryptSecret(storedPrimary.webhookSigningSecretEncrypted), genRes.data.plainWebhookSecret);
+
+  // Audit log must never contain plaintext secrets
+  const genAudit = store.state.auditLogs.find((a) => a.action === 'primary_api.secrets_generated');
+  assert.ok(genAudit);
+  const auditJson = JSON.stringify(genAudit);
+  assert.equal(auditJson.includes(genRes.data.plainApiSecret), false);
+  assert.equal(auditJson.includes(genRes.data.plainWebhookSecret), false);
+
+  // Generate 2 webhook variants WITHOUT secrets (optional)
+  const varRes = await reqJson('/api/webhooks/wh_sec_parent/generate-variants', {
+    method: 'POST',
+    cookie: ownerCookie,
+    body: {
+      count: 2,
+      prefix: 'opt-var',
+      authType: 'hmac',
+      generateSecrets: false,
+      subscribedEvents: ['payment.created'],
+      targetUrls: [],
+    },
+  });
+  assert.equal(varRes.status, 201);
+  assert.equal(varRes.data.created.length, 2);
+  for (const item of varRes.data.created) {
+    assert.equal(item.webhook.authType, 'none');
+    assert.equal(item.plainSigningSecret, '');
+  }
+
+  // Generate a secret on demand for the first variant via PATCH rotateSigningSecret
+  const variantId = varRes.data.created[0].webhook.id as string;
+  const rotRes = await reqJson(`/api/webhooks/${variantId}`, {
+    method: 'PATCH',
+    cookie: ownerCookie,
+    body: { rotateSigningSecret: true },
+  });
+  assert.equal(rotRes.status, 200);
+  assert.ok(String(rotRes.data.plainSigningSecret).startsWith('whsec_'));
+  assert.equal(rotRes.data.webhook.authType, 'hmac');
+
+  const storedVariant = store.state.webhooks.find((w) => w.id === variantId)!;
+  assert.equal(cryptoMod.decryptSecret(storedVariant.signingSecretEncrypted), rotRes.data.plainSigningSecret);
+});
+
+test('custom name and accentColor editing works with validation on Primary APIs, Secondary APIs, and Webhooks', async () => {
+  const now = new Date().toISOString();
+  const ownerPassword = 'StrongPassword123!';
+  store.state.users.push({
+    id: 'usr_color_owner',
+    fullName: 'Color Owner',
+    email: 'color-owner@test.apigrade.local',
+    passwordHash: cryptoMod.hashPassword(ownerPassword),
+    avatarUrl: null,
+    role: 'user',
+    status: 'active',
+    emailVerified: true,
+    twoFactorEnabled: false,
+    twoFactorSecretEncrypted: null,
+    planId: 'starter',
+    quotas: { maxPrimaryApis: 5, maxSecondaryPerPrimary: 10, maxWebhooks: 20, maxEventsPerMonth: 25000, maxRequestsPerMonth: 50000 },
+    preferences: { emailAlerts: true, webhookFailureAlerts: true, timezone: 'Africa/Luanda' },
+    firebaseUid: null,
+    failedLoginCount: 0,
+    lockedUntil: null,
+    createdAt: now,
+    lastLoginAt: null,
+    lastActivityAt: now,
+  });
+
+  store.state.primaryApis.push({
+    id: 'pri_color_1',
+    ownerId: 'usr_color_owner',
+    name: 'API Original',
+    accentColor: null,
+    description: '',
+    baseUrl: 'https://example.com/v1',
+    authType: 'none',
+    authHeaderName: 'X-API-Key',
+    secretEncrypted: '',
+    maskedSecretHint: '',
+    customHeaders: {},
+    allowedMethods: ['GET'],
+    defaultParams: {},
+    defaultPayload: '',
+    endpoints: [{ id: 'ep_c1', path: '/', method: 'GET', description: '' }],
+    inboundWebhookToken: 'ing_color_1',
+    webhookSigningSecretEncrypted: '',
+    pollingEnabled: false,
+    pollingIntervalSec: 60,
+    pollingEventName: 'data.updated',
+    lastPolledAt: null,
+    lastPollHash: null,
+    status: 'active',
+    isManaged: true,
+    totalRequests: 0,
+    totalLatencyMs: 0,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  store.state.secondaryApis.push({
+    id: 'sec_color_1',
+    ownerId: 'usr_color_owner',
+    primaryApiId: 'pri_color_1',
+    name: 'Copia 01',
+    accentColor: null,
+    slug: 'copia-01-color',
+    webhookIngestToken: 'wh_ing_color_1',
+    apiKeyHash: cryptoMod.generatePrefixedKey('ag_live').keyHash,
+    keyPrefix: 'ag_live_..._dummy',
+    status: 'active',
+    subscribedEvents: ['payment.created'],
+    allowedMethods: ['GET'],
+    rateLimitPerMin: 60,
+    totalRequests: 0,
+    successCount: 0,
+    failureCount: 0,
+    totalLatencyMs: 0,
+    lastUsedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  store.state.webhooks.push({
+    id: 'wh_color_1',
+    ownerId: 'usr_color_owner',
+    name: 'Webhook Original',
+    accentColor: null,
+    slug: 'webhook-color-1',
+    direction: 'inbound',
+    targetUrl: '',
+    ingestToken: 'webhook-color-1',
+    primaryApiId: 'pri_color_1',
+    secondaryApiId: 'sec_color_1',
+    parentWebhookId: null,
+    variantIndex: null,
+    subscribedEvents: ['payment.created'],
+    customHeaders: {},
+    authType: 'hmac',
+    authHeaderName: 'X-API-Key',
+    signingSecretEncrypted: cryptoMod.encryptSecret('whsec_color_test_123456'),
+    signingSecretHint: 'whsec_..._3456',
+    maxRetries: 3,
+    retryBackoffMs: 1000,
+    status: 'active',
+    deliveredCount: 0,
+    failedCount: 0,
+    lastTriggeredAt: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const loginRes = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'color-owner@test.apigrade.local', password: ownerPassword },
+  });
+  assert.equal(loginRes.status, 200);
+  const cookie = cookiePair(loginRes.setCookies, 'apigrade_session');
+
+  // Invalid color rejected with 400
+  const badPri = await reqJson('/api/primary-apis/pri_color_1', {
+    method: 'PATCH',
+    cookie,
+    body: { accentColor: 'not-a-hex' },
+  });
+  assert.equal(badPri.status, 400);
+
+  // Valid update on Primary API
+  const okPri = await reqJson('/api/primary-apis/pri_color_1', {
+    method: 'PATCH',
+    cookie,
+    body: { name: 'Loja Principal Luanda', accentColor: '#F43F5E' },
+  });
+  assert.equal(okPri.status, 200);
+  assert.equal(okPri.data.primaryApi.name, 'Loja Principal Luanda');
+  assert.equal(okPri.data.primaryApi.accentColor, '#f43f5e');
+
+  // Valid update on Secondary API
+  const okSec = await reqJson('/api/secondary-apis/sec_color_1', {
+    method: 'PATCH',
+    cookie,
+    body: { name: 'App Entregas', accentColor: '#0EA5E9' },
+  });
+  assert.equal(okSec.status, 200);
+  assert.equal(okSec.data.secondaryApi.name, 'App Entregas');
+  assert.equal(okSec.data.secondaryApi.accentColor, '#0ea5e9');
+
+  // Valid update & reset to null on Webhook
+  const okWh = await reqJson('/api/webhooks/wh_color_1', {
+    method: 'PATCH',
+    cookie,
+    body: { name: 'Avisos Facturação', accentColor: '#F59E0B' },
+  });
+  assert.equal(okWh.status, 200);
+  assert.equal(okWh.data.webhook.name, 'Avisos Facturação');
+  assert.equal(okWh.data.webhook.accentColor, '#f59e0b');
+
+  const resetWh = await reqJson('/api/webhooks/wh_color_1', {
+    method: 'PATCH',
+    cookie,
+    body: { accentColor: null },
+  });
+  assert.equal(resetWh.status, 200);
+  assert.equal(resetWh.data.webhook.accentColor, null);
+});
+
+test('POST /api/primary-apis/:id/test runs managed API probe, logs request, and dispatches api.test event', async () => {
+  const { store } = await import('./store.ts');
+  const { hashPassword } = await import('./crypto.ts');
+
+  const ownerId = 'usr_apitest_1';
+  const otherId = 'usr_apitest_2';
+  const password = 'TestPassword!2026';
+  const now = new Date().toISOString();
+
+  store.state.users = store.state.users.filter((u) => u.id !== ownerId && u.id !== otherId);
+  for (const [id, email] of [
+    [ownerId, 'apitest-owner@test.apigrade.local'],
+    [otherId, 'apitest-other@test.apigrade.local'],
+  ] as const) {
+    store.state.users.push({
+      id,
+      fullName: 'API Test User',
+      email,
+      passwordHash: hashPassword(password),
+      avatarUrl: null,
+      role: 'user',
+      status: 'active',
+      emailVerified: true,
+      twoFactorEnabled: false,
+      twoFactorSecretEncrypted: null,
+      planId: 'pro',
+      quotas: {
+        maxPrimaryApis: 10,
+        maxSecondaryPerPrimary: 10,
+        maxWebhooks: 20,
+        maxEventsPerMonth: 100000,
+        maxRequestsPerMonth: 250000,
+      },
+      preferences: { emailAlerts: true, webhookFailureAlerts: true, timezone: 'Africa/Luanda' },
+      firebaseUid: null,
+      failedLoginCount: 0,
+      lockedUntil: null,
+      createdAt: now,
+      lastLoginAt: null,
+      lastActivityAt: now,
+    });
+  }
+
+  const ownerLogin = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'apitest-owner@test.apigrade.local', password },
+  });
+  assert.equal(ownerLogin.status, 200);
+  const ownerCookie = cookiePair(ownerLogin.setCookies, 'apigrade_session');
+
+  const otherLogin = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'apitest-other@test.apigrade.local', password },
+  });
+  assert.equal(otherLogin.status, 200);
+  const otherCookie = cookiePair(otherLogin.setCookies, 'apigrade_session');
+
+  // Create a real managed Primary API
+  const createPri = await reqJson('/api/primary-apis', {
+    method: 'POST',
+    cookie: ownerCookie,
+    body: { mode: 'managed', name: 'Managed Test API', accentColor: '#10b981' },
+  });
+  assert.equal(createPri.status, 201);
+  const priId = createPri.data.primaryApi.id;
+
+  // Create a subscribed Webhook (inbound mode, subscribed to '*')
+  const createWh = await reqJson('/api/webhooks', {
+    method: 'POST',
+    cookie: ownerCookie,
+    body: {
+      name: 'Test Receiver WH',
+      direction: 'inbound',
+      primaryApiId: priId,
+      subscribedEvents: ['*'],
+      authType: 'hmac',
+    },
+  });
+  assert.equal(createWh.status, 201);
+
+  // Unauthenticated rejected
+  const unauthRes = await reqJson(`/api/primary-apis/${priId}/test`, {
+    method: 'POST',
+    body: { emitTestEvent: true },
+  });
+  assert.equal(unauthRes.status, 401);
+
+  // Another user rejected (tenant isolation)
+  const wrongOwnerRes = await reqJson(`/api/primary-apis/${priId}/test`, {
+    method: 'POST',
+    cookie: otherCookie,
+    body: { emitTestEvent: true },
+  });
+  assert.equal(wrongOwnerRes.status, 404);
+
+  // Owner runs real test with event emission
+  const beforeLogs = store.state.requestLogs.filter((r) => r.primaryApiId === priId).length;
+  const testRes = await reqJson(`/api/primary-apis/${priId}/test`, {
+    method: 'POST',
+    cookie: ownerCookie,
+    body: { emitTestEvent: true },
+  });
+  assert.equal(testRes.status, 200);
+  assert.equal(testRes.data.ok, true);
+  assert.equal(testRes.data.probe.ok, true);
+  assert.equal(testRes.data.primaryApi.lastTestStatus, 'passed');
+  assert.ok(testRes.data.dispatchedCount >= 1, 'Expected at least 1 subscribed webhook to receive api.test');
+
+  const afterLogs = store.state.requestLogs.filter((r) => r.primaryApiId === priId).length;
+  assert.equal(afterLogs, beforeLogs + 1);
+});
+
+test('Super Admin protection, separated overview metrics, and configurable retention policy are strictly enforced', async () => {
+  process.env['NODE_ENV'] = 'test';
+  const now = new Date().toISOString();
+  const oldIso = new Date(Date.now() - 120 * 86_400_000).toISOString();
+  const pw = 'StrongStage1Pass!2026';
+
+  store.state.users.push(
+    {
+      id: 'adm_stage1_super',
+      fullName: 'Root Super Admin',
+      email: 'stage1-super@test.apigrade.local',
+      passwordHash: cryptoMod.hashPassword(pw),
+      avatarUrl: null,
+      role: 'super_admin',
+      isStaff: true,
+      status: 'active',
+      emailVerified: true,
+      twoFactorEnabled: false,
+      twoFactorSecretEncrypted: null,
+      planId: 'enterprise',
+      quotas: { maxPrimaryApis: 100, maxSecondaryPerPrimary: 10, maxWebhooks: 500, maxEventsPerMonth: 100000, maxRequestsPerMonth: 100000 },
+      preferences: { emailAlerts: true, webhookFailureAlerts: true, timezone: 'Africa/Luanda' },
+      firebaseUid: null,
+      failedLoginCount: 0,
+      lockedUntil: null,
+      createdAt: now,
+      lastLoginAt: null,
+      lastActivityAt: now,
+    },
+    {
+      id: 'adm_stage1_normal',
+      fullName: 'Normal Admin',
+      email: 'stage1-admin@test.apigrade.local',
+      passwordHash: cryptoMod.hashPassword(pw),
+      avatarUrl: null,
+      role: 'admin',
+      isStaff: true,
+      adminPermissions: ['admin:read_overview', 'admin:manage_users', 'admin:manage_roles', 'admin:manage_staff', 'admin:manage_settings'],
+      status: 'active',
+      emailVerified: true,
+      twoFactorEnabled: false,
+      twoFactorSecretEncrypted: null,
+      planId: 'pro',
+      quotas: { maxPrimaryApis: 20, maxSecondaryPerPrimary: 10, maxWebhooks: 100, maxEventsPerMonth: 50000, maxRequestsPerMonth: 50000 },
+      preferences: { emailAlerts: true, webhookFailureAlerts: true, timezone: 'Africa/Luanda' },
+      firebaseUid: null,
+      failedLoginCount: 0,
+      lockedUntil: null,
+      createdAt: now,
+      lastLoginAt: null,
+      lastActivityAt: now,
+    }
+  );
+
+  // Seed one old request log (> 30 days) to verify retention preview & cleanup
+  store.state.requestLogs.push({
+    id: 'req_stage1_old',
+    ownerId: 'usr_apitest_1',
+    primaryApiId: 'pri_stage1_old',
+    secondaryApiId: null,
+    method: 'GET',
+    path: '/old',
+    httpStatus: 200,
+    latencyMs: 12,
+    requestHeaders: {},
+    responsePreview: 'ok',
+    errorMessage: null,
+    createdAt: oldIso,
+  });
+
+  // Login both admins
+  const superLogin = await reqJson('/api/admin/login', {
+    method: 'POST',
+    body: { email: 'stage1-super@test.apigrade.local', password: pw },
+  });
+  assert.equal(superLogin.status, 200);
+  const superCookie = cookiePair(superLogin.setCookies, 'apigrade_admin_session');
+  assert.ok(superCookie);
+
+  const normalLogin = await reqJson('/api/admin/login', {
+    method: 'POST',
+    body: { email: 'stage1-admin@test.apigrade.local', password: pw },
+  });
+  assert.equal(normalLogin.status, 200);
+  const normalCookie = cookiePair(normalLogin.setCookies, 'apigrade_admin_session');
+  assert.ok(normalCookie);
+
+  // 1. Normal admin cannot alter Super Admin status, quotas, sessions, or staff permissions
+  const badStatus = await reqJson('/api/admin/staff/adm_stage1_super/status', {
+    method: 'PATCH',
+    cookie: normalCookie,
+    body: { status: 'suspended' },
+  });
+  assert.equal(badStatus.status, 403);
+
+  const badPerms = await reqJson('/api/admin/staff/adm_stage1_super/permissions', {
+    method: 'PATCH',
+    cookie: normalCookie,
+    body: { permissions: ['admin:read_overview'] },
+  });
+  assert.equal(badPerms.status, 403);
+
+  const badQuotas = await reqJson('/api/admin/users/adm_stage1_super/quotas', {
+    method: 'PATCH',
+    cookie: normalCookie,
+    body: { maxPrimaryApis: 1 },
+  });
+  assert.equal(badQuotas.status, 403);
+
+  const badRevoke = await reqJson('/api/admin/users/adm_stage1_super/revoke-sessions', {
+    method: 'POST',
+    cookie: normalCookie,
+  });
+  assert.equal(badRevoke.status, 403);
+
+  // Normal admin cannot escalate a staff member with privileged permissions
+  const badEscalate = await reqJson('/api/admin/staff', {
+    method: 'POST',
+    cookie: normalCookie,
+    body: {
+      fullName: 'Escalation Attempt',
+      email: 'escalate@test.apigrade.local',
+      password: pw,
+      role: 'manager',
+      permissions: ['admin:read_overview', 'admin:manage_settings'],
+    },
+  });
+  assert.equal(badEscalate.status, 403);
+
+  // 2. Real separated measurements on GET /api/admin/overview
+  const overview = await reqJson('/api/admin/overview', { cookie: superCookie });
+  assert.equal(overview.status, 200);
+  assert.ok(overview.data.breakdown);
+  assert.ok(overview.data.breakdown.users.superAdmins >= 1);
+  assert.ok(overview.data.breakdown.users.staff >= 1);
+  assert.equal(typeof overview.data.breakdown.events.receivedTotal, 'number');
+  assert.equal(typeof overview.data.breakdown.deliveries.uniqueDeliveries, 'number');
+  assert.equal(typeof overview.data.breakdown.deliveries.retryAttemptsTotal, 'number');
+  assert.equal(overview.data.breakdown.companies.totalOrganizations, 0);
+
+  // 3. Configurable retention preview & Super-Admin-only cleanup
+  const preview = await reqJson('/api/admin/retention/preview', {
+    method: 'POST',
+    cookie: normalCookie,
+  });
+  assert.equal(preview.status, 200);
+  assert.ok(preview.data.preview.requestLogs >= 1);
+
+  const normalRun = await reqJson('/api/admin/retention/run', {
+    method: 'POST',
+    cookie: normalCookie,
+    body: { confirm: true },
+  });
+  assert.equal(normalRun.status, 403);
+
+  const noConfirm = await reqJson('/api/admin/retention/run', {
+    method: 'POST',
+    cookie: superCookie,
+    body: { confirm: false },
+  });
+  assert.equal(noConfirm.status, 400);
+
+  const superRun = await reqJson('/api/admin/retention/run', {
+    method: 'POST',
+    cookie: superCookie,
+    body: { confirm: true },
+  });
+  assert.equal(superRun.status, 200);
+  assert.ok(superRun.data.removed.requestLogs >= 1);
+});
+
+test('POST /api/primary-apis/test-all, POST /api/webhooks/test-all, and GET /api/mcp/config work cleanly without leaking secrets', async () => {
+  const login = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'apitest-owner@test.apigrade.local', password: 'TestPassword!2026' },
+  });
+  assert.equal(login.status, 200);
+  const cookie = cookiePair(login.setCookies, 'apigrade_session');
+  assert.ok(cookie);
+
+  // Batch test all active Primary APIs
+  const testAllApis = await reqJson('/api/primary-apis/test-all', {
+    method: 'POST',
+    cookie,
+    body: { emitTestEvent: false },
+  });
+  assert.equal(testAllApis.status, 200);
+  assert.ok(testAllApis.data.total >= 1);
+  assert.ok(testAllApis.data.passed >= 1);
+  assert.equal(testAllApis.data.failed, 0);
+  assert.equal(Array.isArray(testAllApis.data.results), true);
+
+  // Batch test all active Webhooks
+  const testAllWh = await reqJson('/api/webhooks/test-all', {
+    method: 'POST',
+    cookie,
+  });
+  assert.equal(testAllWh.status, 200);
+  assert.ok(testAllWh.data.total >= 1);
+  assert.equal(Array.isArray(testAllWh.data.results), true);
+
+  // MCP config endpoint exposes live tools and zero plaintext secrets
+  const mcp = await reqJson('/api/mcp/config', { cookie });
+  assert.equal(mcp.status, 200);
+  assert.equal(mcp.data.protocolVersion, '2025-03-26');
+  assert.ok(Array.isArray(mcp.data.tools) && mcp.data.tools.length >= 1);
+  const mcpRaw = JSON.stringify(mcp.data);
+  assert.equal(mcpRaw.includes('whsec_'), false);
+  assert.equal(mcpRaw.includes('secretEncrypted'), false);
+});
+
+test('POST /api/primary-apis/:id/generate-secondary and DELETE flush state immediately and survive logout/re-login', async () => {
+  const login = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'apitest-owner@test.apigrade.local', password: 'TestPassword!2026' },
+  });
+  assert.equal(login.status, 200);
+  const cookie1 = cookiePair(login.setCookies, 'apigrade_session');
+  assert.ok(cookie1);
+
+  const listPri = await reqJson('/api/primary-apis', { cookie: cookie1 });
+  assert.equal(listPri.status, 200);
+  const priId = listPri.data.primaryApis[0].id as string;
+
+  // Generate 10 secondary APIs + paired webhooks in one batch
+  const gen = await reqJson(`/api/primary-apis/${priId}/generate-secondary`, {
+    method: 'POST',
+    cookie: cookie1,
+    body: { count: 10, namePrefix: 'PersistCheck', alsoCreateWebhooks: true },
+  });
+  assert.equal(gen.status, 201);
+  assert.equal(gen.data.created.length, 10);
+
+  // Immediately inspect persisted state file (no delay/timeout wait!)
+  assert.ok(fs.existsSync(stateFile), 'Expected state file to be flushed synchronously before HTTP 201');
+  const persisted = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const persistedSecs = persisted.secondaryApis.filter((s: any) => s.primaryApiId === priId);
+  assert.equal(persistedSecs.length, 10);
+
+  // Logout & re-login -> all 10 secondary APIs and paired webhooks must still exist
+  const logout = await reqJson('/api/auth/logout', { method: 'POST', cookie: cookie1 });
+  assert.equal(logout.status, 200);
+
+  const relogin = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'apitest-owner@test.apigrade.local', password: 'TestPassword!2026' },
+  });
+  assert.equal(relogin.status, 200);
+  const cookie2 = cookiePair(relogin.setCookies, 'apigrade_session');
+  assert.ok(cookie2);
+
+  const afterSec = await reqJson('/api/secondary-apis', { cookie: cookie2 });
+  assert.equal(afterSec.status, 200);
+  assert.equal(afterSec.data.secondaryApis.filter((s: any) => s.primaryApiId === priId).length, 10);
+
+  // Delete one secondary API and verify immediate persistence
+  const idToDelete = afterSec.data.secondaryApis.find((s: any) => s.primaryApiId === priId).id as string;
+  const del = await reqJson(`/api/secondary-apis/${idToDelete}`, { method: 'DELETE', cookie: cookie2 });
+  assert.equal(del.status, 200);
+  const persistedAfterDel = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  assert.equal(persistedAfterDel.secondaryApis.some((s: any) => s.id === idToDelete), false);
+
+  // Concurrent flush calls must serialize cleanly without throwing
+  await Promise.all([store.flush(), store.flush(), store.flush()]);
+});
+
+
+

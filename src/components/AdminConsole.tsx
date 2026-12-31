@@ -574,8 +574,19 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
   });
   const [overview, setOverview] = useState<{
     stats: Record<string, number>;
+    breakdown?: {
+      users: { totalAccounts: number; customers: number; staff: number; superAdmins: number; activeAccounts: number; onlineLast15m: number };
+      companies: { totalOrganizations: number; note: string };
+      events: { receivedTotal: number; receivedAccepted: number; receivedDeduplicated: number; receivedRejected: number };
+      deliveries: { uniqueDeliveries: number; deliveredOk: number; failedDeliveries: number; deadLetters: number; retryAttemptsTotal: number; pendingRetryJobs: number };
+      apis: { primaryManaged: number; primaryExternal: number; secondaryCopies: number; webhooksPrincipal: number; webhooksVariants: number; proxyRequests: number };
+      storageRows: { requestLogs: number; deliveryLogs: number; inboundAttempts: number; notifications: number; pageViews: number; auditLogs: number };
+      retentionPreview: { requestLogs: number; deliveryLogs: number; inboundAttempts: number; notifications: number; pageViews: number; auditLogs: number; totalRemovable: number };
+    };
     suspiciousLogins: Array<{ id: string; email: string; ipAddress: string; reason: string; createdAt: string }>;
   } | null>(null);
+  const [retentionBusy, setRetentionBusy] = useState(false);
+  const [retentionReport, setRetentionReport] = useState<{ total: number; detail: string } | null>(null);
   const [users, setUsers] = useState<
     Array<UserPublic & { usage: { primaryApis: number; secondaryApis: number; webhooks: number; requests: number } }>
   >([]);
@@ -870,6 +881,56 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
                 <div className="text-xs text-slate-500">{overview.stats.openSupportTickets} tickets abertos</div>
               </div>
             </div>
+
+            {overview.breakdown && (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Medição Real Separada (sem misturar tentativas nem dados fictícios)
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Cada categoria é medida de forma independente para estatísticas exactas e facturação justa.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+                  <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                    <div className="font-semibold text-slate-700">Contas & Equipa</div>
+                    <div className="font-mono text-slate-900">Clientes: <strong>{overview.breakdown.users.customers}</strong></div>
+                    <div className="font-mono text-slate-700">Funcionários: {overview.breakdown.users.staff}</div>
+                    <div className="font-mono text-emerald-700">Super Admins: {overview.breakdown.users.superAdmins}</div>
+                    <div className="font-mono text-sky-700">Online (15m): {overview.breakdown.users.onlineLast15m}</div>
+                  </div>
+                  <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                    <div className="font-semibold text-slate-700">Empresas / Org.</div>
+                    <div className="font-mono text-xl font-semibold text-slate-900">{overview.breakdown.companies.totalOrganizations}</div>
+                    <div className="text-[11px] text-slate-500">Contas empresariais reais registadas</div>
+                  </div>
+                  <div className="p-3.5 rounded-lg bg-sky-50/70 border border-sky-200 space-y-1">
+                    <div className="font-semibold text-sky-900">Eventos Recebidos</div>
+                    <div className="font-mono text-sky-950">Total: <strong>{overview.breakdown.events.receivedTotal}</strong></div>
+                    <div className="font-mono text-emerald-700">Aceites: {overview.breakdown.events.receivedAccepted}</div>
+                    <div className="font-mono text-amber-700">Duplicados: {overview.breakdown.events.receivedDeduplicated}</div>
+                    <div className="font-mono text-red-700">Rejeitados: {overview.breakdown.events.receivedRejected}</div>
+                  </div>
+                  <div className="p-3.5 rounded-lg bg-violet-50/70 border border-violet-200 space-y-1">
+                    <div className="font-semibold text-violet-900">Entregas vs Retries</div>
+                    <div className="font-mono text-violet-950">Únicas: <strong>{overview.breakdown.deliveries.uniqueDeliveries}</strong></div>
+                    <div className="font-mono text-emerald-700">Entregues: {overview.breakdown.deliveries.deliveredOk}</div>
+                    <div className="font-mono text-amber-700">Repetições (Retries): {overview.breakdown.deliveries.retryAttemptsTotal}</div>
+                    <div className="font-mono text-red-700">Dead Letter: {overview.breakdown.deliveries.deadLetters}</div>
+                  </div>
+                  <div className="p-3.5 rounded-lg bg-emerald-50/70 border border-emerald-200 space-y-1">
+                    <div className="font-semibold text-emerald-900">APIs & Webhooks</div>
+                    <div className="font-mono text-emerald-950">ApiGrade: <strong>{overview.breakdown.apis.primaryManaged}</strong></div>
+                    <div className="font-mono text-violet-800">Externas: {overview.breakdown.apis.primaryExternal}</div>
+                    <div className="font-mono text-slate-700">Cópias Sec.: {overview.breakdown.apis.secondaryCopies}</div>
+                    <div className="font-mono text-slate-700">WH Princ./Var.: {overview.breakdown.apis.webhooksPrincipal}/{overview.breakdown.apis.webhooksVariants}</div>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {healthStatus && (
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
@@ -1334,9 +1395,150 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
               </label>
             </div>
 
+            <div className="space-y-3 pt-4 border-t border-slate-100">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Política de Retenção &amp; Controlo de Custos</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Configure por quantos dias logs, notificações e métricas ficam guardados no Neon PostgreSQL para evitar custos desnecessários.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label htmlFor="ret-req" className="block font-medium text-slate-700 mb-1">Pedidos HTTP (dias)</label>
+                  <input
+                    id="ret-req"
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={settings.retentionRequestLogsDays ?? 30}
+                    onChange={(e) => setSettings({ ...settings, retentionRequestLogsDays: Number(e.target.value) })}
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ret-del" className="block font-medium text-slate-700 mb-1">Entregas Webhook (dias)</label>
+                  <input
+                    id="ret-del"
+                    type="number"
+                    min={3}
+                    max={365}
+                    value={settings.retentionDeliveryLogsDays ?? 30}
+                    onChange={(e) => setSettings({ ...settings, retentionDeliveryLogsDays: Number(e.target.value) })}
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ret-inb" className="block font-medium text-slate-700 mb-1">Eventos Entrada (dias)</label>
+                  <input
+                    id="ret-inb"
+                    type="number"
+                    min={1}
+                    max={180}
+                    value={settings.retentionInboundAttemptsDays ?? 14}
+                    onChange={(e) => setSettings({ ...settings, retentionInboundAttemptsDays: Number(e.target.value) })}
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ret-notif" className="block font-medium text-slate-700 mb-1">Notificações (dias)</label>
+                  <input
+                    id="ret-notif"
+                    type="number"
+                    min={7}
+                    max={365}
+                    value={settings.retentionNotificationsDays ?? 60}
+                    onChange={(e) => setSettings({ ...settings, retentionNotificationsDays: Number(e.target.value) })}
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ret-pv" className="block font-medium text-slate-700 mb-1">Métricas / Visitas (dias)</label>
+                  <input
+                    id="ret-pv"
+                    type="number"
+                    min={7}
+                    max={730}
+                    value={settings.retentionMetricsDays ?? 90}
+                    onChange={(e) => setSettings({ ...settings, retentionMetricsDays: Number(e.target.value) })}
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ret-aud" className="block font-medium text-slate-700 mb-1">Auditoria (mín. 30 dias)</label>
+                  <input
+                    id="ret-aud"
+                    type="number"
+                    min={30}
+                    max={1095}
+                    value={settings.retentionAuditLogsDays ?? 180}
+                    onChange={(e) => setSettings({ ...settings, retentionAuditLogsDays: Number(e.target.value) })}
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={retentionBusy}
+                  onClick={async () => {
+                    setRetentionBusy(true);
+                    setRetentionReport(null);
+                    try {
+                      const res = await apiRequest<{
+                        preview: { requestLogs: number; deliveryLogs: number; inboundAttempts: number; notifications: number; pageViews: number; auditLogs: number; totalRemovable: number };
+                      }>('/api/admin/retention/preview', { method: 'POST' });
+                      setRetentionReport({
+                        total: res.preview.totalRemovable,
+                        detail: `Elegíveis para limpeza: ${res.preview.requestLogs} pedidos, ${res.preview.deliveryLogs} entregas, ${res.preview.inboundAttempts} entradas, ${res.preview.notifications} notificações, ${res.preview.pageViews} métricas, ${res.preview.auditLogs} auditorias.`,
+                      });
+                    } catch (err) {
+                      setError(err instanceof ApiError ? err.message : 'Erro ao pré-visualizar retenção.');
+                    } finally {
+                      setRetentionBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+                >
+                  Pré-visualizar Limpeza
+                </button>
+                {admin.role === 'super_admin' && (
+                  <button
+                    type="button"
+                    disabled={retentionBusy}
+                    onClick={async () => {
+                      setRetentionBusy(true);
+                      setError(null);
+                      try {
+                        const res = await apiRequest<{
+                          removed: { totalRemoved: number; requestLogs: number; deliveryLogs: number; inboundAttempts: number; notifications: number; pageViews: number; auditLogs: number };
+                        }>('/api/admin/retention/run', { method: 'POST', body: { confirm: true } });
+                        setRetentionReport({
+                          total: res.removed.totalRemoved,
+                          detail: `Limpeza concluída: ${res.removed.totalRemoved} registo(s) antigo(s) removido(s) segundo a política configurada.`,
+                        });
+                        await loadAll();
+                      } catch (err) {
+                        setError(err instanceof ApiError ? err.message : 'Erro ao executar limpeza.');
+                      } finally {
+                        setRetentionBusy(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-lg cursor-pointer"
+                  >
+                    Executar Limpeza (Super Admin)
+                  </button>
+                )}
+              </div>
+              {retentionReport && (
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700">
+                  {retentionReport.detail}
+                </div>
+              )}
+            </div>
+
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
+              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
             >
               Guardar Configurações Globais
             </button>

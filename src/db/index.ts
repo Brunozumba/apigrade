@@ -276,7 +276,31 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
   let syncedSecondaryApis = 0;
   let syncedWebhooks = 0;
 
-  for (const p of state.plans ?? []) {
+  const runInChunks = async <T>(items: T[], size: number, fn: (item: T) => Promise<void>): Promise<void> => {
+    for (let i = 0; i < items.length; i += size) {
+      const chunk = items.slice(i, i + size);
+      await Promise.all(
+        chunk.map(async (item) => {
+          try {
+            await fn(item);
+          } catch (err) {
+            const info = sanitizeDbError(err);
+            // Ignore benign unique-slug/email drift on secondary mirror rows; state_snapshots remains authoritative.
+            if (info.code === '23505' || info.code === '23503') {
+              console.warn(
+                '[ApiGrade Postgres] Aviso ao sincronizar registo relacional:',
+                `${info.code}: ${info.summary}`
+              );
+              return;
+            }
+            throw err;
+          }
+        })
+      );
+    }
+  };
+
+  await runInChunks(state.plans ?? [], 8, async (p) => {
     await db
       .insert(schema.plans)
       .values({
@@ -310,10 +334,10 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
         },
       });
     syncedPlans += 1;
-  }
+  });
 
   const syncedUserIds = new Set<string>();
-  for (const u of state.users ?? []) {
+  await runInChunks(state.users ?? [], 8, async (u) => {
     await db
       .insert(schema.apigradeUsers)
       .values({
@@ -367,10 +391,12 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
       });
     syncedUserIds.add(u.id);
     syncedUsers += 1;
-  }
+  });
 
-  for (const s of state.sessions ?? []) {
-    if (syncedUserIds.size > 0 && !syncedUserIds.has(s.userId)) continue;
+  const validSessions = (state.sessions ?? []).filter(
+    (s) => syncedUserIds.size === 0 || syncedUserIds.has(s.userId)
+  );
+  await runInChunks(validSessions, 10, async (s) => {
     await db
       .insert(schema.apigradeSessions)
       .values({
@@ -394,9 +420,9 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
         },
       });
     syncedSessions += 1;
-  }
+  });
 
-  for (const api of state.primaryApis ?? []) {
+  await runInChunks(state.primaryApis ?? [], 8, async (api) => {
     await db
       .insert(schema.primaryApis)
       .values({
@@ -438,9 +464,9 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
         },
       });
     syncedPrimaryApis += 1;
-  }
+  });
 
-  for (const sec of state.secondaryApis ?? []) {
+  await runInChunks(state.secondaryApis ?? [], 8, async (sec) => {
     await db
       .insert(schema.secondaryApis)
       .values({
@@ -481,9 +507,9 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
         },
       });
     syncedSecondaryApis += 1;
-  }
+  });
 
-  for (const wh of state.webhooks ?? []) {
+  await runInChunks(state.webhooks ?? [], 8, async (wh) => {
     const slug = wh.slug || wh.ingestToken || wh.id;
     await db
       .insert(schema.webhooks)
@@ -532,7 +558,7 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
         },
       });
     syncedWebhooks += 1;
-  }
+  });
 
   if (state.settings) {
     await db
