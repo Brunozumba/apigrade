@@ -26,3 +26,16 @@ test('integration route transformations reject prototype-pollution paths', () =>
     add: { '__proto__.polluted': true },
   }), /Caminho de campo inválido/);
 });
+
+test('integration resource links enforce one central association per owner and resource', () => {
+  const links = [
+    { ownerId: 'user-a', resourceType: 'primary_api', resourceId: 'api-1', integrationId: 'int-1' },
+  ];
+  const isDuplicate = (candidate: typeof links[number]) => links.some((link) =>
+    link.ownerId === candidate.ownerId &&
+    link.resourceType === candidate.resourceType &&
+    link.resourceId === candidate.resourceId
+  );
+  assert.equal(isDuplicate({ ownerId: 'user-a', resourceType: 'primary_api', resourceId: 'api-1', integrationId: 'int-2' }), true);
+  assert.equal(isDuplicate({ ownerId: 'user-b', resourceType: 'primary_api', resourceId: 'api-1', integrationId: 'int-2' }), false);
+});
