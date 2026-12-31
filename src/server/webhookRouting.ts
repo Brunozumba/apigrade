@@ -1,8 +1,8 @@
 export interface DefaultInboundWebhookCandidate {
   id: string;
   name: string;
-  slug: string;
-  ingestToken: string;
+  slug?: string;
+  ingestToken?: string;
   direction: string;
   status: string;
 }
@@ -20,7 +20,7 @@ export function resolveUniqueDefaultInboundWebhook(
   webhooks: DefaultInboundWebhookCandidate[]
 ): DefaultInboundWebhookResolution {
   const active = webhooks.filter(
-    (webhook) => webhook.direction === 'inbound' && webhook.status === 'active'
+    (webhook) => webhook.direction === 'inbound' && webhook.status === 'active' && Boolean(webhook.slug || webhook.ingestToken)
   );
   if (active.length === 0) return { ok: false, reason: 'not_found', count: 0 };
   if (active.length > 1) return { ok: false, reason: 'ambiguous', count: active.length };
