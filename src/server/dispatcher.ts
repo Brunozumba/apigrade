@@ -53,10 +53,15 @@ async function safeFetchWithTransientRetry(
 
 const pollingInFlight = new Set<string>();
 
+export function calculatePollingBackoffSeconds(failureCount: number, intervalSeconds: number): number {
+  const failures = Math.max(1, Math.floor(failureCount));
+  const baseSeconds = Math.max(15, intervalSeconds || 60);
+  return Math.min(3600, baseSeconds * (2 ** Math.min(failures, 6)));
+}
+
 function markPollingFailure(primary: PrimaryApiInternal, error: string, now = new Date()): void {
   primary.pollingFailureCount = (primary.pollingFailureCount ?? 0) + 1;
-  const baseSeconds = Math.max(15, primary.pollingIntervalSec || 60);
-  const backoffSeconds = Math.min(3600, baseSeconds * (2 ** Math.min(primary.pollingFailureCount, 6)));
+  const backoffSeconds = calculatePollingBackoffSeconds(primary.pollingFailureCount, primary.pollingIntervalSec);
   primary.pollingBackoffUntil = new Date(now.getTime() + backoffSeconds * 1000).toISOString();
   primary.lastPollingError = error.slice(0, 500);
   primary.lastPolledAt = now.toISOString();
@@ -167,11 +172,6 @@ export async function executeHttpProbe(params: HttpProbeParams): Promise<HttpPro
   const startedAt = Date.now();
   try {
     const response = await safeFetchWithTransientRetry(targetUrl.toString(), init, params.requireHttps ?? store.state.settings.enforceHttpsOutbound);
-    /* safeFetchWithTransientRetry validates DNS and SSRF on every attempt. */
-    const unusedRetryConfig = {
-      requireHttps: params.requireHttps ?? store.state.settings.enforceHttpsOutbound,
-    };
-    void unusedRetryConfig;
     const latencyMs = Date.now() - startedAt;
     const text = await response.text();
     const responseHeaders: Record<string, string> = {};
