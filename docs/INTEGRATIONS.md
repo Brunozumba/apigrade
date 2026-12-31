@@ -73,7 +73,11 @@ O worker é executado pelo endpoint autenticado /api/internal/cron-tick. No Verc
 - Eventos e entregas são isolados por proprietário.
 - O envio externo usa validação SSRF e timeout.
 
-## Limitações desta primeira fase
+## Associação de recursos existentes
+
+O painel central pode associar APIs principais, APIs secundárias e webhooks já existentes. A associação é apenas uma ligação relacional: não copia, move, apaga nem altera o recurso original. Cada recurso só pode estar associado a uma integração por proprietário. A remoção da associação não apaga o recurso.
+
+## Limitações desta fase
 
 Ainda não estão disponíveis na interface:
 - autenticação configurável por destino (Bearer, Basic, API Key e headers personalizados);
