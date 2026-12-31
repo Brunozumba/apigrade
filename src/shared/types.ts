@@ -427,6 +427,10 @@ export interface EndpointInspectionResult {
   contentType: string | null;
   responseFormat: 'json' | 'xml' | 'text' | 'html' | 'unknown';
   detectedFields: string[];
+  discoveredEndpoints?: Array<{ path: string; method: HttpMethod; description: string }>;
+  openApiFound?: boolean;
+  openApiUrl?: string | null;
+  pollingUrl?: string | null;
   rateLimit: {
     limit: string | null;
     remaining: string | null;
