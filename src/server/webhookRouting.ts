@@ -1,6 +1,5 @@
 export interface DefaultInboundWebhookCandidate {
   id: string;
-  name: string;
   slug?: string;
   ingestToken?: string;
   direction: string;
