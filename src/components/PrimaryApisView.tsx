@@ -250,7 +250,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
       if (result.suggestedEvents.length > 0) setPollingEventName(result.suggestedEvents[0]);
 
       if (!editingId && createMode === 'external') {
-        const normalizedSource = new URL(detectedUrl).toString().replace(/\\/+$/, '');
+        const normalizedSource = new URL(detectedUrl).toString().replace(/\/+$/, '');
         const duplicate = primaryApis.find((api) => {
           try { return new URL(api.baseUrl).toString().replace(/\\/+$/, '') === normalizedSource; }
           catch { return false; }
