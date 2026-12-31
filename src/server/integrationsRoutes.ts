@@ -286,6 +286,18 @@ export function registerIntegrationsRoutes(app: Express): void {
     const targetUrl = cleanText(req.body?.targetUrl, 2048) || null;
     const method = cleanText(req.body?.method, 10).toUpperCase() || 'POST';
     const eventTypes = Array.isArray(req.body?.eventTypes) ? req.body.eventTypes.filter((x: unknown) => typeof x === 'string').slice(0, 100) : ['*'];
+    const authType = cleanText(req.body?.authType, 30) || 'none';
+    const authValue = typeof req.body?.authValue === 'string' ? req.body.authValue : '';
+    const authHeaderName = cleanText(req.body?.authHeaderName, 80) || 'X-API-Key';
+    if (!['none', 'hmac', 'bearer', 'api_key', 'basic', 'custom_header'].includes(authType)) {
+      return res.status(400).json({ error: 'Tipo de autenticação inválido.' });
+    }
+    if (authType !== 'none' && authValue.length < 8) {
+      return res.status(400).json({ error: 'Introduza uma credencial com pelo menos 8 caracteres.' });
+    }
+    if (authType === 'custom_header' && !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(authHeaderName)) {
+      return res.status(400).json({ error: 'Nome de cabeçalho inválido.' });
+    }
     if (!name || !['POST', 'PUT', 'PATCH'].includes(method) || (!destinationIntegrationId && !targetUrl)) {
       return res.status(400).json({ error: 'Indique nome, método POST/PUT/PATCH e uma integração ou URL de destino.' });
     }
@@ -304,7 +316,7 @@ export function registerIntegrationsRoutes(app: Express): void {
     await db.insert(schema.integrationRoutes).values({
       id, ownerId: req.currentUser!.id, name, sourceIntegrationId: source.id,
       destinationIntegrationId, targetUrl: resolvedTargetUrl, method, eventTypes,
-      authType: 'none', authConfigEncrypted: null, headersEncrypted: null,
+      authType, authConfigEncrypted: authType === 'none' ? null : encryptSecret(JSON.stringify({ value: authValue, headerName: authHeaderName })), headersEncrypted: null,
       filters: {}, transform: {}, timeoutMs: 10000, maxRetries: 5,
       environment: source.environment, status: 'active', createdAt: now, updatedAt: now,
     });
@@ -484,20 +496,32 @@ export async function processPendingIntegrationDeliveries(limit = 20): Promise<{
       if (!targetUrl) throw new Error('A ligação não tem URL de destino configurado.');
       const checked = validateExternalUrl(targetUrl, { requireHttps: process.env.NODE_ENV === 'production' });
       if (!checked.ok) throw new Error(checked.error);
-      const signingSecret = decryptSecret(item.source.signingSecretEncrypted);
-      const signed = signHmacPayload(signingSecret, payloadString);
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'User-Agent': 'ApiGrade-Integration-Dispatcher/1.0',
+        'X-Event-Id': item.event.externalEventId,
+        'X-Event-Type': item.event.eventType,
+        'Idempotency-Key': item.event.externalEventId,
+      };
+      if (item.route.authType !== 'none' && item.route.authConfigEncrypted) {
+        const authConfig = JSON.parse(decryptSecret(item.route.authConfigEncrypted)) as { value?: string; headerName?: string };
+        const secret = authConfig.value || '';
+        if (item.route.authType === 'hmac') {
+          const signed = signHmacPayload(secret, payloadString);
+          headers['X-ApiGrade-Signature'] = signed.signatureHeader;
+          headers['X-ApiGrade-Timestamp'] = String(signed.timestamp);
+        } else if (item.route.authType === 'bearer') {
+          headers.Authorization = `Bearer ${secret}`;
+        } else if (item.route.authType === 'basic') {
+          headers.Authorization = `Basic ${Buffer.from(secret, 'utf8').toString('base64')}`;
+        } else if (item.route.authType === 'api_key' || item.route.authType === 'custom_header') {
+          headers[authConfig.headerName || 'X-API-Key'] = secret;
+        }
+      }
       const response = await safeExternalFetch(targetUrl, {
         method: item.route.method || 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'User-Agent': 'ApiGrade-Integration-Dispatcher/1.0',
-          'X-ApiGrade-Signature': signed.signatureHeader,
-          'X-ApiGrade-Timestamp': String(signed.timestamp),
-          'X-Event-Id': item.event.externalEventId,
-          'X-Event-Type': item.event.eventType,
-          'Idempotency-Key': item.event.externalEventId,
-        },
+        headers,
         body: payloadString,
         signal: AbortSignal.timeout(Math.max(1000, Math.min(item.route.timeoutMs, 30000))),
       }, { requireHttps: process.env.NODE_ENV === 'production', maxRedirects: 2 });
