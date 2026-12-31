@@ -836,7 +836,7 @@ class ApiGradeStore {
 
   public save(): void {
     const cfg = loadConfig();
-    if (cfg.effectivePersistence === 'local_json' || this.postgresSchemaMissing || !cfg.isProduction) {
+    if (cfg.effectivePersistence === 'local_json' || this.postgresSchemaMissing) {
       this.saveLocalOnly();
     }
     if (
