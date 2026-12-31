@@ -23,4 +23,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.once('close', resolve);
     app(req as Parameters<typeof app>[0], res as Parameters<typeof app>[1]);
   });
+  // Vercel may freeze the function immediately after the response. Flush any
+  // state mutation before the invocation is allowed to finish.
+  await store.flushPending();
 }

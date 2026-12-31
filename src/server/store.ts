@@ -502,6 +502,7 @@ class ApiGradeStore {
   private initialized = false;
   private snapshotVersion: number | null = null;
   private pendingNeonSync: NodeJS.Timeout | null = null;
+  private pendingNeonSyncPromise: Promise<void> | null = null;
   private postgresSchemaMissing = false;
   private warnedSchemaMissing = false;
   private schemaTablesPresent: number | null = null;
@@ -672,11 +673,24 @@ class ApiGradeStore {
     });
   }
 
+  public async flushPending(): Promise<void> {
+    if (!this.pendingNeonSync && !this.pendingNeonSyncPromise) return;
+    await this.flush();
+  }
+
   public async flush(): Promise<void> {
     const cfg = loadConfig();
     if (this.pendingNeonSync) {
       clearTimeout(this.pendingNeonSync);
       this.pendingNeonSync = null;
+    }
+    if (this.pendingNeonSyncPromise) {
+      try {
+        await this.pendingNeonSyncPromise;
+      } catch {
+        // The explicit flush below retries the current in-memory state.
+      }
+      this.pendingNeonSyncPromise = null;
     }
     if (cfg.effectivePersistence === 'postgres' && isDatabaseConfigured() && !this.postgresSchemaMissing) {
       try {
@@ -847,7 +861,7 @@ class ApiGradeStore {
     ) {
       this.pendingNeonSync = setTimeout(() => {
         this.pendingNeonSync = null;
-        void this.persistToPostgresWithCas().catch((err) => {
+        this.pendingNeonSyncPromise = this.persistToPostgresWithCas().catch((err) => {
           const info = sanitizeDbError(err);
           if (info.code === '42P01') {
             this.postgresSchemaMissing = true;
@@ -858,6 +872,8 @@ class ApiGradeStore {
             '[ApiGrade Postgres] Sync diferido falhou — use await store.flush() em operações críticas:',
             info.code ? `${info.code}: ${info.summary}` : info.summary
           );
+        }).finally(() => {
+          this.pendingNeonSyncPromise = null;
         });
       }, 150);
       this.pendingNeonSync.unref?.();
