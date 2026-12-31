@@ -288,12 +288,6 @@ export class MoMenuPaymentProviderAdapter implements PaymentProviderAdapter {
   }
 }
 
-export class PaymentGatewayError extends Error {
-  constructor(public readonly statusCode: number, public readonly code: string, message: string) {
-    super(message);
-    this.name = 'PaymentGatewayError';
-  }
-}
 
 export function registerPaymentProvider(factory: () => PaymentProviderAdapter, code: string): void {
   providerFactories.set(code, factory);
@@ -652,7 +646,7 @@ export async function processProviderWebhook(providerCode: string, headers: Reco
     failureMessage: status === 'failed' || status === 'cancelled' ? asString(payload.message || operationData.message) || 'O fornecedor recusou ou cancelou o pagamento.' : null,
     completedAt: ['succeeded', 'failed', 'cancelled'].includes(status) ? new Date() : payment.completedAt,
   });
-  if (updated?.callbackUrl) await deliverPaymentCallback(updated, status === 'succeeded' ? 'payment.succeeded' : status === 'failed' ? 'payment.failed' : 'payment.pending');
+  if (updated && updated.callbackUrl) await deliverPaymentCallback(updated, status === 'succeeded' ? 'payment.succeeded' : status === 'failed' ? 'payment.failed' : 'payment.pending');
   if (db) {
     await db.update(schema.paymentWebhookReceipts).set({ paymentOperationId: updated?.id ?? null, status: 'processed', processedAt: new Date() })
       .where(and(eq(schema.paymentWebhookReceipts.providerCode, providerCode), eq(schema.paymentWebhookReceipts.providerWebhookId, webhookId)));
