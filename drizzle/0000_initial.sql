@@ -437,4 +437,116 @@ CREATE TABLE IF NOT EXISTS "audit_logs" (
 CREATE INDEX IF NOT EXISTS "audit_logs_scope_idx" ON "audit_logs" ("scope");
 CREATE INDEX IF NOT EXISTS "audit_logs_created_idx" ON "audit_logs" ("created_at");
 
+
+-- Application integrations and durable event routing
+CREATE TABLE IF NOT EXISTS "integrations" (
+  "id" text PRIMARY KEY NOT NULL,
+  "owner_id" text NOT NULL,
+  "name" text NOT NULL,
+  "identifier" text NOT NULL,
+  "category" text DEFAULT 'other' NOT NULL,
+  "custom_category" text,
+  "accent_color" text DEFAULT '#2563eb' NOT NULL,
+  "logo_url" text,
+  "description" text DEFAULT '' NOT NULL,
+  "environment" text DEFAULT 'development' NOT NULL,
+  "base_url" text,
+  "domain" text,
+  "tags" jsonb DEFAULT '[]'::jsonb NOT NULL,
+  "api_key_hash" text NOT NULL,
+  "api_key_prefix" text NOT NULL,
+  "signing_secret_encrypted" text NOT NULL,
+  "status" text DEFAULT 'active' NOT NULL,
+  "created_at" timestamptz DEFAULT now() NOT NULL,
+  "updated_at" timestamptz DEFAULT now() NOT NULL,
+  "deleted_at" timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "integrations_identifier_idx" ON "integrations" ("identifier");
+CREATE INDEX IF NOT EXISTS "integrations_owner_idx" ON "integrations" ("owner_id");
+CREATE INDEX IF NOT EXISTS "integrations_owner_status_idx" ON "integrations" ("owner_id", "status");
+
+CREATE TABLE IF NOT EXISTS "integration_credentials" (
+  "id" text PRIMARY KEY NOT NULL,
+  "owner_id" text NOT NULL,
+  "integration_id" text NOT NULL REFERENCES "integrations"("id") ON DELETE CASCADE,
+  "name" text NOT NULL,
+  "type" text NOT NULL,
+  "origin" text DEFAULT 'external' NOT NULL,
+  "direction" text DEFAULT 'both' NOT NULL,
+  "environment" text DEFAULT 'development' NOT NULL,
+  "value_encrypted" text NOT NULL,
+  "value_hint" text DEFAULT '' NOT NULL,
+  "permissions" jsonb DEFAULT '[]'::jsonb NOT NULL,
+  "status" text DEFAULT 'active' NOT NULL,
+  "expires_at" timestamptz,
+  "last_used_at" timestamptz,
+  "created_at" timestamptz DEFAULT now() NOT NULL,
+  "updated_at" timestamptz DEFAULT now() NOT NULL
+);
+CREATE INDEX IF NOT EXISTS "integration_credentials_owner_idx" ON "integration_credentials" ("owner_id");
+CREATE INDEX IF NOT EXISTS "integration_credentials_integration_idx" ON "integration_credentials" ("integration_id");
+
+CREATE TABLE IF NOT EXISTS "integration_routes" (
+  "id" text PRIMARY KEY NOT NULL,
+  "owner_id" text NOT NULL,
+  "name" text NOT NULL,
+  "source_integration_id" text NOT NULL REFERENCES "integrations"("id") ON DELETE CASCADE,
+  "destination_integration_id" text REFERENCES "integrations"("id") ON DELETE CASCADE,
+  "target_url" text,
+  "method" text DEFAULT 'POST' NOT NULL,
+  "event_types" jsonb DEFAULT '["*"]'::jsonb NOT NULL,
+  "auth_type" text DEFAULT 'none' NOT NULL,
+  "auth_config_encrypted" text,
+  "headers_encrypted" text,
+  "filters" jsonb DEFAULT '{}'::jsonb NOT NULL,
+  "transform" jsonb DEFAULT '{}'::jsonb NOT NULL,
+  "timeout_ms" integer DEFAULT 10000 NOT NULL,
+  "max_retries" integer DEFAULT 5 NOT NULL,
+  "environment" text DEFAULT 'development' NOT NULL,
+  "status" text DEFAULT 'active' NOT NULL,
+  "created_at" timestamptz DEFAULT now() NOT NULL,
+  "updated_at" timestamptz DEFAULT now() NOT NULL
+);
+CREATE INDEX IF NOT EXISTS "integration_routes_owner_idx" ON "integration_routes" ("owner_id");
+CREATE INDEX IF NOT EXISTS "integration_routes_source_idx" ON "integration_routes" ("source_integration_id");
+CREATE INDEX IF NOT EXISTS "integration_routes_destination_idx" ON "integration_routes" ("destination_integration_id");
+
+CREATE TABLE IF NOT EXISTS "integration_events" (
+  "id" text PRIMARY KEY NOT NULL,
+  "owner_id" text NOT NULL,
+  "integration_id" text NOT NULL REFERENCES "integrations"("id") ON DELETE CASCADE,
+  "external_event_id" text NOT NULL,
+  "event_type" text NOT NULL,
+  "environment" text DEFAULT 'development' NOT NULL,
+  "payload" jsonb NOT NULL,
+  "safe_headers" jsonb DEFAULT '{}'::jsonb NOT NULL,
+  "status" text DEFAULT 'accepted' NOT NULL,
+  "received_at" timestamptz DEFAULT now() NOT NULL,
+  "processed_at" timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "integration_events_idempotency_idx" ON "integration_events" ("integration_id", "external_event_id");
+CREATE INDEX IF NOT EXISTS "integration_events_owner_idx" ON "integration_events" ("owner_id");
+CREATE INDEX IF NOT EXISTS "integration_events_received_idx" ON "integration_events" ("received_at");
+
+CREATE TABLE IF NOT EXISTS "integration_deliveries" (
+  "id" text PRIMARY KEY NOT NULL,
+  "owner_id" text NOT NULL,
+  "event_id" text NOT NULL REFERENCES "integration_events"("id") ON DELETE CASCADE,
+  "route_id" text NOT NULL REFERENCES "integration_routes"("id") ON DELETE CASCADE,
+  "status" text DEFAULT 'pending' NOT NULL,
+  "attempts" integer DEFAULT 0 NOT NULL,
+  "max_attempts" integer DEFAULT 5 NOT NULL,
+  "next_retry_at" timestamptz,
+  "http_status" integer DEFAULT 0 NOT NULL,
+  "latency_ms" integer DEFAULT 0 NOT NULL,
+  "response_preview" text DEFAULT '' NOT NULL,
+  "error_message" text,
+  "created_at" timestamptz DEFAULT now() NOT NULL,
+  "updated_at" timestamptz DEFAULT now() NOT NULL
+);
+CREATE INDEX IF NOT EXISTS "integration_deliveries_owner_idx" ON "integration_deliveries" ("owner_id");
+CREATE INDEX IF NOT EXISTS "integration_deliveries_status_retry_idx" ON "integration_deliveries" ("status", "next_retry_at");
+CREATE UNIQUE INDEX IF NOT EXISTS "integration_deliveries_event_route_idx" ON "integration_deliveries" ("event_id", "route_id");
+
+
 COMMIT;
