@@ -401,7 +401,7 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       return;
     }
     const authorization = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
-    const bearer = authorization.match(/^Bearer\\s+(.+)$/i)?.[1];
+    const bearer = authorization.match(/^Bearer\s+(.+)$/i)?.[1];
     const customHeader = typeof req.headers['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'] : undefined;
     const provided = customHeader || bearer;
     if (!verifyCronSecret(provided, expectedSecret)) {
