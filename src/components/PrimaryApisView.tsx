@@ -259,7 +259,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
           setFormError(`Esta origem já está ligada ao ApiGrade através de "${duplicate.name}". Abra essa API para gerir os endpoints e webhooks existentes.`);
           return;
         }
-        if (result.authRequired || result.auth === 'unknown') {
+        if (result.authRequired || result.auth === 'unknown' || result.auth === 'hmac') {
           setFormError('A origem exige autenticação ou não foi possível identificá-la. Introduza a credencial verdadeira e guarde a API; o ApiGrade não inventa credenciais.');
           return;
         }
@@ -276,7 +276,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
             baseUrl: detectedUrl, authType: result.auth === 'none' ? 'none' : authType,
             authHeaderName: result.authHeaderName || authHeaderName,
             secret: secret.trim() || undefined, customHeaders, allowedMethods: methods,
-            pollingEnabled: true, pollingIntervalSec: 60,
+            pollingEnabled: methods.includes('GET'), pollingIntervalSec: 60,
             pollingEventName: result.suggestedEvents[0] || 'data.updated',
             generateApiSecret: false, generateWebhookSecret: false,
           },
@@ -911,11 +911,11 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
 
       <SectionGuideBanner
         title="Como funciona o menu Inserir API?"
-        description="Conecte APIs de outras aplicações (com auto-detecção de métodos, autenticação e assinaturas) ou crie uma API gerida instantânea no ApiGrade. Depois gere até 10 APIs secundárias e Webhooks."
+        description="Ligue uma API externa pelo URL base. A detecção cria automaticamente a API de acesso, o webhook associado e activa a consulta periódica quando existe GET. Os identificadores são derivados do domínio e caminho da origem."
         steps={[
           'Clique em "Conectar API de Outra App" ou "Criar API Gerida".',
-          'Cole o URL Base da app externa e clique em "Detectar" para preencher métodos, segurança e eventos automaticamente.',
-          'Guarde para testar automaticamente e clique em "Gerar APIs (1 a 10)" para criar endpoints secundários e webhooks.',
+          'Cole o URL Base da app externa e clique em "Detectar e criar automaticamente".',
+          'O ApiGrade cria um endpoint proxy e um webhook com identificadores técnicos derivados do URL. Se a origem permitir GET, activa também a consulta periódica.',
         ]}
         onOpenGlossary={onOpenGlossary}
       />
