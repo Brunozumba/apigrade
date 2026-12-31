@@ -37,20 +37,27 @@ function inferOpenApiSecurity(spec: Record<string, unknown>): {
   const components = spec.components && typeof spec.components === 'object' ? spec.components as Record<string, unknown> : {};
   const schemes = (isSwagger ? spec.securityDefinitions : components.securitySchemes) as Record<string, unknown> | undefined;
   let requirements: unknown = spec.security;
-  if (!Array.isArray(requirements)) {
+  if (!Array.isArray(requirements) || requirements.length === 0) {
     const paths = spec.paths && typeof spec.paths === 'object' ? spec.paths as Record<string, unknown> : {};
+    let operationSecurity: unknown[] | null = null;
     for (const item of Object.values(paths)) {
       if (!item || typeof item !== 'object') continue;
       for (const operation of Object.values(item as Record<string, unknown>)) {
-        if (operation && typeof operation === 'object' && Array.isArray((operation as Record<string, unknown>).security)) {
-          requirements = (operation as Record<string, unknown>).security;
+        if (!operation || typeof operation !== 'object') continue;
+        const security = (operation as Record<string, unknown>).security;
+        if (Array.isArray(security) && security.length > 0) {
+          operationSecurity = security;
           break;
         }
       }
-      if (Array.isArray(requirements)) break;
+      if (operationSecurity) break;
     }
+    if (operationSecurity) requirements = operationSecurity;
   }
   if (!Array.isArray(requirements) || requirements.length === 0) {
+    return { authType: 'none', authHeaderName: 'X-API-Key', authRequired: false };
+  }
+  if (requirements.some((entry) => entry && typeof entry === 'object' && Object.keys(entry as object).length === 0)) {
     return { authType: 'none', authHeaderName: 'X-API-Key', authRequired: false };
   }
   const firstRequirement = requirements.find((entry) => entry && typeof entry === 'object') as Record<string, unknown> | undefined;
@@ -67,7 +74,7 @@ function inferOpenApiSecurity(spec: Record<string, unknown>): {
   if (type === 'http' && schemeValue === 'basic') {
     return { authType: 'basic', authHeaderName: 'Authorization', authRequired: true };
   }
-  if (type === 'apikey' || type === 'apiKey') {
+  if (type === 'apikey') {
     if (String(scheme.in || '').toLowerCase() === 'header' && typeof scheme.name === 'string') {
       return { authType: 'api_key', authHeaderName: scheme.name.slice(0, 64), authRequired: true };
     }
