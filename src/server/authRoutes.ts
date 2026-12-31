@@ -243,7 +243,7 @@ export function registerAuthRoutes(app: Express): void {
       platformName: store.state.settings.platformName,
       maintenanceMode: store.state.settings.maintenanceMode,
       supportEmail: store.state.settings.supportEmail,
-      emailConfigured: isEmailDeliveryConfigured() || store.state.settings.smtpConfigured,
+      emailConfigured: isEmailDeliveryConfigured(),
       paymentsConfigured: false,
       plans: store.state.plans.filter((p) => p.active),
     });
@@ -289,9 +289,18 @@ export function registerAuthRoutes(app: Express): void {
       return;
     }
 
+    const emailConfigured = isEmailDeliveryConfigured();
+    if (isProductionRuntime() && !emailConfigured) {
+      res.status(503).json({
+        error: 'O registo está temporariamente indisponível: o serviço de e-mail transaccional não está configurado.',
+        code: 'EMAIL_DELIVERY_NOT_CONFIGURED',
+      });
+      return;
+    }
+
     const starter = store.state.plans.find((p) => p.id === 'starter') ?? DEFAULT_PLANS[0];
     const now = new Date().toISOString();
-    const autoActivate = !store.state.settings.smtpConfigured;
+    const autoActivate = !emailConfigured && !isProductionRuntime();
     const user: UserInternal = {
       id: `usr_${crypto.randomBytes(8).toString('hex')}`,
       fullName,
@@ -365,7 +374,6 @@ export function registerAuthRoutes(app: Express): void {
 
     await store.flush();
 
-    const emailConfigured = isEmailDeliveryConfigured() || store.state.settings.smtpConfigured;
     let emailDelivered = false;
     if (!autoActivate && emailConfigured) {
       const verifyUrl = `${origin}/verify-email?token=${encodeURIComponent(rawVerifyToken)}`;
@@ -386,7 +394,7 @@ export function registerAuthRoutes(app: Express): void {
       smtpDelivered: emailDelivered,
       onboardingBundle,
     };
-    if (!autoActivate && !emailDelivered) {
+    if (!isProductionRuntime() && !autoActivate && !emailDelivered) {
       registerPayload.verificationToken = rawVerifyToken;
       registerPayload.verificationPreviewUrl = `${origin}/verify-email?token=${encodeURIComponent(rawVerifyToken)}`;
     }
