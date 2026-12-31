@@ -46,6 +46,7 @@ import {
   findManagedPrimaryApi,
 } from './managedRuntime.ts';
 import { store, type PrimaryApiInternal, type SecondaryApiInternal, type WebhookInternal } from './store.ts';
+import { buildUrlDerivedIdentifier } from './urlIdentity.ts';
 
 const VALID_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'PROPFIND', 'PROPPATCH', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'SEARCH', 'REPORT', 'PURGE'];
 const VALID_AUTH_TYPES: PrimaryAuthType[] = ['none', 'api_key', 'bearer', 'basic', 'custom_header'];
@@ -1782,7 +1783,8 @@ export function registerWorkspaceRoutes(app: Express): void {
       };
     }
 
-    const customPrefix = String(req.body?.namePrefix ?? primary.name).trim() || primary.name;
+    // Generated API/webhook identifiers must come from the source URL, never a personal display name.
+    const customPrefix = buildUrlDerivedIdentifier(primary.baseUrl);
     const subscribedEvents = Array.isArray(req.body?.subscribedEvents)
       ? (req.body.subscribedEvents.filter((e: unknown) => typeof e === 'string' && e.trim()).slice(0, 25) as string[])
       : ['*'];
