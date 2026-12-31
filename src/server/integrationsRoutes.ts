@@ -518,6 +518,86 @@ export function registerIntegrationsRoutes(app: Express): void {
     return res.json({ ok: true, message: 'Entrega colocada novamente na fila.' });
   });
 
+
+  // Central registry of existing ApiGrade resources. The legacy resources remain authoritative;
+  // this table only associates them with a central Integration without copying or deleting them.
+  app.get('/api/integrations/:id/resources', requireUserAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb();
+    if (!db) return res.status(503).json({ error: 'Base de dados indisponível.' });
+    const ownerId = req.currentUser!.id;
+    const current = await ownedIntegration(ownerId, String(req.params.id));
+    if (!current) return res.status(404).json({ error: 'Integração não encontrada.' });
+    const [primary, secondary, hooks, links] = await Promise.all([
+      db.select({ id: schema.primaryApis.id, name: schema.primaryApis.name, status: schema.primaryApis.status, baseUrl: schema.primaryApis.baseUrl })
+        .from(schema.primaryApis).where(eq(schema.primaryApis.ownerId, ownerId)),
+      db.select({ id: schema.secondaryApis.id, name: schema.secondaryApis.name, status: schema.secondaryApis.status, primaryApiId: schema.secondaryApis.primaryApiId })
+        .from(schema.secondaryApis).where(eq(schema.secondaryApis.ownerId, ownerId)),
+      db.select({ id: schema.webhooks.id, name: schema.webhooks.name, status: schema.webhooks.status, direction: schema.webhooks.direction, targetUrl: schema.webhooks.targetUrl })
+        .from(schema.webhooks).where(eq(schema.webhooks.ownerId, ownerId)),
+      db.select().from(schema.integrationResourceLinks).where(
+        and(eq(schema.integrationResourceLinks.ownerId, ownerId), eq(schema.integrationResourceLinks.integrationId, current.id))
+      ),
+    ]);
+    return res.json({
+      resources: [
+        ...primary.map((r) => ({ ...r, resourceType: 'primary_api' as const, detail: r.baseUrl })),
+        ...secondary.map((r) => ({ ...r, resourceType: 'secondary_api' as const, detail: r.primaryApiId })),
+        ...hooks.map((r) => ({ ...r, resourceType: 'webhook' as const, detail: r.direction === 'outbound' ? r.targetUrl : 'Recepção de eventos' })),
+      ],
+      links: links.map((r) => ({ id: r.id, resourceType: r.resourceType, resourceId: r.resourceId, resourceName: r.resourceName, createdAt: r.createdAt })),
+    });
+  });
+
+  app.post('/api/integrations/:id/resources', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb();
+    if (!db) return res.status(503).json({ error: 'Base de dados indisponível.' });
+    const ownerId = req.currentUser!.id;
+    const current = await ownedIntegration(ownerId, String(req.params.id));
+    if (!current) return res.status(404).json({ error: 'Integração não encontrada.' });
+    const resourceType = cleanText(req.body?.resourceType, 30);
+    const resourceId = cleanText(req.body?.resourceId, 120);
+    if (!['primary_api', 'secondary_api', 'webhook'].includes(resourceType) || !resourceId) {
+      return res.status(400).json({ error: 'Tipo ou identificador de recurso inválido.' });
+    }
+    let resourceName = '';
+    if (resourceType === 'primary_api') {
+      const rows = await db.select({ id: schema.primaryApis.id, name: schema.primaryApis.name }).from(schema.primaryApis)
+        .where(and(eq(schema.primaryApis.id, resourceId), eq(schema.primaryApis.ownerId, ownerId))).limit(1);
+      resourceName = rows[0]?.name ?? '';
+    } else if (resourceType === 'secondary_api') {
+      const rows = await db.select({ id: schema.secondaryApis.id, name: schema.secondaryApis.name }).from(schema.secondaryApis)
+        .where(and(eq(schema.secondaryApis.id, resourceId), eq(schema.secondaryApis.ownerId, ownerId))).limit(1);
+      resourceName = rows[0]?.name ?? '';
+    } else {
+      const rows = await db.select({ id: schema.webhooks.id, name: schema.webhooks.name }).from(schema.webhooks)
+        .where(and(eq(schema.webhooks.id, resourceId), eq(schema.webhooks.ownerId, ownerId))).limit(1);
+      resourceName = rows[0]?.name ?? '';
+    }
+    if (!resourceName) return res.status(404).json({ error: 'O recurso não existe ou não pertence à sua conta.' });
+    const id = `irl_${crypto.randomBytes(12).toString('hex')}`;
+    const inserted = await db.insert(schema.integrationResourceLinks).values({
+      id, ownerId, integrationId: current.id, resourceType, resourceId, resourceName, createdAt: new Date(),
+    }).onConflictDoNothing().returning();
+    if (!inserted.length) return res.status(409).json({ error: 'Este recurso já está associado a outra integração.' });
+    return res.status(201).json({ link: { id, resourceType, resourceId, resourceName } });
+  });
+
+  app.delete('/api/integrations/:id/resources/:linkId', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb();
+    if (!db) return res.status(503).json({ error: 'Base de dados indisponível.' });
+    const ownerId = req.currentUser!.id;
+    const current = await ownedIntegration(ownerId, String(req.params.id));
+    if (!current) return res.status(404).json({ error: 'Integração não encontrada.' });
+    const removed = await db.delete(schema.integrationResourceLinks).where(and(
+      eq(schema.integrationResourceLinks.id, String(req.params.linkId)),
+      eq(schema.integrationResourceLinks.integrationId, current.id),
+      eq(schema.integrationResourceLinks.ownerId, ownerId)
+    )).returning({ id: schema.integrationResourceLinks.id });
+    if (!removed.length) return res.status(404).json({ error: 'Associação não encontrada.' });
+    return res.json({ ok: true });
+  });
+
+
 }
 
 
