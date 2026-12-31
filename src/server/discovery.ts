@@ -14,7 +14,7 @@ import {
   verifyHmacSignature,
   verifyTokenHash,
 } from './crypto.ts';
-import { dispatchEvent, proxySecondaryApiRequest } from './dispatcher.ts';
+import { buildAuthHeaders, dispatchEvent, proxySecondaryApiRequest } from './dispatcher.ts';
 import { parseOpenApiDocument, type DiscoveredOpenApiEndpoint } from './openApi.ts';
 import { store, type PrimaryApiInternal, type SecondaryApiInternal, type WebhookInternal } from './store.ts';
 
@@ -245,9 +245,12 @@ async function discoverOpenApi(rawUrl: string, requireHttps: boolean): Promise<{
 
 export async function inspectExternalEndpoint(
   rawUrl: string,
-  options?: { requireHttps?: boolean }
+  options?: { requireHttps?: boolean; authType?: PrimaryAuthType; authHeaderName?: string; secret?: string }
 ): Promise<{ ok: true; result: EndpointInspectionResult } | { ok: false; error: string }> {
   const requireHttps = options?.requireHttps ?? store.state.settings.enforceHttpsOutbound;
+  const suppliedAuthHeaders = options?.secret
+    ? buildAuthHeaders(options.authType || 'api_key', options.authHeaderName || 'X-API-Key', options.secret)
+    : {};
   const trimmed = rawUrl.trim();
   const normalizedInput = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 
@@ -291,7 +294,7 @@ export async function inspectExternalEndpoint(
       urlCheck.url.toString(),
       {
         method: 'OPTIONS',
-        headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-AutoDiscovery/2.0' },
+        headers: { Accept: '*/*', 'User-Agent': 'ApiGrade-AutoDiscovery/2.0', ...suppliedAuthHeaders },
       },
       requireHttps, 2, 2500
     );
@@ -308,7 +311,7 @@ export async function inspectExternalEndpoint(
       urlCheck.url.toString(),
       {
         method: 'GET',
-        headers: { Accept: 'application/json, text/plain;q=0.9, */*;q=0.8', 'User-Agent': 'ApiGrade-AutoDiscovery/2.0' },
+        headers: { Accept: 'application/json, text/plain;q=0.9, */*;q=0.8', 'User-Agent': 'ApiGrade-AutoDiscovery/2.0', ...suppliedAuthHeaders },
       },
       requireHttps, 2, 3500
     );
@@ -387,10 +390,24 @@ export async function inspectExternalEndpoint(
     }
   }
 
-  const security = detectSignatureAndAuth(headers, httpStatus, bodySample);
+  const detectedSecurity = detectSignatureAndAuth(headers, httpStatus, bodySample);
   const openApi = await discoverOpenApi(urlCheck.url.toString(), requireHttps);
   if (openApi) {
     for (const endpoint of openApi.endpoints) collectedMethods.add(endpoint.method);
+  }
+  let security = detectedSecurity;
+  if (openApi?.authRequired) {
+    security = {
+      ...security,
+      auth: options?.secret ? (options.authType || openApi.authType) : openApi.authType,
+      authHeaderName: openApi.authHeaderName || options?.authHeaderName || security.authHeaderName,
+      authRequired: !Boolean(options?.secret),
+      authChallenge: options?.secret ? null : 'Autenticação obrigatória declarada no documento OpenAPI.',
+    };
+  } else if (openApi && !detectedSecurity.authRequired && [404, 405, 501].includes(httpStatus)) {
+    security = { ...security, auth: 'none', authRequired: false, authChallenge: null };
+  } else if (options?.secret && !detectedSecurity.authRequired) {
+    security = { ...security, auth: options.authType || 'api_key', authHeaderName: options.authHeaderName || security.authHeaderName, authRequired: false };
   }
   const methodsDetected = collectedMethods.size > 0;
   const methods: HttpMethod[] = methodsDetected
