@@ -58,10 +58,12 @@ export function parseOpenApiDocument(input: unknown, rawSpecUrl: string): Parsed
     if (endpoints.length >= 100) break;
   }
 
-  const getEndpoint = endpoints.find((endpoint) => endpoint.method === 'GET');
+  const getEndpoint = endpoints.find((endpoint) => endpoint.method === 'GET' && !endpoint.path.includes('{'));
   let pollingUrl: string | null = null;
   if (getEndpoint) {
-    const base = serverUrl || new URL(specUrl.origin);
+    const fallbackBase = new URL(specUrl.toString());
+    fallbackBase.pathname = fallbackBase.pathname.replace(/\\/(?:openapi|swagger|api-docs|v3\\/api-docs)(?:\\.json)?$/i, '') || '/';
+    const base = serverUrl || fallbackBase;
     const combined = new URL(base.toString());
     const basePath = combined.pathname.replace(/\/+$/, '');
     const endpointPath = getEndpoint.path.replace(/^\/+/, '');
