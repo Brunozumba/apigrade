@@ -174,7 +174,7 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
 
   // Public ApiGrade discovery: applications can inspect supported protocols without credentials.
   const apiGradeDiscovery = (req: express.Request) => {
-    const origin = getBaseOrigin(req).replace(/\\/+$/, '');
+    const origin = getBaseOrigin(req).replace(/\/+$/, '');
     return {
       service: 'ApiGrade',
       protocol: 'apigrade-connect',
