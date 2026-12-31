@@ -161,11 +161,11 @@ function findOwnedIntegration(id: string, ownerId: string): IntegrationInternal 
 // Public Integration API Authentication (Integration API Key ONLY — no admin)
 // ============================================================================
 
-interface PublicApiRequest extends Request {
+export interface PublicApiRequest extends Request {
   integration?: IntegrationInternal;
 }
 
-function requireIntegrationApiKey(req: PublicApiRequest, res: Response, next: NextFunction): void {
+export function requireIntegrationApiKey(req: PublicApiRequest, res: Response, next: NextFunction): void {
   store.ensureIntegrationCollections();
   const keyHeader =
     (typeof req.headers['x-apigrade-key'] === 'string' && req.headers['x-apigrade-key'].trim()) ||
