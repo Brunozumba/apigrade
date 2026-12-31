@@ -249,6 +249,6 @@ test('Signed provider webhook reconciles the payment once and validates amount b
   assert.equal(accepted.matched, true);
   const duplicate = await processProviderWebhook('mock_webhook', { 'x-webhook-id': 'webhook-same-id' }, correctPayload);
   assert.equal(duplicate.duplicate, true);
-  const reconciled = await reconcileGatewayPayment('int_paguei_test', created.payment.id);
+  const reconciled = await reconcileGatewayPayment('int_paguei_test', String(created.payment.id));
   assert.equal(reconciled.status, 'succeeded');
 });
