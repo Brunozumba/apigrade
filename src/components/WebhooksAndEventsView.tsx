@@ -1,29 +1,35 @@
 import React, { useState } from 'react';
 import {
+  Bell,
   Check,
   Copy,
   Edit3,
   GitBranch,
   Globe,
+  KeyRound,
   Link2,
   Play,
   Plus,
   Power,
   RefreshCw,
   Send,
+  ShieldAlert,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import type {
+  AlertRulePublic,
   AuditLogPublic,
   DeliveryLogPublic,
   EndpointInspectionResult,
   EventDefinitionPublic,
   HttpMethod,
+  InboundWebhookAttemptPublic,
   PrimaryApiPublic,
   RequestLogPublic,
   SecondaryApiPublic,
+  UserNotificationPublic,
   WebhookPublic,
   WorkspaceBaseUrls,
 } from '../shared/types';
@@ -106,6 +112,12 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   const [editVariantSlug, setEditVariantSlug] = useState('');
   const [editVariantSaving, setEditVariantSaving] = useState(false);
   const [editVariantError, setEditVariantError] = useState<string | null>(null);
+
+  // Signing Secret Update / Rotation Modal State
+  const [secretTarget, setSecretTarget] = useState<WebhookPublic | null>(null);
+  const [nextSecretValue, setNextSecretValue] = useState('');
+  const [secretSaving, setSecretSaving] = useState(false);
+  const [secretError, setSecretError] = useState<string | null>(null);
 
   const [notice, setNotice] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
@@ -319,6 +331,75 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
       setEditVariantError(err instanceof ApiError ? err.message : 'Erro ao actualizar variante.');
     } finally {
       setEditVariantSaving(false);
+    }
+  };
+
+  const openSecretModal = (wh: WebhookPublic) => {
+    setSecretTarget(wh);
+    setNextSecretValue('');
+    setSecretError(null);
+  };
+
+  const handleSaveSigningSecret = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!secretTarget) return;
+    const trimmed = nextSecretValue.trim();
+    if (trimmed.length < 8) {
+      setSecretError('O segredo de assinatura deve ter pelo menos 8 caracteres.');
+      return;
+    }
+    setSecretSaving(true);
+    setSecretError(null);
+    setNotice(null);
+    try {
+      await apiRequest(`/api/webhooks/${secretTarget.id}`, {
+        method: 'PATCH',
+        body: { signingSecret: trimmed },
+      });
+      setNotice(
+        `Segredo de assinatura do webhook "${secretTarget.name}" actualizado e gravado com sucesso. Reenvie agora o evento de teste no provedor.`
+      );
+      setSecretTarget(null);
+      setNextSecretValue('');
+      await onRefresh();
+    } catch (err) {
+      setSecretError(err instanceof ApiError ? err.message : 'Erro ao actualizar o segredo de assinatura.');
+    } finally {
+      setSecretSaving(false);
+    }
+  };
+
+  const handleRotateSigningSecret = async () => {
+    if (!secretTarget) return;
+    setSecretSaving(true);
+    setSecretError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ webhook: WebhookPublic; plainSigningSecret?: string }>(
+        `/api/webhooks/${secretTarget.id}`,
+        {
+          method: 'PATCH',
+          body: { rotateSigningSecret: true },
+        }
+      );
+      if (res.plainSigningSecret) {
+        setRevealedSecret({
+          name: `${res.webhook.name} (novo segredo)`,
+          secret: res.plainSigningSecret,
+          brandedUrl: res.webhook.brandedWebhookUrl,
+          liveIngestUrl: res.webhook.generatedIngestUrl,
+        });
+      }
+      setNotice(
+        `Novo segredo gerado para "${res.webhook.name}". Copie-o e cole no painel do provedor externo antes de reenviar o webhook.`
+      );
+      setSecretTarget(null);
+      setNextSecretValue('');
+      await onRefresh();
+    } catch (err) {
+      setSecretError(err instanceof ApiError ? err.message : 'Erro ao gerar novo segredo de assinatura.');
+    } finally {
+      setSecretSaving(false);
     }
   };
 
@@ -805,6 +886,17 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                         >
                           <Send className="w-3.5 h-3.5" />
                           <span>{testingId === wh.id ? 'A enviar...' : 'Testar HTTPS'}</span>
+                        </button>
+                      )}
+
+                      {wh.authType === 'hmac' && (
+                        <button
+                          type="button"
+                          onClick={() => openSecretModal(wh)}
+                          className="px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg flex items-center gap-1.5"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>Actualizar Segredo</span>
                         </button>
                       )}
 
@@ -1490,6 +1582,104 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal: Actualizar ou Rodar Segredo HMAC */}
+      {secretTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Actualizar segredo de assinatura de ${secretTarget.name}`}
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-amber-600" />
+                  <span>Actualizar Segredo HMAC</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Webhook: <strong className="text-slate-800">{secretTarget.name}</strong> ({secretTarget.slug})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSecretTarget(null)}
+                aria-label="Fechar modal de segredo"
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-lg p-3 text-xs leading-relaxed">
+              Para corrigir <strong>&ldquo;Assinatura HMAC não corresponde&rdquo;</strong>, cole exactamente o segredo
+              configurado no portal do provedor externo (ex.: MoMenu / paguei.ao) e guarde. O segredo é encriptado com
+              AES-256-GCM e nunca fica visível em texto simples.
+            </div>
+
+            {secretError && (
+              <div className="bg-red-50 border border-red-200 text-red-800 rounded-lg px-3 py-2 text-xs">
+                {secretError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveSigningSecret} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Segredo actual configurado no ApiGrade
+                </label>
+                <div className="font-mono text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                  {secretTarget.signingSecretHint || 'Não definido'}
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="webhook-signing-secret-input" className="block text-xs font-medium text-slate-700 mb-1">
+                  Novo segredo do provedor (ex.: MoMenu / paguei.ao)
+                </label>
+                <input
+                  id="webhook-signing-secret-input"
+                  type="password"
+                  value={nextSecretValue}
+                  onChange={(e) => setNextSecretValue(e.target.value)}
+                  placeholder="Cole aqui o segredo exacto (mín. 8 caracteres)"
+                  autoComplete="new-password"
+                  className="w-full font-mono text-xs border border-slate-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={handleRotateSigningSecret}
+                  disabled={secretSaving}
+                  className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Gerar Novo Segredo</span>
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSecretTarget(null)}
+                    className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={secretSaving || nextSecretValue.trim().length < 8}
+                    className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-slate-300 rounded-lg"
+                  >
+                    {secretSaving ? 'A guardar...' : 'Guardar Segredo'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -1732,6 +1922,11 @@ interface LogsViewProps {
   deliveries: DeliveryLogPublic[];
   requestLogs: RequestLogPublic[];
   auditLogs: AuditLogPublic[];
+  inboundAttempts?: InboundWebhookAttemptPublic[];
+  alertRule?: AlertRulePublic;
+  alertNotifications?: UserNotificationPublic[];
+  unreadAlertCount?: number;
+  initialSubTab?: 'inbound' | 'deliveries' | 'alerts';
   onRefresh: () => Promise<void>;
 }
 
@@ -1741,12 +1936,22 @@ export const LogsAndDlqView: React.FC<
   deliveries,
   requestLogs,
   auditLogs,
+  inboundAttempts = [],
+  alertRule,
+  alertNotifications = [],
+  unreadAlertCount = 0,
+  initialSubTab = 'inbound',
   onRefresh,
   liveMode = false,
   onToggleLive,
 }) => {
   const { t } = useI18n();
-  const [subTab, setSubTab] = useState<'deliveries' | 'dlq' | 'requests' | 'audit'>('deliveries');
+  const [subTab, setSubTab] = useState<'inbound' | 'deliveries' | 'dlq' | 'alerts' | 'requests' | 'audit'>(
+    initialSubTab
+  );
+  const [outcomeFilter, setOutcomeFilter] = useState<'all' | 'accepted' | 'deduplicated' | 'rejected'>('all');
+  const [replayingAttemptId, setReplayingAttemptId] = useState<string | null>(null);
+  const [confirmRejectedAttempt, setConfirmRejectedAttempt] = useState<InboundWebhookAttemptPublic | null>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [retryingAll, setRetryingAll] = useState(false);
   const [bulkMessage, setBulkMessage] = useState<string | null>(null);
@@ -1754,18 +1959,55 @@ export const LogsAndDlqView: React.FC<
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  // Automatic Alert Rule draft state
+  const [ruleEnabled, setRuleEnabled] = useState(alertRule?.enabled ?? true);
+  const [inboundThreshold, setInboundThreshold] = useState(alertRule?.inboundAuthFailureThreshold ?? 3);
+  const [outboundThreshold, setOutboundThreshold] = useState(alertRule?.outboundFailureThreshold ?? 3);
+  const [windowMinutes, setWindowMinutes] = useState(alertRule?.windowMinutes ?? 15);
+  const [savingRule, setSavingRule] = useState(false);
+  const [ackingAlerts, setAckingAlerts] = useState(false);
+
+  React.useEffect(() => {
+    if (alertRule) {
+      setRuleEnabled(alertRule.enabled);
+      setInboundThreshold(alertRule.inboundAuthFailureThreshold);
+      setOutboundThreshold(alertRule.outboundFailureThreshold);
+      setWindowMinutes(alertRule.windowMinutes);
+    }
+  }, [alertRule]);
+
+  React.useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
   const failedDeliveries = deliveries.filter(
     (d) =>
       Boolean(d.webhookId) &&
       (d.status === 'dead_letter' || d.status === 'retrying' || (d.httpStatus > 0 && d.httpStatus >= 400))
   );
   const dlqItems = deliveries.filter((d) => d.status === 'dead_letter');
+  const rejectedInboundCount = inboundAttempts.filter((a) => a.outcome === 'rejected').length;
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const matchesSearch = (textParts: Array<string | number | null | undefined>) => {
     if (!normalizedQuery) return true;
     return textParts.some((p) => String(p ?? '').toLowerCase().includes(normalizedQuery));
   };
+
+  const visibleInbound = inboundAttempts.filter((a) => {
+    if (outcomeFilter !== 'all' && a.outcome !== outcomeFilter) return false;
+    return matchesSearch([
+      a.slug,
+      a.webhookName,
+      a.eventName,
+      a.idempotencyKey,
+      a.httpStatus,
+      a.errorReason,
+      a.signatureHeaderName,
+      a.timestampHeaderName,
+      a.id,
+    ]);
+  });
 
   const visibleDeliveries = (subTab === 'dlq' ? dlqItems : deliveries).filter((d) =>
     matchesSearch([d.eventName, d.webhookName, d.targetUrl, d.httpStatus, d.status, d.errorMessage, d.id])
@@ -1776,6 +2018,105 @@ export const LogsAndDlqView: React.FC<
   const visibleAudits = auditLogs.filter((a) =>
     matchesSearch([a.action, a.targetType, a.targetId, a.ipAddress])
   );
+
+  const getInboundFixHint = (attempt: InboundWebhookAttemptPublic): string | null => {
+    if (attempt.outcome !== 'rejected') return null;
+    const reason = (attempt.errorReason || '').toLowerCase();
+    if (reason.includes('timestamp expirado')) {
+      return t(
+        'Dica: o relógio do servidor emissor está adiantado/atrasado em mais de 5 minutos ou está a reenviar um pedido antigo. Clique em "Reenviar" no portal de origem para gerar um novo timestamp.',
+        'Hint: the sender clock differs by more than 5 minutes or this is an old retry. Trigger a fresh resend from the provider portal.'
+      );
+    }
+    if (reason.includes('timestamp inválido')) {
+      return t(
+        'Dica: o cabeçalho de data/hora enviado não está num formato reconhecido (segundos, milissegundos ou ISO 8601).',
+        'Hint: the timestamp header is not in a recognized format (seconds, milliseconds, or ISO 8601).'
+      );
+    }
+    if (reason.includes('em falta') || !attempt.signatureHeaderName) {
+      return t(
+        'Dica: nenhum cabeçalho de assinatura HMAC foi enviado. Confirme no portal do provedor se o segredo de assinatura está configurado.',
+        'Hint: no HMAC signature header was sent. Verify that signing is enabled with your secret in the provider portal.'
+      );
+    }
+    if (reason.includes('não corresponde') || reason.includes('inválida')) {
+      return t(
+        'Dica: o segredo HMAC guardado no ApiGrade não coincide com o do provedor. Verifique se rodou o segredo recentemente.',
+        'Hint: the HMAC secret stored in ApiGrade does not match the provider secret. Check whether you rotated the secret recently.'
+      );
+    }
+    if (attempt.httpStatus === 403) {
+      return t(
+        'Dica: este webhook está pausado/inactivo. Reactive-o na secção Webhooks.',
+        'Hint: this webhook is inactive. Re-enable it in the Webhooks section.'
+      );
+    }
+    return null;
+  };
+
+  const handleReplayInbound = async (attempt: InboundWebhookAttemptPublic, allowRejected = false) => {
+    setReplayingAttemptId(attempt.id);
+    setBulkMessage(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; matchedWebhooks: number }>(
+        `/api/inbound-attempts/${attempt.id}/replay`,
+        { method: 'POST', body: allowRejected ? { allowRejected: true } : {} }
+      );
+      setConfirmRejectedAttempt(null);
+      setBulkMessage(
+        t(
+          `Reenvio concluído para ${res.matchedWebhooks} destino(s) subscrito(s) (evento: ${attempt.eventName || 'webhook.replayed'}).`,
+          `Replay dispatched to ${res.matchedWebhooks} subscribed destination(s) (event: ${attempt.eventName || 'webhook.replayed'}).`
+        )
+      );
+      await onRefresh();
+    } catch (err) {
+      setBulkMessage(err instanceof ApiError ? err.message : t('Falha ao reenviar pedido.', 'Failed to replay attempt.'));
+    } finally {
+      setReplayingAttemptId(null);
+    }
+  };
+
+  const handleSaveAlertRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingRule(true);
+    setBulkMessage(null);
+    try {
+      await apiRequest('/api/alert-rules', {
+        method: 'PUT',
+        body: {
+          enabled: ruleEnabled,
+          inboundAuthFailureThreshold: Number(inboundThreshold),
+          outboundFailureThreshold: Number(outboundThreshold),
+          windowMinutes: Number(windowMinutes),
+        },
+      });
+      setBulkMessage(t('Regras automáticas de alerta guardadas com sucesso.', 'Automatic alert rules saved successfully.'));
+      await onRefresh();
+    } catch (err) {
+      setBulkMessage(err instanceof ApiError ? err.message : t('Erro ao guardar regras.', 'Failed to save alert rules.'));
+    } finally {
+      setSavingRule(false);
+    }
+  };
+
+  const handleAcknowledgeAlerts = async () => {
+    setAckingAlerts(true);
+    try {
+      await apiRequest('/api/alert-rules/acknowledge', { method: 'POST' });
+      await onRefresh();
+    } finally {
+      setAckingAlerts(false);
+    }
+  };
+
+  const buildInboundCurl = (a: InboundWebhookAttemptPublic) => {
+    const body = JSON.stringify(a.payloadPreview ?? {}).replace(/'/g, "'\\''");
+    const sigLine = a.signatureHeaderName ? ` \\\n  -H "${a.signatureHeaderName}: sha256=<SUA_ASSINATURA_HMAC>"` : '';
+    const tsLine = a.timestampHeaderName ? ` \\\n  -H "${a.timestampHeaderName}: ${new Date().toISOString()}"` : '';
+    return `curl -X ${a.method || 'POST'} "${window.location.origin}${a.endpointPath}" \\\n  -H "Content-Type: application/json"${tsLine}${sigLine} \\\n  -d '${body}'`;
+  };
 
   const copyValue = async (key: string, text: string) => {
     await copyToClipboard(text);
@@ -1884,8 +2225,18 @@ export const LogsAndDlqView: React.FC<
         <div className="flex flex-wrap gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
           {(
             [
+              [
+                'inbound',
+                `${t('Inspetor de Entrada', 'Inbound Inspector')} (${inboundAttempts.length}${
+                  rejectedInboundCount > 0 ? ` · ${rejectedInboundCount} !` : ''
+                })`,
+              ],
               ['deliveries', `${t('Entregas', 'Deliveries')} (${deliveries.length})`],
               ['dlq', `Dead Letter (${dlqItems.length})`],
+              [
+                'alerts',
+                `${t('Alertas', 'Alerts')}${unreadAlertCount > 0 ? ` (${unreadAlertCount})` : ''}`,
+              ],
               ['requests', `${t('Pedidos HTTP', 'HTTP Requests')} (${requestLogs.length})`],
               ['audit', `${t('Auditoria', 'Audit')} (${auditLogs.length})`],
             ] as const
@@ -1912,6 +2263,322 @@ export const LogsAndDlqView: React.FC<
           className="w-full sm:w-72 px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
         />
       </div>
+
+      {confirmRejectedAttempt && (
+        <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+          <div>
+            <strong>{t('Confirmar reenvio manual de pedido rejeitado?', 'Confirm manual replay of rejected request?')}</strong>
+            <div className="mt-0.5 text-amber-800">
+              {t(
+                `O pedido "${confirmRejectedAttempt.eventName || 'webhook.received'}" em /webhooks/${confirmRejectedAttempt.slug} falhou na validação (${confirmRejectedAttempt.errorReason || `HTTP ${confirmRejectedAttempt.httpStatus}`}). Só reenvie se reconhecer a origem.`,
+                `The request "${confirmRejectedAttempt.eventName || 'webhook.received'}" at /webhooks/${confirmRejectedAttempt.slug} failed validation (${confirmRejectedAttempt.errorReason || `HTTP ${confirmRejectedAttempt.httpStatus}`}). Only replay if you trust the source.`
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmRejectedAttempt(null)}
+              className="px-3 py-1.5 bg-white border border-amber-300 rounded-lg font-medium cursor-pointer"
+            >
+              {t('Cancelar', 'Cancel')}
+            </button>
+            <button
+              type="button"
+              disabled={replayingAttemptId === confirmRejectedAttempt.id}
+              onClick={() => void handleReplayInbound(confirmRejectedAttempt, true)}
+              className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-medium cursor-pointer"
+            >
+              {t('Confirmar Reenvio', 'Confirm Replay')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {subTab === 'inbound' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              {(
+                [
+                  ['all', t('Todos', 'All')],
+                  ['accepted', t('Aceites', 'Accepted')],
+                  ['deduplicated', t('Duplicados', 'Deduplicated')],
+                  ['rejected', t('Rejeitados', 'Rejected')],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setOutcomeFilter(key)}
+                  className={`px-3 py-1 rounded-md border font-medium cursor-pointer ${
+                    outcomeFilter === key
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="text-[11px] text-slate-500">
+              {t(
+                'Cabeçalhos sensíveis (assinaturas, chaves, cookies) são sempre redigidos automaticamente.',
+                'Sensitive headers (signatures, keys, cookies) are always automatically redacted.'
+              )}
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            {visibleInbound.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">
+                {t(
+                  'Nenhum pedido de webhook recebido ainda. Quando um provedor (ex.: MoMenu) enviar um evento para /webhooks/seu-slug, ele aparecerá aqui em tempo real — mesmo que seja rejeitado.',
+                  'No inbound webhook requests recorded yet. Whenever a provider sends an event to /webhooks/your-slug, it will appear here live — even if rejected.'
+                )}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {visibleInbound.map((a) => {
+                  const fixHint = getInboundFixHint(a);
+                  const isExpanded = expandedId === a.id;
+                  return (
+                    <div key={a.id} className="p-4 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-semibold text-slate-900">
+                            {a.eventName || 'webhook.received'}
+                          </span>
+                          <span className="text-slate-300">·</span>
+                          <span
+                            className={`font-medium ${
+                              a.outcome === 'accepted'
+                                ? 'text-emerald-700'
+                                : a.outcome === 'deduplicated'
+                                ? 'text-blue-700'
+                                : 'text-red-700'
+                            }`}
+                          >
+                            {a.outcome === 'accepted'
+                              ? t('Aceite', 'Accepted')
+                              : a.outcome === 'deduplicated'
+                              ? t('Duplicado (idempotente)', 'Deduplicated')
+                              : t('Rejeitado', 'Rejected')}
+                          </span>
+                          <span className="text-slate-300">·</span>
+                          <span className="font-mono text-slate-600 tabular-nums">
+                            HTTP {a.httpStatus} · {a.latencyMs}ms
+                          </span>
+                          {a.isRedelivery && (
+                            <>
+                              <span className="text-slate-300">·</span>
+                              <span className="text-amber-700 font-medium">{t('Reenvio', 'Redelivery')}</span>
+                            </>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-slate-400">{formatDateTime(a.createdAt)}</span>
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(isExpanded ? null : a.id)}
+                            className="text-[#1D4ED8] hover:underline font-medium cursor-pointer"
+                          >
+                            {isExpanded ? t('Ocultar', 'Hide') : t('Inspeccionar', 'Inspect')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={replayingAttemptId === a.id}
+                            onClick={() =>
+                              a.outcome === 'rejected'
+                                ? setConfirmRejectedAttempt(a)
+                                : void handleReplayInbound(a, false)
+                            }
+                            className="px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+                          >
+                            {replayingAttemptId === a.id ? t('A reenviar...', 'Replaying...') : t('Reenviar', 'Replay')}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono truncate">
+                        {a.method} {a.endpointPath} · auth: {a.authType} · {t('assinatura', 'signature')}:{' '}
+                        {a.signatureHeaderName || t('ausente', 'missing')} · timestamp:{' '}
+                        {a.timestampHeaderName ? `${a.timestampHeaderName} (${a.timestampKind})` : t('ausente', 'none')}
+                        {a.idempotencyKey ? ` · id: ${a.idempotencyKey}` : ''}
+                      </div>
+                      {a.errorReason && (
+                        <div className="text-xs text-red-700 flex items-center gap-1.5">
+                          <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                          <span>{a.errorReason}</span>
+                        </div>
+                      )}
+                      {fixHint && <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">{fixHint}</div>}
+
+                      {isExpanded && (
+                        <div className="space-y-3 pt-2">
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
+                                <span>{t('Cabeçalhos Seguros (redigidos)', 'Safe Headers (redacted)')}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => void copyValue(`hdr-${a.id}`, JSON.stringify(a.safeHeaders, null, 2))}
+                                  className="text-[#1D4ED8] hover:underline cursor-pointer"
+                                >
+                                  {copiedId === `hdr-${a.id}` ? t('Copiado', 'Copied') : t('Copiar', 'Copy')}
+                                </button>
+                              </div>
+                              <pre className="p-2.5 bg-slate-50 border border-slate-200 text-slate-800 rounded-lg text-[11px] font-mono overflow-x-auto max-h-56">
+                                {JSON.stringify(a.safeHeaders, null, 2)}
+                              </pre>
+                            </div>
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
+                                <span>{t('Payload Recebido (redigido)', 'Received Payload (redacted)')}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => void copyValue(`pld-${a.id}`, JSON.stringify(a.payloadPreview ?? {}, null, 2))}
+                                  className="text-[#1D4ED8] hover:underline cursor-pointer"
+                                >
+                                  {copiedId === `pld-${a.id}` ? t('Copiado', 'Copied') : t('Copiar JSON', 'Copy JSON')}
+                                </button>
+                              </div>
+                              <pre className="p-2.5 bg-slate-900 text-slate-100 rounded-lg text-[11px] font-mono overflow-x-auto max-h-56">
+                                {JSON.stringify(a.payloadPreview ?? {}, null, 2)}
+                              </pre>
+                            </div>
+                          </div>
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
+                              <span>{t('Comando cURL de Referência (desenvolvedor)', 'Developer Reference cURL')}</span>
+                              <button
+                                type="button"
+                                onClick={() => void copyValue(`inb-curl-${a.id}`, buildInboundCurl(a))}
+                                className="text-[#1D4ED8] hover:underline cursor-pointer"
+                              >
+                                {copiedId === `inb-curl-${a.id}` ? t('Copiado', 'Copied') : t('Copiar cURL', 'Copy cURL')}
+                              </button>
+                            </div>
+                            <pre className="p-2.5 bg-slate-950 text-sky-200 rounded-lg text-[11px] font-mono overflow-x-auto">
+                              {buildInboundCurl(a)}
+                            </pre>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'alerts' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <form onSubmit={handleSaveAlertRule} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
+              <Bell className="w-4 h-4 text-[#1D4ED8]" />
+              <span>{t('Regras de Alerta Automático', 'Automatic Alert Rules')}</span>
+            </div>
+            <p className="text-xs text-slate-600">
+              {t(
+                'O ApiGrade cria automaticamente alertas internos no painel quando detecta falhas repetidas em webhooks de entrada ou saída.',
+                'ApiGrade automatically raises in-app alerts whenever repeated inbound or outbound webhook failures occur.'
+              )}
+            </p>
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={ruleEnabled}
+                onChange={(e) => setRuleEnabled(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              <span>{t('Activar alertas automáticos no painel', 'Enable automatic in-app alerts')}</span>
+            </label>
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium text-slate-700">
+                {t('Falhas de entrada (401/403/429) para alertar', 'Inbound rejections to trigger alert')}
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                value={inboundThreshold}
+                onChange={(e) => setInboundThreshold(Number(e.target.value))}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+              />
+            </label>
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium text-slate-700">
+                {t('Falhas de entrega de saída para alertar', 'Outbound delivery failures to trigger alert')}
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                value={outboundThreshold}
+                onChange={(e) => setOutboundThreshold(Number(e.target.value))}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+              />
+            </label>
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium text-slate-700">
+                {t('Janela de tempo (minutos)', 'Time window (minutes)')}
+              </span>
+              <input
+                type="number"
+                min={5}
+                max={1440}
+                value={windowMinutes}
+                onChange={(e) => setWindowMinutes(Number(e.target.value))}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={savingRule}
+              className="w-full py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg cursor-pointer"
+            >
+              {savingRule ? t('A guardar...', 'Saving...') : t('Guardar Regras', 'Save Rules')}
+            </button>
+          </form>
+
+          <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="text-sm font-semibold text-slate-900">
+                {t('Alertas e Notificações Recentes', 'Recent Alerts & Notifications')} ({alertNotifications.length})
+              </div>
+              {unreadAlertCount > 0 && (
+                <button
+                  type="button"
+                  disabled={ackingAlerts}
+                  onClick={() => void handleAcknowledgeAlerts()}
+                  className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+                >
+                  {ackingAlerts ? t('A actualizar...', 'Updating...') : t('Marcar todas como lidas', 'Mark all read')}
+                </button>
+              )}
+            </div>
+            {alertNotifications.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">
+                {t('Sem alertas automáticos registados até ao momento.', 'No automatic alerts recorded yet.')}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {alertNotifications.map((n) => (
+                  <div key={n.id} className={`p-4 space-y-1 text-xs ${n.read ? '' : 'bg-amber-50/40'}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">{n.title}</span>
+                      <span className="text-slate-400">{formatDateTime(n.createdAt)}</span>
+                    </div>
+                    <p className="text-slate-600">{n.message}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {(subTab === 'deliveries' || subTab === 'dlq') && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">

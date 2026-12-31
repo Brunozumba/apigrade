@@ -14,7 +14,10 @@ import { checkDatabaseHealth, recordConsentInNeon } from './src/db/index.ts';
 import {
   assertEncryptionKeyReady,
   decryptSecret,
+  DEFAULT_WEBHOOK_MAX_SKEW_SEC,
   getEncryptionKeyStatus,
+  redactHeaders,
+  redactSensitiveData,
   verifyCronSecret,
   verifyHmacSignature,
   verifyTokenHash,
@@ -507,6 +510,7 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
 
   // LIVE INBOUND WEBHOOK RECEIVER (Branded /webhooks/:slug + Legacy /api/webhooks/ingest/:token)
   const handleWebhookIngest = async (req: express.Request, res: express.Response) => {
+    const startedAt = Date.now();
     const token = String(req.params.ingestToken ?? '').trim();
     const normalizedToken = token.toLowerCase();
     const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? JSON.stringify(req.body ?? {});
@@ -528,8 +532,130 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       return;
     }
 
+    const getFirstHeaderWithName = (names: string[]): { name: string | null; value: string } => {
+      for (const name of names) {
+        const val = req.headers[name];
+        if (typeof val === 'string' && val.trim()) return { name, value: val.trim() };
+      }
+      return { name: null, value: '' };
+    };
+
+    const sigMeta = getFirstHeaderWithName([
+      'x-apigrade-signature',
+      'x-webhook-signature',
+      'webhook-signature',
+      'x-hub-signature-256',
+      'x-signature',
+      'x-momenu-signature',
+    ]);
+    const tsMeta = getFirstHeaderWithName([
+      'x-webhook-timestamp',
+      'webhook-timestamp',
+      'svix-timestamp',
+      'x-apigrade-timestamp',
+      'x-momenu-timestamp',
+      'x-timestamp',
+    ]);
+    const webhookIdMeta = getFirstHeaderWithName([
+      'x-webhook-id',
+      'webhook-id',
+      'svix-id',
+    ]);
+    const sigHeader = sigMeta.value;
+    const timestampHeader = tsMeta.value;
+    const webhookIdHeader = webhookIdMeta.value;
+    const timestampKind: 'none' | 'sec' | 'ms' | 'iso' | 'unknown' = !timestampHeader
+      ? 'none'
+      : /^\d{13,}$/.test(timestampHeader)
+      ? 'ms'
+      : /^\d{9,11}$/.test(timestampHeader)
+      ? 'sec'
+      : Number.isFinite(Date.parse(timestampHeader))
+      ? 'iso'
+      : 'unknown';
+
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    const parsedFormBody =
+      typeof req.body === 'string' && contentType.includes('application/x-www-form-urlencoded')
+        ? Object.fromEntries(new URLSearchParams(rawBody).entries())
+        : null;
+    const inboundBody =
+      parsedFormBody || (req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null);
+
+    const previewPayload = (): Record<string, unknown> | null => {
+      const base = inboundBody ?? (rawBody ? { raw: rawBody.slice(0, 1000) } : null);
+      if (!base) return null;
+      return redactSensitiveData(base) as Record<string, unknown>;
+    };
+
+    const safeIncomingHeaders = (): Record<string, string> => {
+      const raw: Record<string, string> = {};
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (typeof v === 'string') raw[k] = v.slice(0, 300);
+      }
+      return redactHeaders(raw);
+    };
+
+    const detectedEventName =
+      getFirstHeaderWithName(['x-apigrade-event', 'x-webhook-event', 'x-event-type', 'x-event-name']).value ||
+      (typeof inboundBody?.event === 'string' && inboundBody.event.trim()) ||
+      (typeof inboundBody?.type === 'string' && inboundBody.type.trim()) ||
+      primary?.pollingEventName ||
+      webhook?.subscribedEvents.find((e) => e !== '*') ||
+      'webhook.received';
+
+    const detectedIdempotencyKey =
+      getFirstHeaderWithName([
+        'x-apigrade-idempotency-key',
+        'x-webhook-id',
+        'x-event-id',
+        'x-delivery-id',
+        'idempotency-key',
+      ]).value ||
+      (typeof inboundBody?.merchantTransactionId === 'string' && inboundBody.merchantTransactionId.trim()) ||
+      (typeof inboundBody?.id === 'string' && inboundBody.id.trim()) ||
+      null;
+
+    const isRedelivery = String(req.headers['x-webhook-redelivery'] ?? '').toLowerCase() === 'true';
+    const resolvedAuthType = primary?.webhookSigningSecretEncrypted
+      ? 'hmac'
+      : webhook?.authType ?? 'none';
+    const resolvedSlug = webhook?.slug || secondary?.slug || normalizedToken;
+    const resolvedName = webhook?.name || secondary?.name || primary?.name || resolvedSlug;
+
+    const recordAttempt = (
+      outcome: 'accepted' | 'deduplicated' | 'rejected',
+      httpStatus: number,
+      opts: { errorReason?: string | null; idempotencyKey?: string | null; eventName?: string | null } = {}
+    ) => {
+      store.recordInboundWebhookAttempt({
+        ownerId,
+        webhookId: webhook?.id ?? null,
+        webhookName: resolvedName,
+        endpointPath: req.path,
+        slug: resolvedSlug,
+        method: req.method.toUpperCase(),
+        outcome,
+        httpStatus,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        eventName: opts.eventName ?? detectedEventName,
+        idempotencyKey: opts.idempotencyKey ?? detectedIdempotencyKey,
+        isRedelivery,
+        authType: resolvedAuthType,
+        signatureHeaderName: sigMeta.name,
+        timestampHeaderName: tsMeta.name,
+        timestampKind,
+        errorReason: opts.errorReason ?? null,
+        safeHeaders: safeIncomingHeaders(),
+        payloadPreview: previewPayload(),
+        ipAddress: getClientIp(req),
+      });
+    };
+
     if (webhook && webhook.status !== 'active') {
-      res.status(403).json({ error: 'Este Webhook encontra-se desactivado.' });
+      const msg = 'Este Webhook encontra-se desactivado.';
+      recordAttempt('rejected', 403, { errorReason: msg });
+      res.status(403).json({ error: msg });
       return;
     }
 
@@ -539,35 +665,13 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     res.setHeader('X-RateLimit-Limit', '120');
     res.setHeader('X-RateLimit-Remaining', String(whRate.remaining));
     if (!whRate.allowed) {
+      const msg = 'Limite de requisições excedido para este Webhook.';
+      recordAttempt('rejected', 429, { errorReason: msg });
       res.setHeader('Retry-After', String(whRate.retryAfterSec));
-      res.status(429).json({ error: 'Limite de requisições excedido para este Webhook.' });
+      res.status(429).json({ error: msg });
       return;
     }
 
-    // Mandatory signature / token verification based on endpoint configuration
-    const getFirstHeader = (names: string[]): string => {
-      for (const name of names) {
-        const val = req.headers[name];
-        if (typeof val === 'string' && val.trim()) return val.trim();
-      }
-      return '';
-    };
-
-    const sigHeader = getFirstHeader([
-      'x-apigrade-signature',
-      'x-webhook-signature',
-      'webhook-signature',
-      'x-hub-signature-256',
-      'x-signature',
-      'x-momenu-signature',
-    ]);
-    const timestampHeader = getFirstHeader([
-      'x-webhook-timestamp',
-      'webhook-timestamp',
-      'x-apigrade-timestamp',
-      'x-momenu-timestamp',
-      'x-timestamp',
-    ]);
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
 
     if (primary?.webhookSigningSecretEncrypted) {
@@ -575,43 +679,43 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       try {
         secret = decryptSecret(primary.webhookSigningSecretEncrypted);
       } catch {
-        res.status(503).json({
-          error:
-            'O segredo de assinatura HMAC deste endpoint precisa de ser reintroduzido no painel ApiGrade antes de receber webhooks assinados.',
-          code: 'WEBHOOK_SECRET_REENTRY_REQUIRED',
-        });
+        const msg =
+          'O segredo de assinatura HMAC deste endpoint precisa de ser reintroduzido no painel ApiGrade antes de receber webhooks assinados.';
+        recordAttempt('rejected', 503, { errorReason: msg });
+        res.status(503).json({ error: msg, code: 'WEBHOOK_SECRET_REENTRY_REQUIRED' });
         return;
       }
       if (!sigHeader) {
-        res.status(401).json({ error: 'Assinatura HMAC obrigatória em falta (cabeçalho X-ApiGrade-Signature).' });
+        const msg = 'Assinatura HMAC obrigatória em falta (cabeçalho X-ApiGrade-Signature).';
+        recordAttempt('rejected', 401, { errorReason: msg });
+        res.status(401).json({ error: msg });
         return;
       }
       const check = verifyHmacSignature(
         secret,
         rawBody,
         sigHeader,
-        300,
+        DEFAULT_WEBHOOK_MAX_SKEW_SEC,
         Math.floor(Date.now() / 1000),
-        timestampHeader || undefined
+        timestampHeader || undefined,
+        webhookIdHeader || undefined
       );
       if (!check.valid) {
+        const msg = check.reason ?? 'Assinatura HMAC inválida.';
         logger.warn('Inbound primary webhook HMAC verification failed', {
           endpoint: `/webhooks/${normalizedToken}`,
           meta: {
-            reason: check.reason,
+            reason: msg,
+            digestKind: check.digestKind ?? 'invalid',
+            signatureHeaderName: sigMeta.name,
             hasTimestampHeader: Boolean(timestampHeader),
-            timestampKind: !timestampHeader
-              ? 'none'
-              : /^\d{13,}$/.test(timestampHeader)
-              ? 'ms'
-              : /^\d{9,11}$/.test(timestampHeader)
-              ? 'sec'
-              : Number.isFinite(Date.parse(timestampHeader))
-              ? 'iso'
-              : 'unknown',
+            timestampKind,
+            hasWebhookId: Boolean(webhookIdHeader),
+            maxSkewSec: DEFAULT_WEBHOOK_MAX_SKEW_SEC,
           },
         });
-        res.status(401).json({ error: check.reason ?? 'Assinatura HMAC inválida.' });
+        recordAttempt('rejected', 401, { errorReason: msg });
+        res.status(401).json({ error: msg });
         return;
       }
     } else if (webhook && webhook.signingSecretEncrypted && webhook.authType === 'hmac') {
@@ -619,43 +723,42 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       try {
         secret = decryptSecret(webhook.signingSecretEncrypted);
       } catch {
-        res.status(503).json({
-          error:
-            'O segredo de assinatura HMAC deste webhook precisa de ser reintroduzido no painel ApiGrade.',
-          code: 'WEBHOOK_SECRET_REENTRY_REQUIRED',
-        });
+        const msg = 'O segredo de assinatura HMAC deste webhook precisa de ser reintroduzido no painel ApiGrade.';
+        recordAttempt('rejected', 503, { errorReason: msg });
+        res.status(503).json({ error: msg, code: 'WEBHOOK_SECRET_REENTRY_REQUIRED' });
         return;
       }
       if (!sigHeader) {
-        res.status(401).json({ error: 'Assinatura HMAC obrigatória em falta (cabeçalho X-ApiGrade-Signature).' });
+        const msg = 'Assinatura HMAC obrigatória em falta (cabeçalho X-ApiGrade-Signature).';
+        recordAttempt('rejected', 401, { errorReason: msg });
+        res.status(401).json({ error: msg });
         return;
       }
       const check = verifyHmacSignature(
         secret,
         rawBody,
         sigHeader,
-        300,
+        DEFAULT_WEBHOOK_MAX_SKEW_SEC,
         Math.floor(Date.now() / 1000),
-        timestampHeader || undefined
+        timestampHeader || undefined,
+        webhookIdHeader || undefined
       );
       if (!check.valid) {
+        const msg = check.reason ?? 'Assinatura HMAC inválida.';
         logger.warn('Inbound webhook HMAC verification failed', {
           endpoint: `/webhooks/${webhook.slug || normalizedToken}`,
           meta: {
-            reason: check.reason,
+            reason: msg,
+            digestKind: check.digestKind ?? 'invalid',
+            signatureHeaderName: sigMeta.name,
             hasTimestampHeader: Boolean(timestampHeader),
-            timestampKind: !timestampHeader
-              ? 'none'
-              : /^\d{13,}$/.test(timestampHeader)
-              ? 'ms'
-              : /^\d{9,11}$/.test(timestampHeader)
-              ? 'sec'
-              : Number.isFinite(Date.parse(timestampHeader))
-              ? 'iso'
-              : 'unknown',
+            timestampKind,
+            hasWebhookId: Boolean(webhookIdHeader),
+            maxSkewSec: DEFAULT_WEBHOOK_MAX_SKEW_SEC,
           },
         });
-        res.status(401).json({ error: check.reason ?? 'Assinatura HMAC inválida.' });
+        recordAttempt('rejected', 401, { errorReason: msg });
+        res.status(401).json({ error: msg });
         return;
       }
     } else if (webhook && webhook.signingSecretEncrypted && webhook.authType === 'basic') {
@@ -663,7 +766,9 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       try {
         secret = decryptSecret(webhook.signingSecretEncrypted);
       } catch {
-        res.status(503).json({ error: 'As credenciais Basic Auth deste webhook precisam de ser reintroduzidas.', code: 'WEBHOOK_SECRET_REENTRY_REQUIRED' });
+        const msg = 'As credenciais Basic Auth deste webhook precisam de ser reintroduzidas.';
+        recordAttempt('rejected', 503, { errorReason: msg });
+        res.status(503).json({ error: msg, code: 'WEBHOOK_SECRET_REENTRY_REQUIRED' });
         return;
       }
       const provided = authHeader.startsWith('Basic ') ? authHeader.slice('Basic '.length).trim() : '';
@@ -671,7 +776,9 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       const providedBuf = Buffer.from(provided, 'utf8');
       const expectedBuf = Buffer.from(expected, 'utf8');
       if (!providedBuf.length || providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
-        res.status(401).json({ error: 'Credenciais Basic Auth ausentes ou inválidas.' });
+        const msg = 'Credenciais Basic Auth ausentes ou inválidas.';
+        recordAttempt('rejected', 401, { errorReason: msg });
+        res.status(401).json({ error: msg });
         return;
       }
     } else if (webhook && webhook.signingSecretEncrypted && (webhook.authType === 'api_key' || webhook.authType === 'custom_header')) {
@@ -679,7 +786,9 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       try {
         secret = decryptSecret(webhook.signingSecretEncrypted);
       } catch {
-        res.status(503).json({ error: 'A chave deste webhook precisa de ser reintroduzida.', code: 'WEBHOOK_SECRET_REENTRY_REQUIRED' });
+        const msg = 'A chave deste webhook precisa de ser reintroduzida.';
+        recordAttempt('rejected', 503, { errorReason: msg });
+        res.status(503).json({ error: msg, code: 'WEBHOOK_SECRET_REENTRY_REQUIRED' });
         return;
       }
       const headerName = (webhook.authHeaderName || 'X-API-Key').toLowerCase();
@@ -687,7 +796,9 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       const providedBuf = Buffer.from(provided, 'utf8');
       const expectedBuf = Buffer.from(secret, 'utf8');
       if (!providedBuf.length || providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
-        res.status(401).json({ error: 'Chave de autenticação ausente ou inválida.' });
+        const msg = 'Chave de autenticação ausente ou inválida.';
+        recordAttempt('rejected', 401, { errorReason: msg });
+        res.status(401).json({ error: msg });
         return;
       }
     } else if (webhook && webhook.signingSecretEncrypted && webhook.authType === 'bearer') {
@@ -695,10 +806,9 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       try {
         secret = decryptSecret(webhook.signingSecretEncrypted);
       } catch {
-        res.status(503).json({
-          error: 'O token Bearer deste webhook precisa de ser reintroduzido no painel ApiGrade.',
-          code: 'WEBHOOK_SECRET_REENTRY_REQUIRED',
-        });
+        const msg = 'O token Bearer deste webhook precisa de ser reintroduzido no painel ApiGrade.';
+        recordAttempt('rejected', 503, { errorReason: msg });
+        res.status(503).json({ error: msg, code: 'WEBHOOK_SECRET_REENTRY_REQUIRED' });
         return;
       }
       const provided = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
@@ -709,38 +819,15 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
         providedBuf.length > 0 &&
         crypto.timingSafeEqual(providedBuf, expectedBuf);
       if (!tokenMatches) {
-        res.status(401).json({ error: 'Token Bearer ausente ou inválido.' });
+        const msg = 'Token Bearer ausente ou inválido.';
+        recordAttempt('rejected', 401, { errorReason: msg });
+        res.status(401).json({ error: msg });
         return;
       }
     }
 
-    const contentType = String(req.headers['content-type'] || '').toLowerCase();
-    const parsedFormBody = typeof req.body === 'string' && contentType.includes('application/x-www-form-urlencoded')
-      ? Object.fromEntries(new URLSearchParams(rawBody).entries())
-      : null;
-    const inboundBody = parsedFormBody || (req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : null);
-    const eventName =
-      (typeof req.headers['x-apigrade-event'] === 'string' && req.headers['x-apigrade-event'].trim()) ||
-      (typeof req.headers['x-webhook-event'] === 'string' && req.headers['x-webhook-event'].trim()) ||
-      (typeof req.headers['x-event-type'] === 'string' && req.headers['x-event-type'].trim()) ||
-      (typeof req.headers['x-event-name'] === 'string' && req.headers['x-event-name'].trim()) ||
-      (typeof inboundBody?.event === 'string' && inboundBody.event.trim()) ||
-      (typeof inboundBody?.type === 'string' && inboundBody.type.trim()) ||
-      primary?.pollingEventName ||
-      webhook?.subscribedEvents.find((e) => e !== '*') ||
-      'webhook.received';
-    // Provider-compatible deduplication: prefer the stable delivery ID, then the
-    // merchant transaction ID. Both are scoped by owner inside dispatchEvent.
-    const idempotencyKey =
-      (typeof req.headers['x-apigrade-idempotency-key'] === 'string' && req.headers['x-apigrade-idempotency-key'].trim()) ||
-      (typeof req.headers['x-webhook-id'] === 'string' && req.headers['x-webhook-id'].trim()) ||
-      (typeof req.headers['x-event-id'] === 'string' && req.headers['x-event-id'].trim()) ||
-      (typeof req.headers['x-delivery-id'] === 'string' && req.headers['x-delivery-id'].trim()) ||
-      (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
-      (typeof inboundBody?.merchantTransactionId === 'string' && inboundBody.merchantTransactionId.trim()) ||
-      (typeof inboundBody?.id === 'string' && inboundBody.id.trim()) ||
-      undefined;
-
+    const eventName = detectedEventName;
+    const idempotencyKey = detectedIdempotencyKey || undefined;
     const payload = inboundBody || { raw: rawBody, contentType: contentType || 'application/octet-stream' };
 
     const requestOrigin = (() => {
@@ -761,6 +848,11 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
       secondaryApiId: secondary?.id ?? null,
       sourceWebhookId: webhook?.id ?? null,
       publicOrigin: requestOrigin,
+    });
+
+    recordAttempt(result.deduplicated ? 'deduplicated' : 'accepted', 202, {
+      idempotencyKey: result.idempotencyKey,
+      eventName,
     });
 
     res.status(202).json({

@@ -515,6 +515,13 @@ async function executeDeliveryAttempt(
     delivery.nextRetryAt = nextRetryAt;
     webhook.failedCount += 1;
     upsertPersistentRetryJob(delivery, webhook, nextRetryAt, result.error ?? null);
+    store.checkOutboundFailureAlert(
+      webhook.ownerId,
+      webhook.id,
+      webhook.name,
+      result.httpStatus,
+      result.error ?? null
+    );
     if (scheduleNextIfFailed) {
       scheduleRetry(delivery.id, webhook.id, backoff);
     }
@@ -523,6 +530,13 @@ async function executeDeliveryAttempt(
     delivery.nextRetryAt = null;
     webhook.failedCount += 1;
     finalizePersistentRetryJob(delivery.id, 'dead_letter', result.error ?? null);
+    store.checkOutboundFailureAlert(
+      webhook.ownerId,
+      webhook.id,
+      webhook.name,
+      result.httpStatus,
+      result.error ?? null
+    );
   }
 
   store.save();

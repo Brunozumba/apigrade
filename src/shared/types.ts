@@ -271,6 +271,38 @@ export interface RequestLogPublic {
   createdAt: string;
 }
 
+export interface InboundWebhookAttemptPublic {
+  id: string;
+  ownerId: string;
+  webhookId: string | null;
+  webhookName: string;
+  endpointPath: string;
+  slug: string;
+  method: string;
+  outcome: 'accepted' | 'deduplicated' | 'rejected';
+  httpStatus: number;
+  latencyMs: number;
+  eventName: string | null;
+  idempotencyKey: string | null;
+  isRedelivery: boolean;
+  authType: string;
+  signatureHeaderName: string | null;
+  timestampHeaderName: string | null;
+  timestampKind: 'none' | 'sec' | 'ms' | 'iso' | 'unknown';
+  errorReason: string | null;
+  safeHeaders: Record<string, string>;
+  payloadPreview: Record<string, unknown> | null;
+  ipAddress: string;
+  createdAt: string;
+}
+
+export interface AlertRulePublic {
+  enabled: boolean;
+  inboundAuthFailureThreshold: number;
+  outboundFailureThreshold: number;
+  windowMinutes: number;
+}
+
 export interface AuditLogPublic {
   id: string;
   actorId: string | null;

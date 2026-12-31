@@ -6,6 +6,7 @@ import {
   assertEncryptionKeyReady,
   canDecryptSecret,
   decryptSecret,
+  DEFAULT_WEBHOOK_MAX_SKEW_SEC,
   encryptSecret,
   generatePrefixedKey,
   generateTotpCode,
@@ -289,6 +290,63 @@ test('HMAC verifier supports milliseconds and ISO 8601 timestamps plus base64 di
   const rawDigestB64 = createHmac('sha256', secret).update(body).digest('base64');
   assert.equal(verifyHmacSignature(secret, body, `sha256=${rawDigestB64}`, 300, nowSec + 5, String(nowMs)).valid, true);
   assert.equal(verifyHmacSignature('wrong_secret', body, `sha256=${rawDigestB64}`, 300, nowSec + 5, String(nowMs)).valid, false);
+});
+
+test('HMAC verifier enforces explicit 5-minute replay window (300s) and supports Svix/colon formats', () => {
+  assert.equal(DEFAULT_WEBHOOK_MAX_SKEW_SEC, 300);
+  const secret = 'momenu_5min_secret_789';
+  const nowSec = 1_798_670_000;
+  const body = JSON.stringify({ event: 'webhook.test', test: true, merchantTransactionId: 'TEST-DB712E4E' });
+  const webhookId = 'test-db712e4e-760e-44eb-b132-f4af9bb6a796';
+
+  // 270s ago (4m30s) inside 5-min window -> accepted
+  const ts270 = nowSec - 270;
+  const sig270 = createHmac('sha256', secret).update(`${ts270}.${body}`).digest('hex');
+  assert.equal(
+    verifyHmacSignature(secret, body, `sha256=${sig270}`, DEFAULT_WEBHOOK_MAX_SKEW_SEC, nowSec, String(ts270)).valid,
+    true
+  );
+
+  // 360s ago (6m) outside 5-min window -> rejected with clear 5 min message
+  const ts360 = nowSec - 360;
+  const sig360 = createHmac('sha256', secret).update(`${ts360}.${body}`).digest('hex');
+  const expiredRes = verifyHmacSignature(
+    secret,
+    body,
+    `sha256=${sig360}`,
+    DEFAULT_WEBHOOK_MAX_SKEW_SEC,
+    nowSec,
+    String(ts360)
+  );
+  assert.equal(expiredRes.valid, false);
+  assert.match(expiredRes.reason ?? '', /5 min/);
+
+  // Svix / Standard Webhooks `${webhookId}.${ts}.${body}` Base64 digest
+  const svixSig = createHmac('sha256', secret).update(`${webhookId}.${nowSec}.${body}`).digest('base64');
+  const svixRes = verifyHmacSignature(
+    secret,
+    body,
+    `v1=${svixSig}`,
+    DEFAULT_WEBHOOK_MAX_SKEW_SEC,
+    nowSec,
+    String(nowSec),
+    webhookId
+  );
+  assert.equal(svixRes.valid, true);
+  assert.equal(svixRes.digestKind, 'base64');
+
+  // Colon-separated `${ts}:${body}` hex digest
+  const colonSig = createHmac('sha256', secret).update(`${nowSec}:${body}`).digest('hex');
+  const colonRes = verifyHmacSignature(
+    secret,
+    body,
+    `sha256=${colonSig}`,
+    DEFAULT_WEBHOOK_MAX_SKEW_SEC,
+    nowSec,
+    String(nowSec)
+  );
+  assert.equal(colonRes.valid, true);
+  assert.equal(colonRes.digestKind, 'hex');
 });
 
 test('safeExternalFetch returns a 3xx response without following it when maxRedirects is zero', async () => {

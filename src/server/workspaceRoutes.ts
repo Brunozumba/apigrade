@@ -1565,9 +1565,49 @@ export function registerWorkspaceRoutes(app: Express): void {
     if (Array.isArray(req.body?.subscribedEvents)) {
       wh.subscribedEvents = req.body.subscribedEvents.filter((e: unknown) => typeof e === 'string').slice(0, 25);
     }
+    let rotatedPlainSecret: string | undefined;
+    if (req.body?.rotateSigningSecret === true) {
+      const generated = generatePrefixedKey('whsec');
+      wh.signingSecretEncrypted = encryptSecret(generated.rawKey);
+      wh.signingSecretHint = maskSecretHint(generated.rawKey);
+      rotatedPlainSecret = generated.rawKey;
+      store.addAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        scope: 'security',
+        action: 'webhook.signing_secret_rotated',
+        targetType: 'webhook',
+        targetId: wh.id,
+        metadata: { slug: wh.slug },
+        ipAddress: getClientIp(req),
+      });
+    } else if (typeof req.body?.signingSecret === 'string' && req.body.signingSecret.trim()) {
+      const nextSecret = req.body.signingSecret.trim();
+      if (nextSecret.length < 8 || nextSecret.length > 512) {
+        res.status(400).json({ error: 'O segredo de assinatura deve ter entre 8 e 512 caracteres.' });
+        return;
+      }
+      wh.signingSecretEncrypted = encryptSecret(nextSecret);
+      wh.signingSecretHint = maskSecretHint(nextSecret);
+      store.addAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        scope: 'security',
+        action: 'webhook.signing_secret_updated',
+        targetType: 'webhook',
+        targetId: wh.id,
+        metadata: { slug: wh.slug },
+        ipAddress: getClientIp(req),
+      });
+    }
     wh.updatedAt = new Date().toISOString();
-    store.save();
-    res.json({ webhook: store.toPublicWebhook(wh, getBaseOrigin(req)) });
+    await store.flush();
+    res.json({
+      webhook: store.toPublicWebhook(wh, getBaseOrigin(req)),
+      ...(rotatedPlainSecret ? { plainSigningSecret: rotatedPlainSecret } : {}),
+    });
   });
 
   app.post('/api/webhooks/:id/test', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
@@ -2006,6 +2046,134 @@ export function registerWorkspaceRoutes(app: Express): void {
     const uid = req.currentUser!.id;
     const logs = store.state.requestLogs.filter((r) => r.ownerId === uid).slice(0, 150);
     res.json({ requestLogs: logs });
+  });
+
+  // Live Inbound Webhook Inspector (includes accepted, deduplicated, and rejected 401/403/429 attempts)
+  app.get('/api/inbound-attempts', requireUserAuth, (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    const outcomeFilter = typeof req.query.outcome === 'string' ? req.query.outcome.trim() : 'all';
+    const slugFilter = typeof req.query.slug === 'string' ? req.query.slug.trim().toLowerCase() : '';
+    const owned = (store.state.inboundWebhookAttempts ?? []).filter((a) => a.ownerId === uid);
+    const summary = {
+      total: owned.length,
+      accepted: owned.filter((a) => a.outcome === 'accepted').length,
+      deduplicated: owned.filter((a) => a.outcome === 'deduplicated').length,
+      rejected: owned.filter((a) => a.outcome === 'rejected').length,
+    };
+    let filtered = owned;
+    if (outcomeFilter && outcomeFilter !== 'all') {
+      filtered = filtered.filter((a) => a.outcome === outcomeFilter);
+    }
+    if (slugFilter) {
+      filtered = filtered.filter((a) => a.slug.toLowerCase().includes(slugFilter));
+    }
+    res.json({ attempts: filtered.slice(0, 150), summary });
+  });
+
+  app.post('/api/inbound-attempts/:id/replay', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const attempt = (store.state.inboundWebhookAttempts ?? []).find(
+      (a) => a.id === req.params.id && a.ownerId === user.id
+    );
+    if (!attempt) {
+      res.status(404).json({ error: 'Registo de entrada não encontrado.' });
+      return;
+    }
+    if (attempt.outcome === 'rejected' && req.body?.allowRejected !== true) {
+      res.status(400).json({
+        error: 'Este pedido foi rejeitado na validação de segurança. Confirme explicitamente o reenvio para destinos.',
+      });
+      return;
+    }
+    const payload: Record<string, unknown> = {
+      ...(attempt.payloadPreview ?? {}),
+      replayedFromAttemptId: attempt.id,
+    };
+    const result = await dispatchEvent({
+      ownerId: user.id,
+      eventName: attempt.eventName || 'webhook.replayed',
+      payload,
+      sourceType: 'manual_dispatch',
+      sourceId: attempt.id,
+      sourceWebhookId: attempt.webhookId,
+    });
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'user',
+      action: 'webhook.inbound_replayed',
+      targetType: 'inbound_attempt',
+      targetId: attempt.id,
+      metadata: {
+        slug: attempt.slug,
+        eventName: attempt.eventName,
+        matchedWebhooks: result.matchedWebhooks,
+        originalOutcome: attempt.outcome,
+      },
+      ipAddress: getClientIp(req),
+    });
+    await store.flush();
+    res.json({
+      ok: true,
+      matchedWebhooks: result.matchedWebhooks,
+      deliveries: result.deliveries,
+    });
+  });
+
+  // Automatic In-App Failure Alert Rules
+  app.get('/api/alert-rules', requireUserAuth, (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    const rule = store.getAlertRule(uid);
+    const notifications = (store.state.userNotifications ?? [])
+      .filter((n) => n.userId === uid)
+      .slice(0, 30);
+    const unreadCount = notifications.filter((n) => !n.read).length;
+    res.json({ rule, notifications, unreadCount });
+  });
+
+  app.put('/api/alert-rules', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const clampInt = (val: unknown, fallback: number, min: number, max: number) => {
+      const n = Number(val);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+    };
+    const nextRule = {
+      enabled: body.enabled !== undefined ? Boolean(body.enabled) : true,
+      inboundAuthFailureThreshold: clampInt(body.inboundAuthFailureThreshold, 3, 1, 50),
+      outboundFailureThreshold: clampInt(body.outboundFailureThreshold, 3, 1, 50),
+      windowMinutes: clampInt(body.windowMinutes, 15, 5, 1440),
+    };
+    store.state.alertRules ??= {};
+    store.state.alertRules[user.id] = nextRule;
+    user.preferences.webhookFailureAlerts = nextRule.enabled;
+    store.addAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      scope: 'user',
+      action: 'alerts.rule_updated',
+      targetType: 'alert_rule',
+      targetId: user.id,
+      metadata: nextRule,
+      ipAddress: getClientIp(req),
+    });
+    await store.flush();
+    res.json({ rule: nextRule });
+  });
+
+  app.post('/api/alert-rules/acknowledge', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res) => {
+    const uid = req.currentUser!.id;
+    let marked = 0;
+    for (const n of store.state.userNotifications ?? []) {
+      if (n.userId === uid && !n.read) {
+        n.read = true;
+        marked += 1;
+      }
+    }
+    if (marked > 0) await store.flush();
+    res.json({ ok: true, markedRead: marked });
   });
 
   app.get('/api/audit-logs', requireUserAuth, (req: AuthedRequest, res) => {

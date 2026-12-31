@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   BookOpen,
   CreditCard,
@@ -20,14 +21,17 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  AlertRulePublic,
   AuditLogPublic,
   DashboardMetrics,
   DeliveryLogPublic,
   EventDefinitionPublic,
+  InboundWebhookAttemptPublic,
   OnboardingProvisionBundle,
   PrimaryApiPublic,
   RequestLogPublic,
   SecondaryApiPublic,
+  UserNotificationPublic,
   UserPublic,
   WebhookPublic,
   WorkspaceBaseUrls,
@@ -110,6 +114,16 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
   const [deliveries, setDeliveries] = useState<DeliveryLogPublic[]>([]);
   const [requestLogs, setRequestLogs] = useState<RequestLogPublic[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogPublic[]>([]);
+  const [inboundAttempts, setInboundAttempts] = useState<InboundWebhookAttemptPublic[]>([]);
+  const [alertRule, setAlertRule] = useState<AlertRulePublic>({
+    enabled: true,
+    inboundAuthFailureThreshold: 3,
+    outboundFailureThreshold: 3,
+    windowMinutes: 15,
+  });
+  const [alertNotifications, setAlertNotifications] = useState<UserNotificationPublic[]>([]);
+  const [unreadAlertCount, setUnreadAlertCount] = useState(0);
+  const [logsInitialSubTab, setLogsInitialSubTab] = useState<'inbound' | 'deliveries' | 'alerts'>('inbound');
   const [baseUrls, setBaseUrls] = useState<WorkspaceBaseUrls>(() => {
     const envBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '');
     const fallbackOrigin =
@@ -132,7 +146,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
   const refreshData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [dash, pri, sec, wh, ev, dlv, reqs, aud, urls] = await Promise.all([
+      const [dash, pri, sec, wh, ev, dlv, reqs, aud, urls, inb, alrt] = await Promise.all([
         apiRequest<{ metrics: DashboardMetrics }>('/api/dashboard'),
         apiRequest<{ primaryApis: PrimaryApiPublic[] }>('/api/primary-apis'),
         apiRequest<{ secondaryApis: SecondaryApiPublic[] }>('/api/secondary-apis'),
@@ -142,6 +156,12 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
         apiRequest<{ requestLogs: RequestLogPublic[] }>('/api/request-logs'),
         apiRequest<{ auditLogs: AuditLogPublic[] }>('/api/audit-logs'),
         apiRequest<WorkspaceBaseUrls>('/api/workspace/base-urls'),
+        apiRequest<{ attempts: InboundWebhookAttemptPublic[] }>('/api/inbound-attempts'),
+        apiRequest<{
+          rule: AlertRulePublic;
+          notifications: UserNotificationPublic[];
+          unreadCount: number;
+        }>('/api/alert-rules'),
       ]);
       setMetrics(dash.metrics);
       setPrimaryApis(pri.primaryApis);
@@ -151,6 +171,10 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
       setDeliveries(dlv.deliveries);
       setRequestLogs(reqs.requestLogs);
       setAuditLogs(aud.auditLogs);
+      setInboundAttempts(inb.attempts ?? []);
+      if (alrt?.rule) setAlertRule(alrt.rule);
+      setAlertNotifications(alrt?.notifications ?? []);
+      setUnreadAlertCount(alrt?.unreadCount ?? 0);
       if (urls?.apiBaseUrl && urls?.webhookReceiveBaseUrl) {
         setBaseUrls(urls);
       }
@@ -228,7 +252,12 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                <span>{label}</span>
+                <span className="flex-1 truncate">{label}</span>
+                {item.id === 'logs' && unreadAlertCount > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-amber-500 text-slate-950 rounded-full tabular-nums">
+                    {unreadAlertCount > 9 ? '9+' : unreadAlertCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -325,6 +354,30 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto">
+          {unreadAlertCount > 0 && activeTab !== 'logs' && (
+            <div className="mb-5 p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span className="font-medium">
+                  {t(
+                    `${unreadAlertCount} alerta(s) automático(s) de webhook/API aguardam verificação.`,
+                    `${unreadAlertCount} automatic webhook/API alert(s) need attention.`
+                  )}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setLogsInitialSubTab('alerts');
+                  setActiveTab('logs');
+                }}
+                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-medium rounded-lg whitespace-nowrap cursor-pointer"
+              >
+                {t('Ver Alertas e Inspetor', 'Open Alerts & Inspector')}
+              </button>
+            </div>
+          )}
+
           {(activeTab === 'dashboard' || activeTab === 'stats') && (
             <DashboardOverview
               metrics={metrics}
@@ -382,6 +435,11 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
               deliveries={deliveries}
               requestLogs={requestLogs}
               auditLogs={auditLogs}
+              inboundAttempts={inboundAttempts}
+              alertRule={alertRule}
+              alertNotifications={alertNotifications}
+              unreadAlertCount={unreadAlertCount}
+              initialSubTab={logsInitialSubTab}
               onRefresh={() => refreshData(false)}
               liveMode={liveMode}
               onToggleLive={() => setLiveMode((v) => !v)}

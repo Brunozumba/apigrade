@@ -469,6 +469,60 @@ test('POST /webhooks/:slug accepts MoMenu webhook.test with ISO 8601 & ms timest
       body,
     });
     assert.equal(resExpired.status, 401);
+
+    // 4. Live Inbound Webhook Inspector recorded all 3 attempts with REDACTED signatures
+    const attempts = (store.state.inboundWebhookAttempts ?? []).filter((a) => a.slug === slug);
+    assert.equal(attempts.length, 3);
+    assert.equal(attempts[0].outcome, 'rejected');
+    assert.equal(attempts[0].httpStatus, 401);
+    assert.equal(attempts[0].signatureHeaderName, 'x-webhook-signature');
+    assert.equal(attempts[0].timestampHeaderName, 'x-webhook-timestamp');
+    assert.equal(attempts[0].timestampKind, 'iso');
+    assert.equal(attempts[0].safeHeaders['x-webhook-signature'], '[REDACTED]');
+    assert.equal(attempts[1].outcome, 'deduplicated');
+    assert.equal(attempts[1].isRedelivery, true);
+    assert.equal(attempts[1].safeHeaders['x-momenu-signature'], '[REDACTED]');
+    assert.equal(attempts[2].outcome, 'accepted');
+
+    // 5. Automatic in-app alert rule fires on 3rd rejection inside window (anti-spam: only 1 alert)
+    store.state.users.push({
+      id: 'usr_momenu_owner',
+      fullName: 'Dono MoMenu',
+      email: 'momenu-owner@test.apigrade.local',
+      passwordHash: cryptoMod.hashPassword('StrongPassword123!'),
+      avatarUrl: null,
+      role: 'user',
+      status: 'active',
+      emailVerified: true,
+      twoFactorEnabled: false,
+      twoFactorSecretEncrypted: null,
+      planId: 'starter',
+      quotas: { maxPrimaryApis: 3, maxSecondaryPerPrimary: 10, maxWebhooks: 10, maxEventsPerMonth: 25000, maxRequestsPerMonth: 50000 },
+      preferences: { emailAlerts: true, webhookFailureAlerts: true, timezone: 'Africa/Luanda' },
+      firebaseUid: null,
+      failedLoginCount: 0,
+      lockedUntil: null,
+      createdAt: now,
+      lastLoginAt: null,
+      lastActivityAt: now,
+    });
+    for (let i = 0; i < 3; i += 1) {
+      await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-webhook-id': `test-spam-${i}`,
+          'x-webhook-timestamp': expiredIso,
+          'x-webhook-signature': `sha256=${sigHex}`,
+        },
+        body,
+      });
+    }
+    const alerts = (store.state.userNotifications ?? []).filter(
+      (n) => n.userId === 'usr_momenu_owner' && n.title.includes('MoMenu Test')
+    );
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].read, false);
   } finally {
     await new Promise<void>((resolve) => whServer.close(() => resolve()));
   }

@@ -4,10 +4,12 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type {
   AccountStatus,
+  AlertRulePublic,
   AuditLogPublic,
   DeliveryLogPublic,
   EventDefinitionPublic,
   HttpMethod,
+  InboundWebhookAttemptPublic,
   PlanRecord,
   PlatformSettings,
   PrimaryApiEndpoint,
@@ -290,6 +292,8 @@ export interface DatabaseState {
   eventDefinitions: EventDefinitionPublic[];
   deliveryLogs: DeliveryLogPublic[];
   requestLogs: RequestLogPublic[];
+  inboundWebhookAttempts?: InboundWebhookAttemptPublic[];
+  alertRules?: Record<string, AlertRulePublic>;
   auditLogs: AuditLogPublic[];
   supportTickets: SupportTicketPublic[];
   retryJobs: RetryJobInternal[];
@@ -483,6 +487,8 @@ function createInitialState(): DatabaseState {
     eventDefinitions: structuredClone(SYSTEM_EVENTS),
     deliveryLogs: [],
     requestLogs: [],
+    inboundWebhookAttempts: [],
+    alertRules: {},
     auditLogs: [],
     supportTickets: [],
     retryJobs: [],
@@ -554,6 +560,13 @@ class ApiGradeStore {
             userNotifications: Array.isArray(remote.payload.userNotifications)
               ? remote.payload.userNotifications
               : [],
+            inboundWebhookAttempts: Array.isArray(remote.payload.inboundWebhookAttempts)
+              ? remote.payload.inboundWebhookAttempts
+              : [],
+            alertRules:
+              remote.payload.alertRules && typeof remote.payload.alertRules === 'object'
+                ? remote.payload.alertRules
+                : {},
             settings: { ...initial.settings, ...(remote.payload.settings ?? {}) },
           };
           this.state.notifications ??= [];
@@ -562,6 +575,8 @@ class ApiGradeStore {
           this.state.mfaEnrollmentTokens ??= [];
           this.state.emailChangeTokens ??= [];
           this.state.userNotifications ??= [];
+          this.state.inboundWebhookAttempts ??= [];
+          this.state.alertRules ??= {};
           this.bootstrapAdminFromEnvIfConfigured();
         } else if (schemaStatus.ok) {
           // Fresh empty PostgreSQL database: preserve valid local state (if any) and seed snapshot v1
@@ -572,6 +587,8 @@ class ApiGradeStore {
           this.state.mfaEnrollmentTokens ??= [];
           this.state.emailChangeTokens ??= [];
           this.state.userNotifications ??= [];
+          this.state.inboundWebhookAttempts ??= [];
+          this.state.alertRules ??= {};
           this.bootstrapAdminFromEnvIfConfigured();
           if (this.pendingNeonSync) {
             clearTimeout(this.pendingNeonSync);
@@ -718,6 +735,11 @@ class ApiGradeStore {
           mfaEnrollmentTokens: Array.isArray(parsed.mfaEnrollmentTokens) ? parsed.mfaEnrollmentTokens : [],
           emailChangeTokens: Array.isArray(parsed.emailChangeTokens) ? parsed.emailChangeTokens : [],
           userNotifications: Array.isArray(parsed.userNotifications) ? parsed.userNotifications : [],
+          inboundWebhookAttempts: Array.isArray(parsed.inboundWebhookAttempts)
+            ? parsed.inboundWebhookAttempts
+            : [],
+          alertRules:
+            parsed.alertRules && typeof parsed.alertRules === 'object' ? parsed.alertRules : {},
           settings: { ...initial.settings, ...(parsed.settings ?? {}) },
         };
       }
@@ -876,6 +898,103 @@ class ApiGradeStore {
     }
     this.save();
     return record;
+  }
+
+  public getAlertRule(ownerId: string): AlertRulePublic {
+    const existing = this.state.alertRules?.[ownerId];
+    return {
+      enabled: existing?.enabled ?? true,
+      inboundAuthFailureThreshold: Math.max(1, Math.min(50, existing?.inboundAuthFailureThreshold ?? 3)),
+      outboundFailureThreshold: Math.max(1, Math.min(50, existing?.outboundFailureThreshold ?? 3)),
+      windowMinutes: Math.max(5, Math.min(1440, existing?.windowMinutes ?? 15)),
+    };
+  }
+
+  public recordInboundWebhookAttempt(
+    entry: Omit<InboundWebhookAttemptPublic, 'id' | 'createdAt'>
+  ): InboundWebhookAttemptPublic {
+    this.state.inboundWebhookAttempts ??= [];
+    const nowMs = Date.now();
+    const record: InboundWebhookAttemptPublic = {
+      ...entry,
+      id: `inb_${crypto.randomBytes(6).toString('hex')}`,
+      createdAt: new Date(nowMs).toISOString(),
+    };
+    this.state.inboundWebhookAttempts.unshift(record);
+    if (this.state.inboundWebhookAttempts.length > 300) {
+      this.state.inboundWebhookAttempts.length = 300;
+    }
+
+    // Automatic in-app alert rule for repeated inbound webhook rejections (auth / timestamp / rate-limit)
+    if (entry.outcome === 'rejected' && entry.ownerId) {
+      const rule = this.getAlertRule(entry.ownerId);
+      const user = this.state.users.find((u) => u.id === entry.ownerId);
+      if (rule.enabled && user?.preferences.webhookFailureAlerts !== false) {
+        const windowStart = nowMs - rule.windowMinutes * 60_000;
+        const recentFailures = this.state.inboundWebhookAttempts.filter(
+          (a) =>
+            a.ownerId === entry.ownerId &&
+            a.slug === entry.slug &&
+            a.outcome === 'rejected' &&
+            Date.parse(a.createdAt) >= windowStart
+        ).length;
+        const alertTitle = `Falhas repetidas no webhook ${entry.webhookName}`;
+        const alreadyAlerted = (this.state.userNotifications ?? []).some(
+          (n) =>
+            n.userId === entry.ownerId &&
+            n.title === alertTitle &&
+            Date.parse(n.createdAt) >= windowStart
+        );
+        if (recentFailures >= rule.inboundAuthFailureThreshold && !alreadyAlerted) {
+          this.addUserNotification({
+            userId: entry.ownerId,
+            kind: 'security',
+            title: alertTitle,
+            message: `${recentFailures} pedidos rejeitados nos últimos ${rule.windowMinutes} min em /webhooks/${entry.slug}. Último motivo: ${entry.errorReason || `HTTP ${entry.httpStatus}`}. Abra Logs & DLQ → Inspetor de Entrada para diagnosticar.`,
+          });
+        }
+      }
+    }
+
+    this.save();
+    return record;
+  }
+
+  public checkOutboundFailureAlert(
+    ownerId: string,
+    webhookId: string,
+    webhookName: string,
+    httpStatus: number,
+    errorMessage: string | null
+  ): void {
+    const rule = this.getAlertRule(ownerId);
+    const user = this.state.users.find((u) => u.id === ownerId);
+    if (!rule.enabled || user?.preferences.webhookFailureAlerts === false) return;
+
+    const windowStart = Date.now() - rule.windowMinutes * 60_000;
+    const recentFailures = this.state.deliveryLogs.filter(
+      (d) =>
+        d.ownerId === ownerId &&
+        d.webhookId === webhookId &&
+        (d.status === 'dead_letter' || d.status === 'retrying' || (d.httpStatus > 0 && d.httpStatus >= 400)) &&
+        Date.parse(d.updatedAt || d.createdAt) >= windowStart
+    ).length;
+
+    const alertTitle = `Falhas de entrega no webhook ${webhookName}`;
+    const alreadyAlerted = (this.state.userNotifications ?? []).some(
+      (n) =>
+        n.userId === ownerId &&
+        n.title === alertTitle &&
+        Date.parse(n.createdAt) >= windowStart
+    );
+    if (recentFailures >= rule.outboundFailureThreshold && !alreadyAlerted) {
+      this.addUserNotification({
+        userId: ownerId,
+        kind: 'system',
+        title: alertTitle,
+        message: `${recentFailures} falhas de entrega nos últimos ${rule.windowMinutes} min (último estado: HTTP ${httpStatus || 'ERR'}${errorMessage ? ` — ${errorMessage}` : ''}). Abra Logs & DLQ para reenviar.`,
+      });
+    }
   }
 
   public toPublicUser(u: UserInternal): UserPublic {
