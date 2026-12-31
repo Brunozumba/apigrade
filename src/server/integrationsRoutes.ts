@@ -401,7 +401,7 @@ export function registerIntegrationsRoutes(app: Express): void {
     return res.status(201).json({ route: { id, name, sourceIntegrationId: source.id, destinationIntegrationId, targetUrl: resolvedTargetUrl, method, eventTypes, status: 'active', createdAt: now } });
   });
 
-  app.post('/api/integrations/:id/events', async (req: Request, res: Response) => {
+  const integrationEventHandler = async (req: Request, res: Response) => {
     const db = getDb();
     if (!db) return res.status(503).json({ error: 'Base de dados indisponível.' });
     const integrationId = String(req.params.id);
@@ -455,7 +455,9 @@ export function registerIntegrationsRoutes(app: Express): void {
       await db.update(schema.integrationEvents).set({ status: 'queued', processedAt: new Date() }).where(eq(schema.integrationEvents.id, eventId));
     }
     return res.status(202).json({ accepted: true, duplicate: false, eventId, queuedDestinations: matching.length });
-  });
+  };
+  app.post('/api/integrations/:id/events', integrationEventHandler);
+  app.post('/connect/v1/events/:id', integrationEventHandler);
 
   app.get('/api/integrations/:id/events', requireUserAuth, async (req: AuthedRequest, res: Response) => {
     const db = getDb();
