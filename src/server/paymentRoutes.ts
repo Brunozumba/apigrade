@@ -50,7 +50,7 @@ function requestRawBody(req: Request): string {
   if (typeof raw === 'string') return raw;
   return req.method === 'GET' || req.method === 'HEAD' ? '' : JSON.stringify(req.body ?? {});
 }
-function verifyPagueiServerRequest(req: Request): boolean {
+export function verifyPagueiServerRequest(req: Request): boolean {
   const secret = (process.env.APIGRADE_PAGUEI_SERVER_SECRET || '').trim();
   if (secret.length < 32) return false;
   const appId = (process.env.APIGRADE_PAGUEI_APP_ID || 'paguei-ao-core').trim();
