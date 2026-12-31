@@ -1210,6 +1210,17 @@ export function registerWorkspaceRoutes(app: Express): void {
       return;
     }
 
+    const canonicalBaseUrl = urlCheck.url.toString().replace(/\/+$/, '');
+    const existingPrimary = store.state.primaryApis.find((api) => {
+      if (api.ownerId !== user.id) return false;
+      try { return new URL(api.baseUrl).toString().replace(/\/+$/, '') === canonicalBaseUrl; }
+      catch { return false; }
+    });
+    if (existingPrimary) {
+      res.status(409).json({ error: 'Esta origem já está ligada. Abra a integração existente para actualizar ou gerir os endpoints.', primaryApiId: existingPrimary.id });
+      return;
+    }
+
     let validatedPollingUrl: string | null = null;
     if (typeof req.body?.pollingUrl === 'string' && req.body.pollingUrl.trim()) {
       const pollingCheck = await validateExternalUrlWithDns(req.body.pollingUrl.trim(), {
