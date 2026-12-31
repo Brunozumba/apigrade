@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, isNull, lte, or } from 'drizzle-orm';
+import { and, desc, eq, isNull, lte, or, sql } from 'drizzle-orm';
 import { getDb } from '../db/index.ts';
 import * as schema from '../db/schema.ts';
 import { decryptSecret, encryptSecret, validateExternalUrl } from './crypto.ts';
@@ -323,9 +323,47 @@ export function getPaymentProviderDiagnostics() {
     fallbackProvider: fallback || null,
     fallbackConfigured: Boolean(b?.isConfigured()),
     fallbackAvailable: Boolean(b?.isConfigured()),
+    webhookConfigured: primary === 'momenu' ? Boolean(process.env.MOMENU_WEBHOOK_SECRET || process.env.MOMENU_API_KEY_WEBHOOK_SECRET) : false,
   };
 }
 
+export async function probePaymentGatewayHealth() {
+  const diagnostics = getPaymentProviderDiagnostics();
+  const primary = getProvider(diagnostics.primaryProvider);
+  const primaryProbe = primary?.isConfigured()
+    ? await primary.healthCheck()
+    : { ok: false, status: null, code: 'PROVIDER_NOT_CONFIGURED', message: 'Fornecedor principal não configurado.' };
+  const fallback = diagnostics.fallbackProvider ? getProvider(diagnostics.fallbackProvider) : null;
+  const fallbackProbe = fallback?.isConfigured() ? await fallback.healthCheck() : null;
+  const db = getDb();
+  let databaseConnected = false;
+  if (db) {
+    try {
+      await db.execute(sql`SELECT 1`);
+      databaseConnected = true;
+    } catch {
+      databaseConnected = false;
+    }
+  }
+  const activeProvider = primaryProbe.ok ? diagnostics.primaryProvider : fallbackProbe?.ok ? diagnostics.fallbackProvider : null;
+  return {
+    ok: Boolean(activeProvider && databaseConnected),
+    ready: Boolean(activeProvider && databaseConnected),
+    databaseConfigured: Boolean(db),
+    databaseConnected,
+    activeProvider,
+    diagnostics,
+    primaryProbe,
+    fallbackProbe,
+    message: !db
+      ? 'Neon PostgreSQL não está configurada. O motor não aceita pagamentos sem persistência durável.'
+      : !databaseConnected
+        ? 'Neon PostgreSQL não está acessível. Nenhuma cobrança pode ser iniciada.'
+        : activeProvider
+          ? `Motor de pagamentos ligado. Fornecedor activo: ${activeProvider}. Esta verificação não criou qualquer cobrança.`
+          : primaryProbe.message || 'Nenhum fornecedor de pagamentos passou na verificação de ligação.',
+  };
+}
 function paymentPublic(row: PaymentOperation): JsonObject {
   return {
     id: row.id,
