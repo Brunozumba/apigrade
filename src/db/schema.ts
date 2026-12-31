@@ -682,3 +682,5 @@ export const betterAuthSchema = {
   account,
   verification,
 };
+
+export { integrationPairingCodes } from './connectSchema.ts';
