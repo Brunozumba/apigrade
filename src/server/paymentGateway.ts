@@ -1019,12 +1019,30 @@ export async function processProviderWebhook(providerCode: string, headers: Reco
   status = providerCode === 'momenu' ? moMenuOperationStatus(rawStatus) ?? status : status;
   if (asString(payload.event) === 'payment.confirmed') status = 'succeeded';
   if (asString(payload.event) === 'invoice.created') status = 'pending';
+
+  // AppyPay explicitly recommends a second GET lookup after each callback.
+  // A webhook claiming success is kept pending until the same merchantTransactionId
+  // is independently confirmed by the provider API.
+  if (providerCode === 'appypay' && status === 'succeeded') {
+    const adapter = getProvider('appypay');
+    if (adapter) {
+      const environment: PaymentEnvironment = payment.environment === 'test' ? 'test' : 'production';
+      const confirmed = await adapter.getPayment(
+        payment.providerTransactionId || providerTransactionId,
+        environment,
+      );
+      status = confirmed.ok && confirmed.status === 'succeeded' ? 'succeeded' : 'pending';
+    } else {
+      status = 'pending';
+    }
+  }
+  const appyPayReference = asObject(responseStatus.reference || payload.reference);
   const updated = await updatePayment(payment.id, {
     providerTransactionId: providerTransactionId || payment.providerTransactionId,
     status,
     invoiceUrl: asString(payload.invoiceUrl || operationData.invoiceUrl) || payment.invoiceUrl,
-    entityCode: asString(payload.entity || operationData.entity) || payment.entityCode,
-    referenceNumber: asString(payload.referenceNumber || operationData.referenceNumber) || payment.referenceNumber,
+    entityCode: asString(payload.entity || appyPayReference.entity || operationData.entity) || payment.entityCode,
+    referenceNumber: asString(payload.referenceNumber || appyPayReference.referenceNumber || operationData.referenceNumber) || payment.referenceNumber,
     failureCode: status === 'failed' || status === 'cancelled' ? asString(payload.errorCode || rawStatus) || 'PROVIDER_PAYMENT_FAILED' : null,
     failureMessage: status === 'failed' || status === 'cancelled' ? asString(payload.message || operationData.message) || 'O fornecedor recusou ou cancelou o pagamento.' : null,
     completedAt: ['succeeded', 'failed', 'cancelled'].includes(status) ? new Date() : payment.completedAt,
