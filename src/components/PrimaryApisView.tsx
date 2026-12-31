@@ -236,7 +236,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
     try {
       const result = await apiRequest<EndpointInspectionResult>('/api/discover/inspect', {
         method: 'POST',
-        body: { url: baseUrl.trim() },
+        body: { url: baseUrl.trim(), authType, authHeaderName, secret: secret.trim() || undefined },
       });
       setDiscoveryResult(result);
       const detectedUrl = result.normalizedUrl || baseUrl.trim();
@@ -266,7 +266,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
           return;
         }
         if (result.authRequired || result.auth === 'unknown' || result.auth === 'hmac') {
-          setFormError('A origem exige autenticação ou não foi possível identificá-la. Introduza a credencial verdadeira e guarde a API; o ApiGrade não inventa credenciais.');
+          setFormError('A origem exige autenticação. Introduza a credencial verdadeira e carregue novamente em Detectar; o ApiGrade não inventa nem substitui credenciais.');
           return;
         }
         const customHeaders = parseCustomHeaders();
