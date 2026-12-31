@@ -233,14 +233,10 @@ test('Signed provider webhook reconciles the payment once and validates amount b
   });
   await assert.rejects(
     () => processProviderWebhook('mock_webhook', { 'x-webhook-id': 'webhook-same-id' }, badPayload),
-    (error: unknown) => error instanceof PaymentGatewayError && error.code === 'WEBHOOK_SIGNATURE_INVALID',
+    (error: unknown) => error instanceof PaymentGatewayError && error.code === 'WEBHOOK_AMOUNT_MISMATCH',
   );
 
-  // The test adapter accepts webhook signatures, so register it again with a permissive verifier.
-  registerPaymentProvider(() => adapter('mock_webhook', async () => ({
-    ok: true, providerCode: 'mock_webhook', providerTransactionId: 'mock-webhook-tx', status: 'pending',
-  }), async () => ({ ok: true, status: 'pending' }), () => true), 'mock_webhook');
-  // The first failure above happened before receipt creation because the adapter has a valid verifier in this run.
+  // The amount mismatch is rejected before the event ID is reserved, so a corrected delivery can be processed.
   const correctPayload = JSON.stringify({
     event: 'payment.confirmed',
     merchantTransactionId: created.payment.reference,
