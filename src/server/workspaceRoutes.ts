@@ -111,6 +111,9 @@ export function registerWorkspaceRoutes(app: Express): void {
     }
     const inspected = await inspectExternalEndpoint(rawUrl, {
       requireHttps: store.state.settings.enforceHttpsOutbound,
+      authType: VALID_AUTH_TYPES.includes(req.body?.authType) ? req.body.authType as PrimaryAuthType : undefined,
+      authHeaderName: typeof req.body?.authHeaderName === 'string' ? req.body.authHeaderName.slice(0, 64) : undefined,
+      secret: typeof req.body?.secret === 'string' ? req.body.secret.slice(0, 2000) : undefined,
     });
     if (!inspected.ok) {
       res.status(400).json({ error: inspected.error });
