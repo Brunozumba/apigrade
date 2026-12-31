@@ -159,40 +159,74 @@ export class PaymentGatewayError extends Error {
 /** MoMenu is an upstream processor adapter only. Paguei must call ApiGrade, never this provider directly. */
 export class MoMenuPaymentProviderAdapter implements PaymentProviderAdapter {
   readonly code = 'momenu';
-  constructor(
-    private readonly baseUrl = (process.env.MOMENU_API_BASE_URL || process.env.MOMENU_BASE_URL || 'https://api.momenu.online').trim().replace(/\/+$/, ''),
-    private readonly apiKey = (process.env.MOMENU_API_KEY || '').trim(),
-    private readonly webhookSecret = (process.env.MOMENU_WEBHOOK_SECRET || process.env.MOMENU_API_KEY_WEBHOOK_SECRET || '').trim(),
-    private readonly fetcher: FetchLike = fetch,
-  ) {}
+  constructor(private readonly fetcher: FetchLike = fetch) {}
 
-  isConfigured(_environment: PaymentEnvironment = 'production'): boolean { return Boolean(this.apiKey && /^https:\/\//i.test(this.baseUrl)); }
+  private runtime(environment: PaymentEnvironment) {
+    const sandbox = environment === 'test';
+    return {
+      baseUrl: (sandbox
+        ? process.env.MOMENU_SANDBOX_API_BASE_URL || ''
+        : process.env.MOMENU_API_BASE_URL || process.env.MOMENU_BASE_URL || 'https://api.momenu.online')
+        .trim().replace(/\/+$/, ''),
+      apiKey: (sandbox ? process.env.MOMENU_SANDBOX_API_KEY || '' : process.env.MOMENU_API_KEY || '').trim(),
+      webhookSecret: (sandbox
+        ? process.env.MOMENU_SANDBOX_WEBHOOK_SECRET || ''
+        : process.env.MOMENU_WEBHOOK_SECRET || process.env.MOMENU_API_KEY_WEBHOOK_SECRET || '').trim(),
+    };
+  }
 
-  async healthCheck() {
-    if (!this.isConfigured()) return { ok: false, status: null, code: 'PROVIDER_NOT_CONFIGURED', message: 'O fornecedor principal ainda não tem URL HTTPS e API key configuradas no servidor ApiGrade.' };
+  isConfigured(environment: PaymentEnvironment = 'production'): boolean {
+    const config = this.runtime(environment);
+    return Boolean(config.apiKey && /^https:\/\//i.test(config.baseUrl));
+  }
+
+  async healthCheck(environment: PaymentEnvironment = 'production') {
+    const config = this.runtime(environment);
+    if (!this.isConfigured(environment)) {
+      return {
+        ok: false, status: null, code: 'PROVIDER_NOT_CONFIGURED',
+        message: `As credenciais MoMenu não estão configuradas para ${environment === 'test' ? 'Sandbox' : 'Produção'}.`,
+      };
+    }
     try {
-      const response = await this.fetcher(`${this.baseUrl}/api/payment/status/__apigrade_connection_probe__`, {
+      const response = await this.fetcher(`${config.baseUrl}/api/payment/status/__apigrade_connection_probe__`, {
         method: 'GET',
-        headers: { Accept: 'application/json', 'x-api-key': this.apiKey },
+        headers: { Accept: 'application/json', 'x-api-key': config.apiKey },
         signal: AbortSignal.timeout(7000),
       });
-      if (response.status === 401) return { ok: false, status: 401, code: 'INVALID_API_KEY', message: 'O fornecedor recusou a API key (401). A chave está incorrecta, revogada ou desactivada.' };
-      if (response.status === 403) return { ok: false, status: 403, code: 'ACCESS_DENIED', message: 'O fornecedor recusou o acesso (403). Verifique o estado da conta e as permissões.' };
-      if (response.status === 404 || response.ok) return { ok: true, status: response.status, code: 'AUTHENTICATED', message: 'Credenciais aceites pelo fornecedor. A verificação não criou qualquer cobrança.' };
-      return { ok: false, status: response.status, code: response.status >= 500 ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_PROBE_UNCONFIRMED', message: `O fornecedor respondeu com HTTP ${response.status}; a autenticação não foi confirmada.` };
+      if (response.status === 401) return { ok: false, status: 401, code: 'INVALID_API_KEY', message: 'A MoMenu recusou a API key (401). Confirme a chave e o ambiente.' };
+      if (response.status === 403) return { ok: false, status: 403, code: 'ACCESS_DENIED', message: 'A MoMenu recusou o acesso (403). Verifique a conta e as permissões.' };
+      if (response.status === 404 || response.ok) return { ok: true, status: response.status, code: 'AUTHENTICATED', message: `Credenciais MoMenu aceites em ${environment === 'test' ? 'Sandbox' : 'Produção'}. Nenhuma cobrança foi criada.` };
+      return { ok: false, status: response.status, code: response.status >= 500 ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_PROBE_UNCONFIRMED', message: `MoMenu respondeu com HTTP ${response.status}; a autenticação não foi confirmada.` };
     } catch {
-      return { ok: false, status: null, code: 'PROVIDER_UNREACHABLE', message: 'Não foi possível contactar o fornecedor para validar as credenciais.' };
+      return { ok: false, status: null, code: 'PROVIDER_UNREACHABLE', message: 'Não foi possível contactar a MoMenu para validar as credenciais.' };
     }
   }
 
   async createPayment(input: CreatePaymentInput, reference: string): Promise<ProviderCreateResult> {
-    if (!this.isConfigured()) return { ok: false, providerCode: this.code, status: 'failed', failureCode: 'PROVIDER_NOT_CONFIGURED', failureMessage: 'O fornecedor não está configurado no servidor ApiGrade.', safeToFallback: true };
+    const config = this.runtime(input.environment);
+    if (!this.isConfigured(input.environment)) {
+      return {
+        ok: false, providerCode: this.code, status: 'failed',
+        failureCode: 'PROVIDER_NOT_CONFIGURED',
+        failureMessage: `MoMenu não está configurada para ${input.environment === 'test' ? 'Sandbox' : 'Produção'}.`,
+        safeToFallback: true,
+      };
+    }
     const isReference = input.methodCode === 'bank_reference';
     const settlement = validateSettlement(input.settlement);
     const localPhone = safePhone(input.customerPhone).slice(3);
     const payload: JsonObject = {
-      paymentInfo: isReference ? { amount: Math.round(input.amountAoa) } : { amount: Math.round(input.amountAoa), phoneNumber: safePhone(input.customerPhone) },
-      products: [{ id: '1', productName: input.productName.trim(), productPrice: Math.round(input.amountAoa), productQuantity: 1, iva: 0 }],
+      paymentInfo: isReference
+        ? { amount: Math.round(input.amountAoa) }
+        : { amount: Math.round(input.amountAoa), phoneNumber: safePhone(input.customerPhone) },
+      products: [{
+        id: '1',
+        productName: input.productName.trim(),
+        productPrice: Math.round(input.amountAoa),
+        productQuantity: 1,
+        iva: 0,
+      }],
       customer: { phone: localPhone, ...(input.customerName ? { name: input.customerName.trim().slice(0, 120) } : {}), ...(input.customerNif ? { nif: input.customerNif.trim().slice(0, 40) } : {}) },
       merchantReferenceId: input.merchantReferenceId,
       externalReference: reference,
@@ -211,12 +245,12 @@ export class MoMenuPaymentProviderAdapter implements PaymentProviderAdapter {
     }
     const endpoint = isReference ? '/api/payment/reference' : '/api/payment/mcx';
     try {
-      const response = await this.fetcher(`${this.baseUrl}${endpoint}`, {
+      const response = await this.fetcher(`${config.baseUrl}${endpoint}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
-          'x-api-key': this.apiKey,
+          'x-api-key': config.apiKey,
           'Idempotency-Key': input.idempotencyKey,
         },
         body: JSON.stringify(payload),
@@ -224,17 +258,33 @@ export class MoMenuPaymentProviderAdapter implements PaymentProviderAdapter {
       });
       const raw = await response.text();
       let parsed: JsonObject = {};
-      try { parsed = raw ? JSON.parse(raw) as JsonObject : {}; } catch { parsed = { message: 'Resposta JSON inválida do fornecedor.' }; }
+      try { parsed = raw ? JSON.parse(raw) as JsonObject : {}; }
+      catch { parsed = { message: 'Resposta JSON inválida do fornecedor.' }; }
       const nested = asObject(parsed.data);
       const errorCode = asString(parsed.code || parsed.errorCode || parsed.error || nested.code || nested.errorCode || nested.error);
       if (response.status === 401 || response.status === 403) {
-        return { ok: false, providerCode: this.code, status: 'failed', failureCode: response.status === 401 ? 'INVALID_API_KEY' : 'ACCESS_DENIED', failureMessage: asString(parsed.message || nested.message) || `O fornecedor recusou a autenticação (HTTP ${response.status}).`, safeToFallback: true };
+        return {
+          ok: false, providerCode: this.code, status: 'failed',
+          failureCode: response.status === 401 ? 'INVALID_API_KEY' : 'ACCESS_DENIED',
+          failureMessage: asString(parsed.message || nested.message) || `A MoMenu recusou a autenticação (HTTP ${response.status}).`,
+          safeToFallback: true,
+        };
       }
       if (response.status >= 500 || response.status === 408 || response.status === 429) {
-        return { ok: false, providerCode: this.code, status: 'unknown', failureCode: 'PROVIDER_RESULT_UNKNOWN', failureMessage: 'O fornecedor não confirmou o resultado. Não repita a cobrança; consulte o mesmo identificador.', safeToFallback: false };
+        return {
+          ok: false, providerCode: this.code, status: 'unknown',
+          failureCode: 'PROVIDER_RESULT_UNKNOWN',
+          failureMessage: 'A MoMenu não confirmou o resultado. Não repita a cobrança; consulte o mesmo identificador.',
+          safeToFallback: false,
+        };
       }
       if (!response.ok || parsed.success === false) {
-        return { ok: false, providerCode: this.code, status: 'failed', failureCode: errorCode || `HTTP_${response.status}`, failureMessage: asString(parsed.message || nested.message || parsed.error || nested.error) || `O fornecedor recusou a operação (HTTP ${response.status}).`, safeToFallback: false };
+        return {
+          ok: false, providerCode: this.code, status: 'failed',
+          failureCode: errorCode || `HTTP_${response.status}`,
+          failureMessage: asString(parsed.message || nested.message || parsed.error || nested.error) || `A MoMenu recusou a operação (HTTP ${response.status}).`,
+          safeToFallback: false,
+        };
       }
       const transactionId = asString(parsed.transactionId || parsed.operationId || parsed.id || nested.transactionId || nested.operationId || nested.id) || reference;
       const rawStatus = parsed.status || nested.status;
@@ -252,39 +302,49 @@ export class MoMenuPaymentProviderAdapter implements PaymentProviderAdapter {
         metadata: { operationId: asString(parsed.operationId || nested.operationId) || null, providerStatus: asString(rawStatus) || null },
       };
     } catch {
-      // A timeout after POST is ambiguous. Never switch providers or submit another POST automatically.
-      return { ok: false, providerCode: this.code, status: 'unknown', failureCode: 'PROVIDER_RESULT_UNKNOWN', failureMessage: 'A ligação terminou sem confirmação. A cobrança pode ter sido criada; consulte o estado antes de qualquer nova tentativa.', safeToFallback: false };
+      return {
+        ok: false, providerCode: this.code, status: 'unknown',
+        failureCode: 'PROVIDER_RESULT_UNKNOWN',
+        failureMessage: 'A ligação à MoMenu terminou sem confirmação. A cobrança pode ter sido criada; consulte o estado antes de qualquer nova tentativa.',
+        safeToFallback: false,
+      };
     }
   }
 
-  async getPayment(providerTransactionId: string): Promise<ProviderStatusResult> {
-    if (!this.isConfigured()) return { ok: false, status: 'unknown', failureCode: 'PROVIDER_NOT_CONFIGURED', failureMessage: 'Fornecedor não configurado.' };
+  async getPayment(providerTransactionId: string, environment: PaymentEnvironment = 'production'): Promise<ProviderStatusResult> {
+    const config = this.runtime(environment);
+    if (!this.isConfigured(environment)) return { ok: false, status: 'unknown', failureCode: 'PROVIDER_NOT_CONFIGURED', failureMessage: 'Fornecedor não configurado neste ambiente.' };
     try {
-      const response = await this.fetcher(`${this.baseUrl}/api/payment/status/${encodeURIComponent(providerTransactionId)}`, {
+      const response = await this.fetcher(`${config.baseUrl}/api/payment/status/${encodeURIComponent(providerTransactionId)}`, {
         method: 'GET',
-        headers: { Accept: 'application/json', 'x-api-key': this.apiKey },
+        headers: { Accept: 'application/json', 'x-api-key': config.apiKey },
         signal: AbortSignal.timeout(10000),
       });
-      if (response.status === 401) return { ok: false, status: 'unknown', failureCode: 'INVALID_API_KEY', failureMessage: 'API key do fornecedor recusada.' };
-      if (response.status === 403) return { ok: false, status: 'unknown', failureCode: 'ACCESS_DENIED', failureMessage: 'Acesso ao estado recusado pelo fornecedor.' };
-      if (!response.ok) return { ok: false, status: 'unknown', failureCode: `HTTP_${response.status}`, failureMessage: 'Não foi possível consultar o estado no fornecedor.' };
+      if (response.status === 401) return { ok: false, status: 'unknown', failureCode: 'INVALID_API_KEY', failureMessage: 'API key MoMenu recusada.' };
+      if (response.status === 403) return { ok: false, status: 'unknown', failureCode: 'ACCESS_DENIED', failureMessage: 'Acesso ao estado MoMenu recusado.' };
+      if (!response.ok) return { ok: false, status: 'unknown', failureCode: `HTTP_${response.status}`, failureMessage: 'Não foi possível consultar o estado MoMenu.' };
       const body = asObject(await response.json().catch(() => ({})));
       return { ok: true, status: statusFromProvider(body.status), invoiceUrl: asString(body.invoiceUrl) || undefined };
     } catch {
-      return { ok: false, status: 'unknown', failureCode: 'PROVIDER_STATUS_UNAVAILABLE', failureMessage: 'Consulta de estado indisponível.' };
+      return { ok: false, status: 'unknown', failureCode: 'PROVIDER_STATUS_UNAVAILABLE', failureMessage: 'Consulta de estado MoMenu indisponível.' };
     }
   }
 
   verifyWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>): boolean {
-    if (!this.webhookSecret) return false;
     const timestamp = headerValue(headers, 'x-webhook-timestamp');
     const signature = headerValue(headers, 'x-webhook-signature').replace(/^sha256=/i, '').toLowerCase();
     if (!timestamp || !/^[a-f0-9]{64}$/.test(signature)) return false;
     const parsedMs = Date.parse(timestamp);
     if (!Number.isFinite(parsedMs) || Math.abs(Date.now() - parsedMs) > 300000) return false;
-    const expected = crypto.createHmac('sha256', this.webhookSecret).update(`${timestamp}.${rawBody}`).digest();
-    const received = Buffer.from(signature, 'hex');
-    return received.length === expected.length && crypto.timingSafeEqual(received, expected);
+    const secrets = [
+      (process.env.MOMENU_WEBHOOK_SECRET || process.env.MOMENU_API_KEY_WEBHOOK_SECRET || '').trim(),
+      (process.env.MOMENU_SANDBOX_WEBHOOK_SECRET || '').trim(),
+    ].filter(Boolean);
+    return secrets.some((secret) => {
+      const expected = crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest();
+      const received = Buffer.from(signature, 'hex');
+      return received.length === expected.length && crypto.timingSafeEqual(received, expected);
+    });
   }
 }
 
