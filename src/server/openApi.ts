@@ -1,4 +1,4 @@
-import type { HttpMethod } from '../shared/types.ts';
+import type { HttpMethod, PrimaryAuthType } from '../shared/types.ts';
 
 const HTTP_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'PROPFIND', 'PROPPATCH', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'SEARCH', 'REPORT', 'PURGE'];
 
@@ -13,6 +13,9 @@ export interface ParsedOpenApiDocument {
   version: string;
   endpoints: DiscoveredOpenApiEndpoint[];
   pollingUrl: string | null;
+  authType: PrimaryAuthType | 'unknown';
+  authHeaderName: string;
+  authRequired: boolean;
 }
 
 function resolveServerUrl(serverUrl: unknown, specUrl: URL): URL | null {
@@ -27,6 +30,55 @@ function resolveServerUrl(serverUrl: unknown, specUrl: URL): URL | null {
   }
 }
 
+function inferOpenApiSecurity(spec: Record<string, unknown>): {
+  authType: PrimaryAuthType | 'unknown'; authHeaderName: string; authRequired: boolean;
+} {
+  const isSwagger = typeof spec.swagger === 'string';
+  const components = spec.components && typeof spec.components === 'object' ? spec.components as Record<string, unknown> : {};
+  const schemes = (isSwagger ? spec.securityDefinitions : components.securitySchemes) as Record<string, unknown> | undefined;
+  let requirements: unknown = spec.security;
+  if (!Array.isArray(requirements)) {
+    const paths = spec.paths && typeof spec.paths === 'object' ? spec.paths as Record<string, unknown> : {};
+    for (const item of Object.values(paths)) {
+      if (!item || typeof item !== 'object') continue;
+      for (const operation of Object.values(item as Record<string, unknown>)) {
+        if (operation && typeof operation === 'object' && Array.isArray((operation as Record<string, unknown>).security)) {
+          requirements = (operation as Record<string, unknown>).security;
+          break;
+        }
+      }
+      if (Array.isArray(requirements)) break;
+    }
+  }
+  if (!Array.isArray(requirements) || requirements.length === 0) {
+    return { authType: 'none', authHeaderName: 'X-API-Key', authRequired: false };
+  }
+  const firstRequirement = requirements.find((entry) => entry && typeof entry === 'object') as Record<string, unknown> | undefined;
+  const schemeName = firstRequirement ? Object.keys(firstRequirement)[0] : undefined;
+  const scheme = schemeName && schemes && typeof schemes[schemeName] === 'object'
+    ? schemes[schemeName] as Record<string, unknown>
+    : null;
+  if (!scheme) return { authType: 'unknown', authHeaderName: 'X-API-Key', authRequired: true };
+  const type = String(scheme.type || '').toLowerCase();
+  const schemeValue = String(scheme.scheme || '').toLowerCase();
+  if (type === 'http' && schemeValue === 'bearer') {
+    return { authType: 'bearer', authHeaderName: 'Authorization', authRequired: true };
+  }
+  if (type === 'http' && schemeValue === 'basic') {
+    return { authType: 'basic', authHeaderName: 'Authorization', authRequired: true };
+  }
+  if (type === 'apikey' || type === 'apiKey') {
+    if (String(scheme.in || '').toLowerCase() === 'header' && typeof scheme.name === 'string') {
+      return { authType: 'api_key', authHeaderName: scheme.name.slice(0, 64), authRequired: true };
+    }
+    return { authType: 'unknown', authHeaderName: 'X-API-Key', authRequired: true };
+  }
+  if (type === 'oauth2' || type === 'openidconnect') {
+    return { authType: 'bearer', authHeaderName: 'Authorization', authRequired: true };
+  }
+  return { authType: 'unknown', authHeaderName: 'X-API-Key', authRequired: true };
+}
+
 export function parseOpenApiDocument(input: unknown, rawSpecUrl: string): ParsedOpenApiDocument | null {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const spec = input as Record<string, unknown>;
@@ -36,6 +88,7 @@ export function parseOpenApiDocument(input: unknown, rawSpecUrl: string): Parsed
   let specUrl: URL;
   try { specUrl = new URL(rawSpecUrl); } catch { return null; }
   const info = spec.info && typeof spec.info === 'object' ? spec.info as Record<string, unknown> : {};
+  const security = inferOpenApiSecurity(spec);
   const servers = Array.isArray(spec.servers) ? spec.servers : [];
   const firstServer = servers[0] && typeof servers[0] === 'object' ? (servers[0] as Record<string, unknown>).url : null;
   const serverUrl = resolveServerUrl(firstServer, specUrl);
@@ -76,5 +129,6 @@ export function parseOpenApiDocument(input: unknown, rawSpecUrl: string): Parsed
     version: typeof info.version === 'string' ? info.version.slice(0, 40) : '',
     endpoints,
     pollingUrl,
+    ...security,
   };
 }
