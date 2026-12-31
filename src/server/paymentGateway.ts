@@ -361,16 +361,8 @@ async function findPaymentById(integrationId: string, paymentId: string): Promis
   }
   return Array.from(memoryPayments.values()).find((row) => row.id === paymentId && row.integrationId === integrationId) ?? null;
 }
-async function findPaymentByProviderTransaction(providerCode: string, providerTransactionId: string): Promise<schema.PaymentOperation | null> {
-  const db = getDb();
-  if (db) {
-    const rows = await db.select().from(schema.paymentOperations)
-      .where(and(eq(schema.paymentOperations.providerCode, providerCode), eq(schema.paymentOperations.providerTransactionId, providerTransactionId))).limit(1);
-    return rows[0] ?? null;
-  }
-  return Array.from(memoryPayments.values()).find((row) => row.providerCode === providerCode && row.providerTransactionId === providerTransactionId) ?? null;
-}
-async function updatePayment(id: string, patch: Partial<typeof schema.paymentOperations.$inferInsert>): Promise<schema.PaymentOperation | null> {
+
+async function updatePayment(id: string, patch: Partial<typeof schema.paymentOperations.$inferInsert>): Promise<PaymentOperation | null> {
   const db = getDb();
   if (db) {
     const rows = await db.update(schema.paymentOperations).set({ ...patch, updatedAt: new Date() })
@@ -464,7 +456,7 @@ export async function createGatewayPayment(input: CreatePaymentInput) {
       return { payment: paymentPublic(raced), replayed: true, httpStatus: raced.status === 'processing' ? 202 : 200 };
     }
   } else {
-    memoryPayments.set(`${input.integrationId}:${idempotencyKey}`, initial as schema.PaymentOperation);
+    memoryPayments.set(`${input.integrationId}:${idempotencyKey}`, initial as PaymentOperation);
   }
 
   let result = await primary.createPayment({ ...input, customerPhone: phone, settlement, callbackUrl: callbackUrl || undefined }, reference);
@@ -495,7 +487,7 @@ export async function createGatewayPayment(input: CreatePaymentInput) {
     completedAt: ['succeeded', 'failed', 'cancelled'].includes(status) ? new Date() : null,
   });
   if (updated && updated.callbackUrl) await deliverPaymentCallback(updated, status === 'succeeded' ? 'payment.succeeded' : status === 'failed' ? 'payment.failed' : 'payment.pending');
-  return { payment: updated ? paymentPublic(updated) : paymentPublic({ ...(initial as schema.PaymentOperation), ...result, status } as schema.PaymentOperation), replayed: false, httpStatus: status === 'processing' ? 202 : 201 };
+  return { payment: updated ? paymentPublic(updated) : paymentPublic({ ...(initial as PaymentOperation), ...result, status } as PaymentOperation), replayed: false, httpStatus: status === 'processing' ? 202 : 201 };
 }
 
 async function saveWebhookReceipt(providerCode: string, webhookId: string, payloadHash: string, paymentId: string | null): Promise<boolean> {
@@ -579,7 +571,7 @@ export async function processProviderWebhook(providerCode: string, headers: Reco
   const webhookId = headerValue(headers, 'x-webhook-id') || asString(payload.eventId || payload.notificationId || payload.id) || sha256(rawBody);
   const reference = asString(payload.merchantTransactionId || payload.externalReference || payload.reference);
   const providerTransactionId = asString(payload.ekwanzaTransactionId || payload.providerTransactionId || payload.transactionId || payload.operationId);
-  let payment: schema.PaymentOperation | null = null;
+  let payment: PaymentOperation | null = null;
   const db = getDb();
   if (db) {
     const conditions = [];
