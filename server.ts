@@ -10,6 +10,7 @@ import { registerAuthRoutes, getClientIp, getBaseOrigin } from './src/server/aut
 import { registerBetterAuthRoutes, isBetterAuthConfigured } from './src/server/betterAuth.ts';
 import { registerWorkspaceRoutes } from './src/server/workspaceRoutes.ts';
 import { registerIntegrationsRoutes, processPendingIntegrationDeliveries } from './src/server/integrationsRoutes.ts';
+import { resolveUniqueDefaultInboundWebhook } from './src/server/webhookRouting.ts';
 import { registerAdminRoutes } from './src/server/adminRoutes.ts';
 import { checkDatabaseHealth, isDatabaseConfigured, recordConsentInNeon } from './src/db/index.ts';
 import {
@@ -989,25 +990,38 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     });
   });
 
-  app.all(['/webhooks', '/webhooks/'], (req, res) => {
-    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null;
-    const eventName =
-      (typeof req.headers['x-apigrade-event'] === 'string' && req.headers['x-apigrade-event'].trim()) ||
-      (typeof req.headers['x-webhook-event'] === 'string' && req.headers['x-webhook-event'].trim()) ||
-      (typeof body?.event === 'string' && body.event.trim()) ||
-      null;
-    const webhookId =
-      (typeof req.headers['x-webhook-id'] === 'string' && req.headers['x-webhook-id'].trim()) ||
-      (typeof req.headers['x-apigrade-idempotency-key'] === 'string' && req.headers['x-apigrade-idempotency-key'].trim()) ||
-      null;
-    res.status(400).json({
-      ok: false,
-      error:
-        'URL de webhook incompleto: enviou para /webhooks sem o identificador final. Configure o URL completo do webhook (/webhooks/<slug>) obtido na secção Webhooks do painel ApiGrade.',
-      expectedPath: '/webhooks/:slug',
-      receivedEvent: eventName,
-      webhookId,
-    });
+  app.all(['/webhooks', '/webhooks/'], async (req, res) => {
+    // Compatibility mode for providers that only allow a fixed base URL.
+    // It is safe only when exactly one active inbound webhook is configured.
+    await store.syncFromPostgresIfNewer(true).catch(() => false);
+    const resolution = resolveUniqueDefaultInboundWebhook(store.state.webhooks);
+    if (!resolution.ok) {
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null;
+      const eventName =
+        (typeof req.headers['x-apigrade-event'] === 'string' && req.headers['x-apigrade-event'].trim()) ||
+        (typeof req.headers['x-webhook-event'] === 'string' && req.headers['x-webhook-event'].trim()) ||
+        (typeof body?.event === 'string' && body.event.trim()) ||
+        null;
+      const webhookId =
+        (typeof req.headers['x-webhook-id'] === 'string' && req.headers['x-webhook-id'].trim()) ||
+        (typeof req.headers['x-apigrade-idempotency-key'] === 'string' && req.headers['x-apigrade-idempotency-key'].trim()) ||
+        null;
+      return res.status(resolution.reason === 'ambiguous' ? 409 : 404).json({
+        ok: false,
+        error: resolution.reason === 'ambiguous'
+          ? 'Existem vários webhooks de entrada activos. Utilize o URL específico /webhooks/<slug> para identificar o destino.'
+          : 'Não existe um webhook de entrada activo para receber este evento. Crie ou active um webhook na secção Webhooks do ApiGrade.',
+        expectedPath: '/webhooks/:slug',
+        activeInboundWebhooks: resolution.count,
+        receivedEvent: eventName,
+        webhookId,
+      });
+    }
+
+    // Reuse the exact same handler as the slug route: HMAC, replay protection,
+    // deduplication, audit logging and routing are not bypassed.
+    req.params = { ...req.params, ingestToken: resolution.webhook.slug || resolution.webhook.ingestToken };
+    return handleWebhookIngest(req, res);
   });
 
   // Liveness verification for generated webhooks (GET /webhooks/:slug)
