@@ -951,6 +951,81 @@ export const integrationAuditLogs = pgTable(
   ]
 );
 
+
+/**
+ * Normalized payment operations. This table is deliberately separate from the
+ * integration state snapshot so idempotency is enforced by PostgreSQL across
+ * every ApiGrade instance.
+ */
+export const paymentOperations = pgTable(
+  'payment_operations',
+  {
+    id: text('id').primaryKey(),
+    integrationId: text('integration_id')
+      .notNull()
+      .references(() => integrations.id, { onDelete: 'cascade' }),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => apigradeUsers.id, { onDelete: 'cascade' }),
+    environment: text('environment').notNull().default('production'),
+    idempotencyKey: text('idempotency_key').notNull(),
+    requestHash: text('request_hash').notNull(),
+    merchantReferenceId: text('merchant_reference_id').notNull().default(''),
+    reference: text('reference').notNull(),
+    amountAoa: integer('amount_aoa').notNull(),
+    currency: text('currency').notNull().default('AOA'),
+    methodCode: text('method_code').notNull(),
+    productName: text('product_name').notNull(),
+    customerPhone: text('customer_phone').notNull(),
+    customerName: text('customer_name').notNull().default(''),
+    providerCode: text('provider_code').notNull(),
+    providerTransactionId: text('provider_transaction_id'),
+    providerMetadata: jsonb('provider_metadata').$type<Record<string, unknown>>().notNull().default({}),
+    status: text('status').notNull().default('processing'),
+    invoiceUrl: text('invoice_url'),
+    entityCode: text('entity_code'),
+    referenceNumber: text('reference_number'),
+    failureCode: text('failure_code'),
+    failureMessage: text('failure_message'),
+    splitConfirmed: boolean('split_confirmed').notNull().default(false),
+    callbackUrl: text('callback_url'),
+    callbackSecretEncrypted: text('callback_secret_encrypted'),
+    callbackStatus: text('callback_status').notNull().default('pending'),
+    callbackAttempts: integer('callback_attempts').notNull().default(0),
+    callbackLastError: text('callback_last_error'),
+    callbackNextRetryAt: timestamp('callback_next_retry_at', { withTimezone: true }),
+    processingLeaseUntil: timestamp('processing_lease_until', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('payment_operations_idempotency_unique_idx').on(table.integrationId, table.idempotencyKey),
+    index('payment_operations_owner_created_idx').on(table.ownerId, table.createdAt),
+    index('payment_operations_provider_tx_idx').on(table.providerCode, table.providerTransactionId),
+    index('payment_operations_status_retry_idx').on(table.status, table.callbackNextRetryAt),
+    index('payment_operations_reference_idx').on(table.integrationId, table.reference),
+  ]
+);
+
+export const paymentWebhookReceipts = pgTable(
+  'payment_webhook_receipts',
+  {
+    id: text('id').primaryKey(),
+    providerCode: text('provider_code').notNull(),
+    providerWebhookId: text('provider_webhook_id').notNull(),
+    paymentOperationId: text('payment_operation_id').references(() => paymentOperations.id, { onDelete: 'set null' }),
+    payloadHash: text('payload_hash').notNull(),
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+    processedAt: timestamp('processed_at', { withTimezone: true }),
+    status: text('status').notNull().default('received'),
+  },
+  (table) => [
+    uniqueIndex('payment_webhook_receipts_provider_event_unique_idx').on(table.providerCode, table.providerWebhookId),
+    index('payment_webhook_receipts_payment_idx').on(table.paymentOperationId),
+  ]
+);
+
 export const betterAuthSchema = {
   user,
   session,

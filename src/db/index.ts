@@ -764,6 +764,8 @@ export const REQUIRED_POSTGRES_TABLES = [
   'integration_deliveries',
   'integration_logs',
   'integration_audit_logs',
+  'payment_operations',
+  'payment_webhook_receipts',
 ] as const;
 
 export async function verifyPostgresSchema(): Promise<{
@@ -855,7 +857,7 @@ export async function ensurePostgresSchema(): Promise<EnsureSchemaResult> {
     };
   }
 
-  const migrationFiles = ['0000_initial.sql', '0001_integrations.sql'];
+  const migrationFiles = ['0000_initial.sql', '0001_integrations.sql', '0002_payment_gateway.sql'];
   let appliedStatements = 0;
   for (const fileName of migrationFiles) {
     const migrationPath = path.resolve(process.cwd(), 'drizzle', fileName);
