@@ -124,3 +124,21 @@ O painel central pode associar APIs principais, APIs secundárias e webhooks já
 - Confirmar o agendamento do worker no ambiente de alojamento. O cron incluído no Vercel Hobby corre diariamente; para processamento frequente é necessário um runtime persistente ou um scheduler externo.
 
 As APIs e webhooks antigos continuam a ser os registos originais. A associação central não migra nem elimina esses registos.
+
+## Emparelhamento seguro por código de utilização única
+
+O proprietário da integração pode iniciar o emparelhamento através de uma sessão autenticada:
+
+- `POST /api/integrations/{integrationId}/pairing-codes` — emite um código aleatório de utilização única, válido por 10 minutos.
+- `POST /connect/v1/pair/exchange` — recebe `{ "code": "..." }` e troca o código por credenciais novas e específicas da aplicação.
+
+Regras de segurança:
+- O código bruto só é devolvido uma vez; a base de dados guarda apenas o hash SHA-256.
+- A emissão de um novo código revoga os códigos pendentes anteriores dessa integração.
+- A troca usa uma actualização condicional atómica no PostgreSQL para impedir reutilização concorrente.
+- O endpoint de troca tem limitação de tentativas por endereço IP.
+- A troca emite uma nova API Key e um novo segredo HMAC para a integração. As credenciais anteriores dessa integração deixam de funcionar.
+- A aplicação cliente deve guardar a API Key e o segredo HMAC exclusivamente no seu backend/gestor de segredos. Nunca os deve devolver ao browser, registar em logs ou enviar para outra aplicação.
+- O código de emparelhamento também é uma credencial temporária: deve ser transmitido apenas ao backend da aplicação que está a ser ligada.
+
+Este fluxo elimina a cópia manual de chaves permanentes. Ainda exige que o proprietário autorize a emissão do código e que o código temporário chegue ao backend cliente. Não é OAuth 2.1/PKCE nem uma autorização silenciosa pelo browser.
