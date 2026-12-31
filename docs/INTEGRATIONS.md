@@ -142,3 +142,14 @@ Regras de segurança:
 - O código de emparelhamento também é uma credencial temporária: deve ser transmitido apenas ao backend da aplicação que está a ser ligada.
 
 Este fluxo elimina a cópia manual de chaves permanentes. Ainda exige que o proprietário autorize a emissão do código e que o código temporário chegue ao backend cliente. Não é OAuth 2.1/PKCE nem uma autorização silenciosa pelo browser.
+
+## Recepção no URL base `/webhooks`
+
+Alguns fornecedores só permitem configurar um URL fixo e não aceitam um identificador dinâmico no caminho. Para esses casos, o ApiGrade aceita também o URL base `/webhooks`, mas apenas quando existe exactamente **um** webhook de entrada activo na conta.
+
+- Com um único webhook de entrada activo, o pedido é encaminhado para esse webhook.
+- Com zero webhooks activos, a API responde `404`.
+- Com mais de um webhook de entrada activo, a API responde `409` e exige o URL específico `/webhooks/{slug}`.
+- O modo base não desactiva nem contorna a validação HMAC, a protecção contra replay, a idempotência, os registos de auditoria ou as regras de encaminhamento. Reutiliza o mesmo processador do URL com slug.
+
+Para contas com vários webhooks, continue a utilizar o URL específico mostrado no painel.
