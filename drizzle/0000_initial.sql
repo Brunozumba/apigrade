@@ -549,4 +549,21 @@ CREATE INDEX IF NOT EXISTS "integration_deliveries_status_retry_idx" ON "integra
 CREATE UNIQUE INDEX IF NOT EXISTS "integration_deliveries_event_route_idx" ON "integration_deliveries" ("event_id", "route_id");
 
 
+-- Links existing ApiGrade APIs and webhooks into the central integrations workspace.
+CREATE TABLE IF NOT EXISTS "integration_resource_links" (
+  "id" text PRIMARY KEY NOT NULL,
+  "owner_id" text NOT NULL,
+  "integration_id" text NOT NULL REFERENCES "integrations"("id") ON DELETE CASCADE,
+  "resource_type" text NOT NULL,
+  "resource_id" text NOT NULL,
+  "resource_name" text NOT NULL,
+  "created_at" timestamptz DEFAULT now() NOT NULL,
+  CONSTRAINT "integration_resource_links_type_check" CHECK ("resource_type" IN ('primary_api', 'secondary_api', 'webhook'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "integration_resource_links_owner_resource_idx"
+  ON "integration_resource_links" ("owner_id", "resource_type", "resource_id");
+CREATE INDEX IF NOT EXISTS "integration_resource_links_integration_idx"
+  ON "integration_resource_links" ("integration_id");
+
+
 COMMIT;
