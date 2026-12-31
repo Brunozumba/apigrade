@@ -637,11 +637,11 @@ export function getPaymentProviderDiagnostics(environment: PaymentEnvironment = 
 export async function probePaymentGatewayHealth(environment: PaymentEnvironment = 'production') {
   const diagnostics = getPaymentProviderDiagnostics(environment);
   const primary = getProvider(diagnostics.primaryProvider);
-  const primaryProbe = primary?.isConfigured(environment)
+  const primaryProbe = primary?.isConfigured(input.environment)
     ? await primary.healthCheck(environment)
     : { ok: false, status: null, code: 'PROVIDER_NOT_CONFIGURED', message: 'Fornecedor principal não configurado para este ambiente.' };
   const fallback = diagnostics.fallbackProvider ? getProvider(diagnostics.fallbackProvider) : null;
-  const fallbackProbe = fallback?.isConfigured(environment) ? await fallback.healthCheck(environment) : null;
+  const fallbackProbe = fallback?.isConfigured(input.environment) ? await fallback.healthCheck(environment) : null;
   const db = getDb();
   let databaseConnected = false;
   if (db) {
@@ -755,7 +755,7 @@ export async function createGatewayPayment(input: CreatePaymentInput) {
   if (!primary?.isConfigured(environment)) {
     const fallbackCode = process.env.PAYMENT_PROVIDER_FALLBACK_CODE?.trim() || '';
     const fallbackAdapter = fallbackCode && fallbackCode !== primaryCode ? getProvider(fallbackCode) : null;
-    if (fallbackAdapter?.isConfigured(environment)) {
+    if (fallbackAdapter?.isConfigured(input.environment)) {
       activePrimaryCode = fallbackCode;
       primary = fallbackAdapter;
     } else {
