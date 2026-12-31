@@ -61,7 +61,10 @@ function adapter(
 }
 
 test('MoMenu MCX adapter sends the documented production payload with idempotency and instantWithdraw', async () => {
-  const previousKey = process.env.MOMENU_API_KEY;
+  resetEnv();
+  process.env.MOMENU_API_BASE_URL = 'https://api.momenu.online';
+  process.env.MOMENU_API_KEY = 'momenu-test-key';
+  process.env.MOMENU_WEBHOOK_SECRET = 'hook-test-secret';
   let sentUrl = '';
   let sentHeaders: HeadersInit | undefined;
   let sentPayload: Record<string, any> = {};
@@ -76,7 +79,7 @@ test('MoMenu MCX adapter sends the documented production payload with idempotenc
     }), { status: 200 });
   };
   try {
-    const provider = new MoMenuPaymentProviderAdapter('https://api.momenu.online', 'momenu-test-key', 'hook-test-secret', fetcher);
+    const provider = new MoMenuPaymentProviderAdapter(fetcher);
     const result = await provider.createPayment(input(), 'PG-TEST-0001');
     assert.equal(sentUrl, 'https://api.momenu.online/api/payment/mcx');
     assert.equal((sentHeaders as Record<string, string>)['x-api-key'], 'momenu-test-key');
@@ -90,12 +93,14 @@ test('MoMenu MCX adapter sends the documented production payload with idempotenc
     assert.equal(result.status, 'pending');
     assert.equal(result.invoiceUrl, 'https://pay.example/checkout/100');
   } finally {
-    if (previousKey === undefined) delete process.env.MOMENU_API_KEY;
-    else process.env.MOMENU_API_KEY = previousKey;
+    resetEnv();
   }
 });
 
 test('MoMenu reference adapter uses the reference endpoint and never marks an issued reference as paid', async () => {
+  resetEnv();
+  process.env.MOMENU_API_BASE_URL = 'https://api.momenu.online';
+  process.env.MOMENU_API_KEY = 'momenu-test-key';
   let sentUrl = '';
   let sentPayload: Record<string, any> = {};
   const fetcher: typeof fetch = async (url, init) => {
@@ -109,7 +114,7 @@ test('MoMenu reference adapter uses the reference endpoint and never marks an is
       referenceNumber: '123456789',
     }), { status: 200 });
   };
-  const provider = new MoMenuPaymentProviderAdapter('https://api.momenu.online', 'momenu-test-key', 'hook-test-secret', fetcher);
+  const provider = new MoMenuPaymentProviderAdapter(fetcher);
   const result = await provider.createPayment(input({ methodCode: 'bank_reference' }), 'PG-REF-0001');
   assert.equal(sentUrl, 'https://api.momenu.online/api/payment/reference');
   assert.equal(sentPayload.instantWithdraw, true);
@@ -121,13 +126,17 @@ test('MoMenu reference adapter uses the reference endpoint and never marks an is
 });
 
 test('MoMenu 401 is safe for provider failover, but timeout and 5xx outcomes are ambiguous', async () => {
-  const unauthorized = new MoMenuPaymentProviderAdapter('https://api.momenu.online', 'bad-key', 'secret', async () =>
+  resetEnv();
+  process.env.MOMENU_API_BASE_URL = 'https://api.momenu.online';
+  process.env.MOMENU_API_KEY = 'bad-key';
+  const unauthorized = new MoMenuPaymentProviderAdapter(async () =>
     new Response(JSON.stringify({ error: 'INVALID_API_KEY' }), { status: 401 }));
   const rejected = await unauthorized.createPayment(input(), 'PG-401');
   assert.equal(rejected.safeToFallback, true);
   assert.equal(rejected.failureCode, 'INVALID_API_KEY');
 
-  const unavailable = new MoMenuPaymentProviderAdapter('https://api.momenu.online', 'key', 'secret', async () =>
+  process.env.MOMENU_API_KEY = 'key';
+  const unavailable = new MoMenuPaymentProviderAdapter(async () =>
     new Response('provider timeout', { status: 502 }));
   const unknown = await unavailable.createPayment(input(), 'PG-502');
   assert.equal(unknown.status, 'unknown');
@@ -139,7 +148,11 @@ test('MoMenu webhook HMAC validates raw body and rejects stale timestamps or alt
   const timestamp = new Date().toISOString();
   const rawBody = JSON.stringify({ event: 'payment.confirmed', merchantTransactionId: 'PG-1' });
   const signature = crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex');
-  const provider = new MoMenuPaymentProviderAdapter('https://api.momenu.online', 'key', secret, fetch);
+  resetEnv();
+  process.env.MOMENU_API_BASE_URL = 'https://api.momenu.online';
+  process.env.MOMENU_API_KEY = 'key';
+  process.env.MOMENU_WEBHOOK_SECRET = secret;
+  const provider = new MoMenuPaymentProviderAdapter(fetch);
   assert.equal(provider.verifyWebhook(rawBody, {
     'x-webhook-timestamp': timestamp,
     'x-webhook-signature': signature,
