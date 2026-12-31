@@ -92,7 +92,7 @@ export const WorkspaceApiDocumentation: React.FC<{
                         const url = safeEndpointUrl(api.baseUrl, endpoint.path);
                         return (
                           <div key={endpoint.id} className="rounded-lg border border-slate-100 bg-slate-50 p-3">
-                            <div className="font-semibold text-slate-800">{endpoint.name}</div>
+                            <div className="font-semibold text-slate-800">{endpoint.description || endpoint.path}</div>
                             <div className="mt-1 break-all font-mono text-slate-600">{endpoint.method} {url}</div>
                             <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words rounded bg-slate-950 p-3 text-[11px] text-slate-100">
                               {`curl -X ${endpoint.method} "${url}" \\\n  -H "Accept: application/json" \\\n  -H "Content-Type: application/json"`}
