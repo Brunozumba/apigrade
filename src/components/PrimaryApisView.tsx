@@ -259,6 +259,10 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
           setFormError(`Esta origem já está ligada ao ApiGrade através de "${duplicate.name}". Abra essa API para gerir os endpoints e webhooks existentes.`);
           return;
         }
+        if (!result.reachable && !result.openApiFound) {
+          setFormError('A origem não respondeu e não foi encontrado um documento OpenAPI. O ApiGrade não vai criar uma integração fictícia. Verifique o URL ou a disponibilidade da origem e tente novamente.');
+          return;
+        }
         if (result.authRequired || result.auth === 'unknown' || result.auth === 'hmac') {
           setFormError('A origem exige autenticação ou não foi possível identificá-la. Introduza a credencial verdadeira e guarde a API; o ApiGrade não inventa credenciais.');
           return;
@@ -276,7 +280,12 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
             baseUrl: detectedUrl, authType: result.auth === 'none' ? 'none' : authType,
             authHeaderName: result.authHeaderName || authHeaderName,
             secret: secret.trim() || undefined, customHeaders, allowedMethods: methods,
-            pollingEnabled: methods.includes('GET'), pollingIntervalSec: 60,
+            endpoints: (result.discoveredEndpoints || []).map((endpoint) => ({
+              path: endpoint.path, method: endpoint.method, description: endpoint.description,
+            })),
+            pollingEnabled: Boolean(result.pollingUrl) || (result.methodsDetected && result.reachable && methods.includes('GET')),
+            pollingUrl: result.pollingUrl || (result.methodsDetected && result.reachable && methods.includes('GET') ? detectedUrl : null),
+            pollingIntervalSec: 60,
             pollingEventName: result.suggestedEvents[0] || 'data.updated',
             generateApiSecret: false, generateWebhookSecret: false,
           },
