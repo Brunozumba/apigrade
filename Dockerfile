@@ -9,6 +9,9 @@ WORKDIR /app
 COPY package.json bun.lock* package-lock.json* ./
 RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
 
+ARG VITE_BUILD_ID=local
+ENV VITE_BUILD_ID=${VITE_BUILD_ID}
+
 COPY . .
 RUN npm run build && npm run build:server
 
