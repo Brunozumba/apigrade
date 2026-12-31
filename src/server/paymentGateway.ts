@@ -752,7 +752,7 @@ export async function createGatewayPayment(input: CreatePaymentInput) {
   const primaryCode = configured[0] || 'momenu';
   let activePrimaryCode = primaryCode;
   let primary = getProvider(primaryCode);
-  if (!primary?.isConfigured(environment)) {
+  if (!primary?.isConfigured(input.environment)) {
     const fallbackCode = process.env.PAYMENT_PROVIDER_FALLBACK_CODE?.trim() || '';
     const fallbackAdapter = fallbackCode && fallbackCode !== activePrimaryCode ? getProvider(fallbackCode) : null;
     if (fallbackAdapter?.isConfigured(input.environment)) {
