@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Express, Request, Response, NextFunction } from 'express';
 import {
   createGatewayPayment,
+  findGatewayPaymentByIdempotency,
   PaymentGatewayError,
   probePaymentGatewayHealth,
   processProviderWebhook,
@@ -238,6 +239,28 @@ export function registerPaymentRoutes(app: Express): void {
         callbackSecret: text(callback.secret) || undefined,
       });
       res.status(result.httpStatus).json({ ok: true, ...result });
+    } catch (error) {
+      sendPaymentError(res, error);
+    }
+  });
+
+  // Resolve an ambiguous POST outcome using the same durable idempotency key.
+  // This is read-only and never creates or retries a charge.
+  app.get('/api/v1/payments/by-idempotency/:idempotencyKey', requirePaymentServiceAuth, async (req: PublicApiRequest, res: Response) => {
+    const integration = requirePaymentIntegration(req, res);
+    if (!integration) return;
+    const key = String(req.params.idempotencyKey || '');
+    if (!key || key.length > 200) {
+      res.status(400).json({ ok: false, error: 'IDEMPOTENCY_KEY_INVALID' });
+      return;
+    }
+    try {
+      const payment = await findGatewayPaymentByIdempotency(integration.id, key);
+      if (!payment) {
+        res.status(404).json({ ok: false, error: 'PAYMENT_NOT_FOUND_FOR_IDEMPOTENCY_KEY' });
+        return;
+      }
+      res.status(200).json({ ok: true, payment });
     } catch (error) {
       sendPaymentError(res, error);
     }
