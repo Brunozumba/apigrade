@@ -16,6 +16,20 @@ Na criação são gerados:
 
 A API Key e o segredo HMAC são apresentados apenas uma vez. Guardar ambos num gestor de palavras-passe. A rotação revoga imediatamente as credenciais anteriores.
 
+## Descoberta automática de serviços
+
+As aplicações podem detectar a API pública do ApiGrade sem credenciais:
+
+- `GET /.well-known/apigrade.json`
+- `GET /connect/v1/discovery`
+- `GET /connect/v1/health`
+
+A resposta descreve a versão do protocolo, capacidades e endpoints. O endpoint de recepção compatível com o protocolo Connect é:
+
+`POST /connect/v1/events/{integrationId}`
+
+É um alias do endpoint legado e aceita `X-ApiGrade-Key` ou `Authorization: Bearer`. A descoberta é pública; o envio de eventos continua autenticado. Não se deve confundir descoberta pública com autorização para aceder a dados privados.
+
 ## Enviar eventos para o ApiGrade
 
 Endpoint:
