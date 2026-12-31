@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyIntegrationRouteRules } from './integrationsRoutes.ts';
+import { applyIntegrationRouteRules, isValidPairingCode } from './integrationsRoutes.ts';
+import { generateOpaqueToken, hashToken } from './crypto.ts';
 
 test('integration route filters match nested fields and reject non-matching events', () => {
   const payload = { type: 'payment.completed', data: { status: 'paid', id: 'pay_123' } };
@@ -38,4 +39,15 @@ test('integration resource links enforce one central association per owner and r
   );
   assert.equal(isDuplicate({ ownerId: 'user-a', resourceType: 'primary_api', resourceId: 'api-1', integrationId: 'int-2' }), true);
   assert.equal(isDuplicate({ ownerId: 'user-b', resourceType: 'primary_api', resourceId: 'api-1', integrationId: 'int-2' }), false);
+});
+
+test('one-time pairing codes use high-entropy URL-safe tokens and are validated strictly', () => {
+  const code = generateOpaqueToken(32);
+  assert.equal(isValidPairingCode(code), true);
+  assert.equal(code.length, 43);
+  assert.match(hashToken(code), /^[a-f0-9]{64}$/);
+  assert.notEqual(hashToken(code), code);
+  assert.equal(isValidPairingCode('short-code'), false);
+  assert.equal(isValidPairingCode('a'.repeat(200)), false);
+  assert.equal(isValidPairingCode(null), false);
 });
