@@ -16,7 +16,7 @@ import {
   type ProviderStatusResult,
 } from './paymentGateway.ts';
 
-const ENV_KEYS = ['PAYMENT_PROVIDER_CODE', 'PAYMENT_PROVIDER_FALLBACK_CODE', 'DATABASE_URL', 'MOMENU_API_KEY', 'MOMENU_WEBHOOK_SECRET', 'APPYPAY_CLIENT_ID', 'APPYPAY_CLIENT_SECRET', 'APPYPAY_GPO_API_KEY', 'APPYPAY_REF_API_KEY', 'APPYPAY_WEBHOOK_USERNAME', 'APPYPAY_WEBHOOK_PASSWORD', 'APPYPAY_SANDBOX_CLIENT_ID', 'APPYPAY_SANDBOX_CLIENT_SECRET', 'APPYPAY_SANDBOX_GPO_API_KEY', 'APPYPAY_SANDBOX_REF_API_KEY', 'APPYPAY_SANDBOX_WEBHOOK_USERNAME', 'APPYPAY_SANDBOX_WEBHOOK_PASSWORD'];
+const ENV_KEYS = ['PAYMENT_PROVIDER_CODE', 'PAYMENT_PROVIDER_FALLBACK_CODE', 'DATABASE_URL', 'APIGRADE_ENCRYPTION_KEY', 'APIGRADE_REQUIRE_ENCRYPTION_KEY', 'APIGRADE_ALLOW_EPHEMERAL_KEY', 'MOMENU_API_KEY', 'MOMENU_WEBHOOK_SECRET', 'APPYPAY_CLIENT_ID', 'APPYPAY_CLIENT_SECRET', 'APPYPAY_GPO_API_KEY', 'APPYPAY_REF_API_KEY', 'APPYPAY_WEBHOOK_USERNAME', 'APPYPAY_WEBHOOK_PASSWORD', 'APPYPAY_SANDBOX_CLIENT_ID', 'APPYPAY_SANDBOX_CLIENT_SECRET', 'APPYPAY_SANDBOX_GPO_API_KEY', 'APPYPAY_SANDBOX_REF_API_KEY', 'APPYPAY_SANDBOX_WEBHOOK_USERNAME', 'APPYPAY_SANDBOX_WEBHOOK_PASSWORD'];
 const originalEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
 function resetEnv() {
   for (const key of ENV_KEYS) {
@@ -466,4 +466,31 @@ test('AppyPay webhook is deduplicated and final status is confirmed by a second 
   assert.equal(reconciled.entityCode, '00348');
   assert.equal(reconciled.referenceNumber, '123456789');
   assert.ok(urls.some(url => url.endsWith(`/v2.0/charges/${merchantTransactionId}`)));
+});
+
+
+test('production callback payment is blocked when persistent encryption key is missing', async () => {
+  const { assertEncryptionKeyReady } = await import('./crypto.ts');
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousKey = process.env.APIGRADE_ENCRYPTION_KEY;
+  const previousStrict = process.env.APIGRADE_REQUIRE_ENCRYPTION_KEY;
+  const previousEphemeral = process.env.APIGRADE_ALLOW_EPHEMERAL_KEY;
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.APIGRADE_REQUIRE_ENCRYPTION_KEY = 'true';
+    process.env.APIGRADE_ALLOW_EPHEMERAL_KEY = 'false';
+    delete process.env.APIGRADE_ENCRYPTION_KEY;
+    assert.throws(() => assertEncryptionKeyReady({ strict: true }));
+    process.env.APIGRADE_ENCRYPTION_KEY = 'a'.repeat(64);
+    assert.doesNotThrow(() => assertEncryptionKeyReady({ strict: true }));
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousKey === undefined) delete process.env.APIGRADE_ENCRYPTION_KEY;
+    else process.env.APIGRADE_ENCRYPTION_KEY = previousKey;
+    if (previousStrict === undefined) delete process.env.APIGRADE_REQUIRE_ENCRYPTION_KEY;
+    else process.env.APIGRADE_REQUIRE_ENCRYPTION_KEY = previousStrict;
+    if (previousEphemeral === undefined) delete process.env.APIGRADE_ALLOW_EPHEMERAL_KEY;
+    else process.env.APIGRADE_ALLOW_EPHEMERAL_KEY = previousEphemeral;
+  }
 });
