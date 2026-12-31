@@ -433,6 +433,7 @@ export interface EndpointInspectionResult {
   discoveredEndpoints?: Array<{ path: string; method: HttpMethod; description: string }>;
   openApiFound?: boolean;
   openApiUrl?: string | null;
+  apiBaseUrl?: string | null;
   pollingUrl?: string | null;
   rateLimit: {
     limit: string | null;
