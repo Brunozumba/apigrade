@@ -762,6 +762,18 @@ function paymentPublic(row: PaymentOperation): JsonObject {
   };
 }
 
+export async function findGatewayPaymentByIdempotency(integrationId: string, idempotencyKey: string) {
+  const db = getDb();
+  const row = db
+    ? (await db.select().from(schema.paymentOperations)
+        .where(and(
+          eq(schema.paymentOperations.integrationId, integrationId),
+          eq(schema.paymentOperations.idempotencyKey, idempotencyKey),
+        )).limit(1))[0]
+    : memoryPayments.get(`${integrationId}:${idempotencyKey}`);
+  return row ? paymentPublic(row) : null;
+}
+
 async function findPaymentById(integrationId: string, paymentId: string): Promise<PaymentOperation | null> {
   const db = getDb();
   if (db) {
