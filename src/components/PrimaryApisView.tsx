@@ -1381,7 +1381,13 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                       ? `Activa (${api.pollingIntervalSec}s · ${api.pollingEventName})`
                       : 'Manual'}
                     {api.lastPolledAt ? ` · Última: ${formatDateTime(api.lastPolledAt)}` : ''}
+                    {api.pollingFailureCount ? ` · Falhas consecutivas: ${api.pollingFailureCount}` : ''}
                   </span>
+                  {api.lastPollingError && (
+                    <p className="mt-1 text-amber-700" title={api.lastPollingError}>
+                      Recuperação automática agendada{api.pollingBackoffUntil ? ` para ${formatDateTime(api.pollingBackoffUntil)}` : ''}: {api.lastPollingError}
+                    </p>
+                  )}
                 </div>
               </div>
 
