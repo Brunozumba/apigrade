@@ -273,6 +273,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
             pollingIntervalSec: 60,
             pollingEventName: result.suggestedEvents[0] || 'data.updated',
             generateWebhookSecret: true,
+            autoProvision: true,
           },
         });
         primary = created.primaryApi;
@@ -299,6 +300,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
             namePrefix: sourceSlug,
             subscribedEvents: ['*'],
             alsoCreateWebhooks: true,
+            autoProvision: true,
           },
         });
         const first = generated.created[0];
