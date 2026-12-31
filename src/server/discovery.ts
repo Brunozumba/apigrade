@@ -189,16 +189,16 @@ function detectSignatureAndAuth(
   };
 }
 
-async function fetchDiscoveryProbe(url: string, init: RequestInit, requireHttps: boolean): Promise<Response> {
+async function fetchDiscoveryProbe(url: string, init: RequestInit, requireHttps: boolean, maxAttempts = 2): Promise<Response> {
   let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
       const response = await safeExternalFetch(url, init, { requireHttps, maxRedirects: 2 });
-      if (![429, 500, 502, 503, 504].includes(response.status) || attempt === 2) return response;
+      if (![429, 500, 502, 503, 504].includes(response.status) || attempt === maxAttempts - 1) return response;
       await new Promise((resolve) => setTimeout(resolve, 200 * (2 ** attempt)));
     } catch (error) {
       lastError = error;
-      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 200 * (2 ** attempt)));
+      if (attempt < maxAttempts - 1) await new Promise((resolve) => setTimeout(resolve, 200 * (2 ** attempt)));
     }
   }
   throw lastError instanceof Error ? lastError : new Error('Falha de rede após tentativas automáticas.');
@@ -225,8 +225,8 @@ async function discoverOpenApi(rawUrl: string, requireHttps: boolean): Promise<{
       const response = await fetchDiscoveryProbe(candidate, {
         method: 'GET',
         headers: { Accept: 'application/json', 'User-Agent': 'ApiGrade-OpenAPI-Discovery/1.0' },
-        signal: AbortSignal.timeout(1800),
-      }, requireHttps);
+        signal: AbortSignal.timeout(1200),
+      }, requireHttps, 1);
       if (!response.ok) continue;
       const contentLength = Number(response.headers.get('content-length') || 0);
       if (contentLength > 1_000_000) continue;
@@ -313,7 +313,7 @@ export async function inspectExternalEndpoint(
         headers: { Accept: 'application/json, text/plain;q=0.9, */*;q=0.8', 'User-Agent': 'ApiGrade-AutoDiscovery/2.0' },
         signal: AbortSignal.timeout(4500),
       },
-      { requireHttps }
+      requireHttps
     );
     captureMethods(getRes);
     if (getRes.status >= 200 && getRes.status < 400) {
