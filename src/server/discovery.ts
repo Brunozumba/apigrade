@@ -526,6 +526,7 @@ export async function inspectExternalEndpoint(
     discoveredEndpoints: openApi?.endpoints ?? [],
     openApiFound: Boolean(openApi),
     openApiUrl: openApi?.specUrl ?? null,
+    apiBaseUrl: openApi?.apiBaseUrl ?? finalUrl.toString(),
     pollingUrl: openApi?.pollingUrl ?? null,
     conformityChecks,
     server: headers.get('server') || null,
