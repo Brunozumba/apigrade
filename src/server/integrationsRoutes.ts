@@ -153,11 +153,13 @@ export function registerIntegrationsRoutes(app: Express): void {
     }
     const canonicalUrl = parsed.origin;
     const rows = await db.select().from(schema.integrations).where(and(
-      eq(schema.integrations.baseUrl, canonicalUrl),
       eq(schema.integrations.status, 'active'),
       isNull(schema.integrations.deletedAt)
-    )).limit(1);
-    const integration = rows[0];
+    ));
+    const integration = rows.find((row) => {
+      if (!row.baseUrl) return false;
+      try { return new URL(row.baseUrl).origin === canonicalUrl; } catch { return false; }
+    });
     if (!integration) return res.status(404).json({ found: false, message: 'Aplicação não registada no ApiGrade.' });
     return res.json({
       found: true,
