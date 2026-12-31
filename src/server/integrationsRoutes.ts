@@ -373,6 +373,57 @@ export function registerIntegrationsRoutes(app: Express): void {
     ).orderBy(schema.integrationEvents.receivedAt).limit(100);
     return res.json({ events: rows });
   });
+  app.get('/api/integrations/:id/deliveries', requireUserAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb();
+    if (!db) return res.status(503).json({ error: 'Base de dados indisponível.' });
+    const current = await ownedIntegration(req.currentUser!.id, String(req.params.id));
+    if (!current) return res.status(404).json({ error: 'Integração não encontrada.' });
+    const rows = await db.select({
+      delivery: schema.integrationDeliveries,
+      event: schema.integrationEvents,
+      route: schema.integrationRoutes,
+    })
+      .from(schema.integrationDeliveries)
+      .innerJoin(schema.integrationEvents, eq(schema.integrationDeliveries.eventId, schema.integrationEvents.id))
+      .innerJoin(schema.integrationRoutes, eq(schema.integrationDeliveries.routeId, schema.integrationRoutes.id))
+      .where(and(
+        eq(schema.integrationDeliveries.ownerId, req.currentUser!.id),
+        eq(schema.integrationEvents.integrationId, current.id)
+      ))
+      .orderBy(schema.integrationDeliveries.createdAt)
+      .limit(100);
+    return res.json({ deliveries: rows.map((row) => ({
+      id: row.delivery.id, status: row.delivery.status, attempts: row.delivery.attempts,
+      maxAttempts: row.delivery.maxAttempts, nextRetryAt: row.delivery.nextRetryAt,
+      httpStatus: row.delivery.httpStatus, latencyMs: row.delivery.latencyMs,
+      responsePreview: row.delivery.responsePreview, errorMessage: row.delivery.errorMessage,
+      eventType: row.event.eventType, eventId: row.event.externalEventId,
+      routeName: row.route.name, targetUrl: row.route.targetUrl,
+      createdAt: row.delivery.createdAt, updatedAt: row.delivery.updatedAt,
+    })) });
+  });
+
+  app.post('/api/integrations/:id/deliveries/:deliveryId/retry', verifyCsrf, requireUserAuth, async (req: AuthedRequest, res: Response) => {
+    const db = getDb();
+    if (!db) return res.status(503).json({ error: 'Base de dados indisponível.' });
+    const current = await ownedIntegration(req.currentUser!.id, String(req.params.id));
+    if (!current) return res.status(404).json({ error: 'Integração não encontrada.' });
+    const rows = await db.select({ delivery: schema.integrationDeliveries })
+      .from(schema.integrationDeliveries)
+      .innerJoin(schema.integrationEvents, eq(schema.integrationDeliveries.eventId, schema.integrationEvents.id))
+      .where(and(
+        eq(schema.integrationDeliveries.id, String(req.params.deliveryId)),
+        eq(schema.integrationDeliveries.ownerId, req.currentUser!.id),
+        eq(schema.integrationEvents.integrationId, current.id)
+      )).limit(1);
+    if (!rows.length) return res.status(404).json({ error: 'Entrega não encontrada.' });
+    await db.update(schema.integrationDeliveries).set({
+      status: 'pending', attempts: 0, nextRetryAt: new Date(), errorMessage: null,
+      updatedAt: new Date(),
+    }).where(eq(schema.integrationDeliveries.id, rows[0].delivery.id));
+    return res.json({ ok: true, message: 'Entrega colocada novamente na fila.' });
+  });
+
 }
 
 
