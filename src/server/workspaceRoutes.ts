@@ -1297,7 +1297,7 @@ export function registerWorkspaceRoutes(app: Express): void {
 
     if (req.body?.autoProvision === true) {
       const existingPrimary = store.state.primaryApis.find((item) =>
-        item.ownerId === user.id && !item.isManaged && item.baseUrl.replace(/\\/+$/, '') === primary.baseUrl.replace(/\\/+$/, '')
+        item.ownerId === user.id && !item.isManaged && item.baseUrl.replace(/\/+$/, '') === primary.baseUrl.replace(/\/+$/, '')
       );
       if (existingPrimary) {
         res.status(200).json({
