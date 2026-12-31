@@ -305,11 +305,11 @@ test('all numbered Drizzle migrations define every required normalized PostgreSQ
   const migrationsDir = path.resolve(process.cwd(), 'drizzle');
   const migrationFiles = fs
     .readdirSync(migrationsDir)
-    .filter((file) => /^\\d+.*\\.sql$/i.test(file))
+    .filter((file) => /^\d+.*\.sql$/i.test(file))
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const sql = migrationFiles
     .map((file) => fs.readFileSync(path.join(migrationsDir, file), 'utf8'))
-    .join('\\n');
+    .join('\n');
 
   for (const table of REQUIRED_POSTGRES_TABLES) {
     assert.ok(
