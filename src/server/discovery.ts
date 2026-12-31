@@ -210,6 +210,9 @@ async function discoverOpenApi(rawUrl: string, requireHttps: boolean): Promise<{
   version: string;
   endpoints: DiscoveredOpenApiEndpoint[];
   pollingUrl: string | null;
+  authType: PrimaryAuthType | 'unknown';
+  authHeaderName: string;
+  authRequired: boolean;
 } | null> {
   const source = new URL(rawUrl);
   const basePath = source.pathname.replace(/\/+$/, '');
