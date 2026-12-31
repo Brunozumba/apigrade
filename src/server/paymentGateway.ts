@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, or } from 'drizzle-orm';
+import { and, desc, eq, isNull, lte, or } from 'drizzle-orm';
 import { getDb } from '../db/index.ts';
 import * as schema from '../db/schema.ts';
 import { decryptSecret, encryptSecret, validateExternalUrl } from './crypto.ts';
@@ -71,7 +71,8 @@ export interface PaymentProviderAdapter {
 type FetchLike = typeof fetch;
 type JsonObject = Record<string, unknown>;
 
-const memoryPayments = new Map<string, schema.PaymentOperation>();
+type PaymentOperation = typeof schema.paymentOperations.$inferSelect;
+const memoryPayments = new Map<string, PaymentOperation>();
 const memoryWebhookReceipts = new Set<string>();
 const providerFactories = new Map<string, () => PaymentProviderAdapter>();
 
@@ -325,7 +326,7 @@ export function getPaymentProviderDiagnostics() {
   };
 }
 
-function paymentPublic(row: schema.PaymentOperation): JsonObject {
+function paymentPublic(row: PaymentOperation): JsonObject {
   return {
     id: row.id,
     integrationId: row.integrationId,
@@ -351,7 +352,7 @@ function paymentPublic(row: schema.PaymentOperation): JsonObject {
   };
 }
 
-async function findPaymentById(integrationId: string, paymentId: string): Promise<schema.PaymentOperation | null> {
+async function findPaymentById(integrationId: string, paymentId: string): Promise<PaymentOperation | null> {
   const db = getDb();
   if (db) {
     const rows = await db.select().from(schema.paymentOperations)
@@ -378,12 +379,12 @@ async function updatePayment(id: string, patch: Partial<typeof schema.paymentOpe
   }
   const current = Array.from(memoryPayments.values()).find((row) => row.id === id);
   if (!current) return null;
-  const next = { ...current, ...patch, updatedAt: new Date() } as schema.PaymentOperation;
+  const next = { ...current, ...patch, updatedAt: new Date() } as PaymentOperation;
   memoryPayments.set(`${next.integrationId}:${next.idempotencyKey}`, next);
   return next;
 }
 
-export async function createGatewayPayment(input: CreatePaymentInput, fetcher: FetchLike = fetch) {
+export async function createGatewayPayment(input: CreatePaymentInput) {
   const idempotencyKey = input.idempotencyKey.trim();
   if (!idempotencyKey || idempotencyKey.length > 200) throw new PaymentGatewayError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'Envie um Idempotency-Key válido.');
   if (!input.integrationId || !input.ownerId || !input.merchantReferenceId.trim()) throw new PaymentGatewayError(400, 'MERCHANT_REFERENCE_REQUIRED', 'A integração e a referência do comerciante são obrigatórias.');
@@ -397,6 +398,9 @@ export async function createGatewayPayment(input: CreatePaymentInput, fetcher: F
   const requestHash = canonicalRequestHash({ ...input, customerPhone: phone, settlement, callbackUrl: callbackUrl || undefined });
 
   const db = getDb();
+  if (!db && process.env.NODE_ENV === 'production') {
+    throw new PaymentGatewayError(503, 'PAYMENT_DATABASE_UNAVAILABLE', 'A base de dados PostgreSQL não está disponível. O pedido de pagamento não foi iniciado.');
+  }
   const existing = db
     ? (await db.select().from(schema.paymentOperations).where(and(eq(schema.paymentOperations.integrationId, input.integrationId), eq(schema.paymentOperations.idempotencyKey, idempotencyKey))).limit(1))[0]
     : memoryPayments.get(`${input.integrationId}:${idempotencyKey}`);
@@ -407,8 +411,18 @@ export async function createGatewayPayment(input: CreatePaymentInput, fetcher: F
 
   const configured = configuredProviderCodes();
   const primaryCode = configured[0] || 'momenu';
-  const primary = getProvider(primaryCode);
-  if (!primary?.isConfigured()) throw new PaymentGatewayError(503, 'PAYMENT_PROVIDER_NOT_CONFIGURED', `Fornecedor principal '${primaryCode}' não configurado no servidor ApiGrade.`);
+  let activePrimaryCode = primaryCode;
+  let primary = getProvider(primaryCode);
+  if (!primary?.isConfigured()) {
+    const fallbackCode = process.env.PAYMENT_PROVIDER_FALLBACK_CODE?.trim() || '';
+    const fallbackAdapter = fallbackCode && fallbackCode !== primaryCode ? getProvider(fallbackCode) : null;
+    if (fallbackAdapter?.isConfigured()) {
+      activePrimaryCode = fallbackCode;
+      primary = fallbackAdapter;
+    } else {
+      throw new PaymentGatewayError(503, 'PAYMENT_PROVIDER_NOT_CONFIGURED', `Fornecedor principal '${primaryCode}' e alternativa configurada não estão prontos no servidor ApiGrade.`);
+    }
+  }
   const reference = input.reference?.trim() || stableReference(input.integrationId, idempotencyKey);
   const now = new Date();
   const id = `pay_${crypto.randomUUID().replace(/-/g, '')}`;
@@ -427,7 +441,7 @@ export async function createGatewayPayment(input: CreatePaymentInput, fetcher: F
     productName: input.productName.trim().slice(0, 120),
     customerPhone: phone,
     customerName: input.customerName?.trim().slice(0, 120) || '',
-    providerCode: primaryCode,
+    providerCode: activePrimaryCode,
     status: 'processing',
     callbackUrl,
     callbackSecretEncrypted: callbackUrl ? encryptSecret(input.callbackSecret!.trim()) : null,
@@ -454,7 +468,7 @@ export async function createGatewayPayment(input: CreatePaymentInput, fetcher: F
   }
 
   let result = await primary.createPayment({ ...input, customerPhone: phone, settlement, callbackUrl: callbackUrl || undefined }, reference);
-  let activeCode = primaryCode;
+  let activeCode = activePrimaryCode;
   // Fail over only for explicit authentication/config rejection before a charge can be created.
   // Timeouts, 5xx and malformed/ambiguous POST outcomes never trigger a second charge.
   if (!result.ok && result.safeToFallback) {
@@ -513,7 +527,7 @@ export function verifyMoMenuWebhookSignature(secret: string, timestamp: string, 
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
-async function deliverPaymentCallback(row: schema.PaymentOperation, eventName: string): Promise<void> {
+async function deliverPaymentCallback(row: PaymentOperation, eventName: string): Promise<void> {
   if (!row.callbackUrl || !row.callbackSecretEncrypted) return;
   let callbackSecret = '';
   try { callbackSecret = decryptSecret(row.callbackSecretEncrypted); } catch {
@@ -581,15 +595,18 @@ export async function processProviderWebhook(providerCode: string, headers: Reco
       ((providerTransactionId && row.providerTransactionId === providerTransactionId) || (reference && row.reference === reference))
     ) ?? null;
   }
-  const duplicate = await saveWebhookReceipt(providerCode, webhookId, sha256(rawBody), payment?.id ?? null);
-  if (!duplicate && payment) return { received: true, duplicate: true, payment: paymentPublic(payment) };
-  if (!payment) return { received: true, matched: false, duplicate: !duplicate };
+  if (!payment) {
+    const saved = await saveWebhookReceipt(providerCode, webhookId, sha256(rawBody), null);
+    return { received: true, matched: false, duplicate: !saved };
+  }
   const operationData = asObject(payload.operationData);
   const rawAmount = payload.amount ?? payload.montantePago ?? operationData.amount;
   const amount = rawAmount === undefined ? undefined : Number(rawAmount);
   if (Number.isFinite(amount) && Math.round(amount!) !== payment.amountAoa) {
     throw new PaymentGatewayError(409, 'WEBHOOK_AMOUNT_MISMATCH', 'O montante do webhook não corresponde à cobrança registada.');
   }
+  const duplicate = await saveWebhookReceipt(providerCode, webhookId, sha256(rawBody), payment.id);
+  if (!duplicate) return { received: true, duplicate: true, payment: paymentPublic(payment) };
   const rawStatus = payload.operationStatus ?? payload.status ?? operationData.status;
   let status = statusFromProvider(rawStatus);
   status = moMenuOperationStatus(rawStatus) ?? status;
@@ -639,7 +656,7 @@ export async function retryDuePaymentCallbacks(limit = 25): Promise<number> {
   const now = new Date();
   const db = getDb();
   const rows = db
-    ? await db.select().from(schema.paymentOperations).where(and(eq(schema.paymentOperations.callbackStatus, 'retrying'), or(eq(schema.paymentOperations.callbackNextRetryAt, null), lte(schema.paymentOperations.callbackNextRetryAt, now)))).orderBy(desc(schema.paymentOperations.updatedAt)).limit(limit)
+    ? await db.select().from(schema.paymentOperations).where(and(eq(schema.paymentOperations.callbackStatus, 'retrying'), or(isNull(schema.paymentOperations.callbackNextRetryAt), lte(schema.paymentOperations.callbackNextRetryAt, now)))).orderBy(desc(schema.paymentOperations.updatedAt)).limit(limit)
     : Array.from(memoryPayments.values()).filter(row => row.callbackStatus === 'retrying' && (!row.callbackNextRetryAt || row.callbackNextRetryAt <= now)).slice(0, limit);
   for (const row of rows) {
     const event = row.status === 'succeeded' ? 'payment.succeeded' : row.status === 'failed' ? 'payment.failed' : 'payment.pending';
