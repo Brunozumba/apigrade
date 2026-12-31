@@ -9,9 +9,9 @@ import type { HttpMethod } from './src/shared/types.ts';
 import { registerAuthRoutes, getClientIp, getBaseOrigin } from './src/server/authRoutes.ts';
 import { registerBetterAuthRoutes, isBetterAuthConfigured } from './src/server/betterAuth.ts';
 import { registerWorkspaceRoutes } from './src/server/workspaceRoutes.ts';
-import { registerIntegrationsRoutes } from './src/server/integrationsRoutes.ts';
+import { registerIntegrationsRoutes, processPendingIntegrationDeliveries } from './src/server/integrationsRoutes.ts';
 import { registerAdminRoutes } from './src/server/adminRoutes.ts';
-import { checkDatabaseHealth, recordConsentInNeon } from './src/db/index.ts';
+import { checkDatabaseHealth, isDatabaseConfigured, recordConsentInNeon } from './src/db/index.ts';
 import {
   assertEncryptionKeyReady,
   decryptSecret,
@@ -418,8 +418,11 @@ export function createApp(_options?: { serveStaticFrontend?: boolean }): express
     cronInFlight = true;
     try {
       const summary = await processCronTick();
+      const integrationDeliveries = isDatabaseConfigured()
+        ? await processPendingIntegrationDeliveries(20)
+        : { claimed: 0, delivered: 0, retrying: 0, deadLetter: 0 };
       await store.flush();
-      res.json({ ok: true, summary });
+      res.json({ ok: true, summary, integrationDeliveries });
     } finally {
       cronInFlight = false;
     }
