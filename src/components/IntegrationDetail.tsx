@@ -21,6 +21,7 @@ import {
   Settings,
   Link2,
   LayoutDashboard,
+  BookOpen,
 } from 'lucide-react';
 import {
   INTEGRATION_COLOR_PRESETS,
@@ -39,6 +40,7 @@ import {
   type IntegrationWebhookPublic,
 } from '../shared/integrations';
 import { apiRequest } from '../lib/apiClient';
+import { IntegrationGuides } from './IntegrationGuides';
 
 interface IntegrationDetailProps {
   integrationId: string;
@@ -56,6 +58,7 @@ type DetailTab =
   | 'connections'
   | 'logs'
   | 'tests'
+  | 'documentation'
   | 'settings';
 
 const DETAIL_TABS: Array<{ id: DetailTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -68,6 +71,7 @@ const DETAIL_TABS: Array<{ id: DetailTab; label: string; icon: React.ComponentTy
   { id: 'connections', label: 'Ligações', icon: GitBranch },
   { id: 'logs', label: 'Logs e Histórico', icon: FileText },
   { id: 'tests', label: 'Testes', icon: FlaskConical },
+  { id: 'documentation', label: 'Guias de integração', icon: BookOpen },
   { id: 'settings', label: 'Configurações', icon: Settings },
 ];
 
@@ -464,6 +468,17 @@ $res = curl_exec($ch);`,
           );
         })}
       </div>
+
+      {/* Context-aware documentation for each API, endpoint and webhook */}
+      {tab === 'documentation' && (
+        <IntegrationGuides
+          integration={integration}
+          credentials={credentials}
+          apis={apis}
+          endpoints={endpoints}
+          webhooks={webhooks}
+        />
+      )}
 
       {/* Tab 1: Overview */}
       {tab === 'overview' && (
