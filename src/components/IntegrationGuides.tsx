@@ -250,7 +250,7 @@ const rawBody = JSON.stringify(payload);
 const digest = createHmac('sha256', process.env.APIGRADE_WEBHOOK_SECRET)
   .update(timestamp + "." + rawBody)
   .digest('hex');
-const signature = \`t=${timestamp},v1=${digest}\`;
+const signature = \`t=\${timestamp},v1=\${digest}\`;
 `;
   return (
     <details className="rounded-xl border border-slate-200 bg-white p-4">
@@ -299,7 +299,7 @@ await fetch('${webhook.ingestUrl}', {
     'Content-Type': 'application/json',
     'X-ApiGrade-Event': payload.event,
     'X-Webhook-ID': 'evt_123',
-    'X-ApiGrade-Signature': \`t=${timestamp},v1=${digest}\`,
+    'X-ApiGrade-Signature': \`t=\${timestamp},v1=\${digest}\`,
   },
   body: rawBody,
 });`}</Code>
