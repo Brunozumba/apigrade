@@ -33,6 +33,7 @@ Variáveis opcionais:
 - `GCP_REGION`: região do serviço, predefinição `europe-west2`.
 - `GCP_RUN_SERVICE`: nome exacto do serviço Cloud Run existente, predefinição `apigrade`.
 - `GCP_ARTIFACT_REPOSITORY`: repositório Artifact Registry existente, predefinição `apigrade`.
+- `GCP_PUBLIC_APP_URL`: domínio público efectivamente usado pelos utilizadores, predefinição `https://apigrade.ai.studio`.
 
 A configuração WIF deve confiar apenas no repositório `Brunozumba/apigrade` e, idealmente, apenas na branch `main`. A conta de serviço precisa de permissão para iniciar Cloud Builds. A identidade do Cloud Build necessita de permissões para escrever no Artifact Registry, publicar no Cloud Run e utilizar a identidade de runtime. A identidade de runtime necessita de leitura dos segredos abaixo.
 
