@@ -273,19 +273,19 @@ export const AnalyticsView: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header & Real Time Window Controls */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+      <div className="rounded-3xl bg-gradient-to-r from-[#0891B2] via-[#06B6D4] to-[#2563EB] text-white p-6 flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b-[6px] border-[#0E7490]/50 shadow-lg">
         <div>
-          <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <BarChart3 className="w-5 h-5 text-slate-700" />
-            <span>{t('Estatísticas Reais & Histórico Detalhado', 'Real Statistics & Detailed History')}</span>
+          <h2 className="font-display text-2xl sm:text-3xl font-bold !text-white flex items-center gap-2.5">
+            <BarChart3 className="w-7 h-7 text-white shrink-0" />
+            <span>{t('Estatísticas e Números', 'Stats & Numbers')}</span>
           </h2>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-sm sm:text-base text-cyan-50 font-semibold mt-1">
             {t(
-              'Métricas reais separadas por pedidos API, eventos recebidos, entregas de webhook, repetições, latência e horários.',
-              'Real metrics separated by API requests, inbound events, webhook deliveries, retries, latency, and timestamps.'
+              'Veja de forma fácil quantos avisos chegaram, correram bem ou tiveram erro.',
+              'See easily how many alerts arrived, succeeded, or failed.'
             )}
             {data?.generatedAt && (
-              <span className="ml-2 text-slate-400">
+              <span className="ml-2 text-cyan-100/90 text-xs">
                 · {t('Actualizado em', 'Updated at')} {formatDateTime(data.generatedAt, locale)}
               </span>
             )}
@@ -429,9 +429,9 @@ export const AnalyticsView: React.FC = () => {
               </div>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="bg-white border border-slate-200 rounded-2xl p-4">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>{t('Entregas Webhook', 'Webhook Deliveries')}</span>
+                <span>{t('Avisos enviados', 'Alerts sent')}</span>
                 <Webhook className="w-3.5 h-3.5 text-slate-400" />
               </div>
               <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
@@ -440,15 +440,15 @@ export const AnalyticsView: React.FC = () => {
               <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
                 <span className="text-emerald-700 font-medium">{summary?.deliveriesOk ?? 0} OK</span>
                 {' · '}
-                <span className="text-amber-700">{summary?.retryAttemptsTotal ?? 0} retries</span>
+                <span className="text-amber-700">{summary?.retryAttemptsTotal ?? 0} {t('tentativas', 'tries')}</span>
                 {' · '}
-                <span className="text-red-700">{summary?.deliveriesDlq ?? 0} DLQ</span>
+                <span className="text-red-700">{summary?.deliveriesDlq ?? 0} {t('com erro', 'errors')}</span>
               </div>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="bg-white border border-slate-200 rounded-2xl p-4">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>{t('Taxa de Sucesso Real', 'Real Success Rate')}</span>
+                <span>{t('Taxa de sucesso', 'Success rate')}</span>
                 <Activity className="w-3.5 h-3.5 text-slate-400" />
               </div>
               <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
@@ -456,14 +456,14 @@ export const AnalyticsView: React.FC = () => {
               </div>
               <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
                 {summary?.peakHour
-                  ? `${t('Pico:', 'Peak:')} ${summary.peakHour.hour} (${summary.peakHour.total})`
-                  : t('Sem pico registado', 'No peak yet')}
+                  ? `${t('Hora mais cheia:', 'Peak hour:')} ${summary.peakHour.hour} (${summary.peakHour.total})`
+                  : t('Sem pico ainda', 'No peak yet')}
               </div>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="bg-white border border-slate-200 rounded-2xl p-4">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>{t('Latência (Rapidez)', 'Latency (Speed)')}</span>
+                <span>{t('Rapidez média', 'Average speed')}</span>
                 <Clock className="w-3.5 h-3.5 text-slate-400" />
               </div>
               <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
@@ -477,7 +477,7 @@ export const AnalyticsView: React.FC = () => {
 
           {/* Charts Row 1: Timeline + HTTP Status */}
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-            <div className="xl:col-span-2 bg-white border border-slate-200 rounded-xl p-5">
+            <div className="xl:col-span-2 bg-white border border-slate-200 rounded-3xl p-5">
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">
@@ -543,13 +543,13 @@ export const AnalyticsView: React.FC = () => {
               </div>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <div className="bg-white border border-slate-200 rounded-3xl p-5">
               <div className="mb-4">
                 <h3 className="text-sm font-semibold text-slate-900">
-                  {t('Respostas HTTP', 'HTTP Responses')}
+                  {t('Como correram', 'How they went')}
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  {t('Distribuição real por código de resposta.', 'Real distribution by status code.')}
+                  {t('Quantos pedidos deram certo ou erro.', 'How many requests succeeded or failed.')}
                 </p>
               </div>
               <div className="h-[190px]">
@@ -630,7 +630,7 @@ export const AnalyticsView: React.FC = () => {
                     }}
                   />
                   <Bar dataKey="requests" name={t('Pedidos API', 'API Requests')} stackId="a" fill="#1d4ed8" />
-                  <Bar dataKey="events" name={t('Webhooks / Eventos', 'Webhooks / Events')} stackId="a" fill="#059669" />
+                  <Bar dataKey="events" name={t('Avisos', 'Alerts')} stackId="a" fill="#059669" />
                   <Bar dataKey="failed" name={t('Falhas', 'Failed')} stackId="a" fill="#dc2626" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
@@ -638,16 +638,16 @@ export const AnalyticsView: React.FC = () => {
           </div>
 
           {/* Performance Breakdown Tabs: APIs / Webhooks / Events */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <h3 className="text-sm font-semibold text-slate-900">
-                {t('Desempenho por Recurso', 'Performance by Resource')}
+                {t('Resumo por app e aviso', 'Summary by app & alert')}
               </h3>
-              <div className="inline-flex rounded-lg border border-slate-300 bg-slate-50 p-0.5 text-xs">
+              <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs">
                 {(
                   [
-                    { id: 'apis', label: `${t('APIs', 'APIs')} (${data?.byApi.length ?? 0})` },
-                    { id: 'webhooks', label: `${t('Webhooks', 'Webhooks')} (${data?.byWebhook.length ?? 0})` },
+                    { id: 'apis', label: `${t('Apps / APIs', 'Apps / APIs')} (${data?.byApi.length ?? 0})` },
+                    { id: 'webhooks', label: `${t('Avisos', 'Alerts')} (${data?.byWebhook.length ?? 0})` },
                     { id: 'events', label: `${t('Eventos', 'Events')} (${data?.byEvent.length ?? 0})` },
                   ] as const
                 ).map((tab) => (
@@ -655,7 +655,7 @@ export const AnalyticsView: React.FC = () => {
                     key={tab.id}
                     type="button"
                     onClick={() => setDetailTab(tab.id)}
-                    className={`px-3 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
                       detailTab === tab.id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
@@ -676,7 +676,7 @@ export const AnalyticsView: React.FC = () => {
                       <th className="py-2.5 px-4 font-semibold text-right">{t('OK', 'OK')}</th>
                       <th className="py-2.5 px-4 font-semibold text-right">{t('Falhas', 'Errors')}</th>
                       <th className="py-2.5 px-4 font-semibold text-right">{t('Sucesso', 'Rate')}</th>
-                      <th className="py-2.5 px-4 font-semibold text-right">{t('Latência Média', 'Avg Latency')}</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">{t('Rapidez', 'Speed')}</th>
                       <th className="py-2.5 px-4 font-semibold">{t('Última Data / Hora', 'Last Date / Time')}</th>
                     </tr>
                   </thead>
@@ -728,21 +728,21 @@ export const AnalyticsView: React.FC = () => {
                 <table className="w-full text-left text-xs border-collapse">
                   <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                     <tr>
-                      <th className="py-2.5 px-4 font-semibold">{t('Webhook', 'Webhook')}</th>
+                      <th className="py-2.5 px-4 font-semibold">{t('Aviso', 'Alert')}</th>
                       <th className="py-2.5 px-4 font-semibold">{t('Tipo', 'Direction')}</th>
                       <th className="py-2.5 px-4 font-semibold text-right">{t('Recebidos', 'Inbound')}</th>
                       <th className="py-2.5 px-4 font-semibold text-right">{t('Entregues', 'Delivered')}</th>
                       <th className="py-2.5 px-4 font-semibold text-right">{t('Falhas', 'Failed')}</th>
                       <th className="py-2.5 px-4 font-semibold text-right">{t('Sucesso', 'Rate')}</th>
-                      <th className="py-2.5 px-4 font-semibold text-right">{t('Latência Média', 'Avg Latency')}</th>
-                      <th className="py-2.5 px-4 font-semibold">{t('Última Data / Hora', 'Last Date / Time')}</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">{t('Rapidez', 'Speed')}</th>
+                      <th className="py-2.5 px-4 font-semibold">{t('Última vez', 'Last seen')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {(data?.byWebhook ?? []).length === 0 ? (
                       <tr>
                         <td colSpan={8} className="py-8 text-center text-slate-500">
-                          {t('Nenhum webhook registado.', 'No webhooks registered.')}
+                          {t('Ainda não tem avisos criados.', 'No alerts registered yet.')}
                         </td>
                       </tr>
                     ) : (
@@ -820,16 +820,16 @@ export const AnalyticsView: React.FC = () => {
           </div>
 
           {/* Chronological Detailed History with Date & Time */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
-                  {t('Histórico Detalhado (Data e Hora)', 'Detailed History (Date & Time)')}
+                  {t('Tudo o que aconteceu', 'Everything that happened')}
                 </h3>
                 <p className="text-[11px] text-slate-500">
                   {t(
-                    'Todos os pedidos de API, eventos recebidos e entregas de webhook com data, hora exacta, estado e latência.',
-                    'All API requests, inbound events, and webhook deliveries with exact date, time, status, and latency.'
+                    'Veja a hora exacta de cada pedido e aviso, e se correu bem.',
+                    'See the exact time of each request and alert, and whether it succeeded.'
                   )}
                 </p>
               </div>
@@ -840,20 +840,20 @@ export const AnalyticsView: React.FC = () => {
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder={t('Pesquisar API, evento, HTTP...', 'Search API, event, HTTP...')}
-                    className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-800 w-52"
+                    placeholder={t('Procurar app, aviso ou código...', 'Search app, alert or code...')}
+                    className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-xl bg-white text-slate-800 w-56"
                   />
                 </div>
                 <select
                   value={activityFilter}
                   onChange={(e) => setActivityFilter(e.target.value as ActivityFilter)}
-                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-800"
+                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-xl bg-white text-slate-800"
                 >
                   <option value="all">{t('Todos os tipos', 'All types')}</option>
                   <option value="api_request">{t('Pedidos API', 'API Requests')}</option>
-                  <option value="webhook_inbound">{t('Webhooks Recebidos', 'Inbound Webhooks')}</option>
-                  <option value="webhook_delivery">{t('Entregas Webhook', 'Webhook Deliveries')}</option>
-                  <option value="errors">{t('Apenas erros / falhas', 'Errors / failures only')}</option>
+                  <option value="webhook_inbound">{t('Avisos recebidos', 'Received alerts')}</option>
+                  <option value="webhook_delivery">{t('Avisos enviados', 'Sent alerts')}</option>
+                  <option value="errors">{t('Só erros', 'Errors only')}</option>
                 </select>
               </div>
             </div>
@@ -864,10 +864,10 @@ export const AnalyticsView: React.FC = () => {
                   <tr>
                     <th className="py-2.5 px-4 font-semibold">{t('Data e Hora', 'Date & Time')}</th>
                     <th className="py-2.5 px-4 font-semibold">{t('Tipo', 'Type')}</th>
-                    <th className="py-2.5 px-4 font-semibold">{t('Origem / Nome', 'Source / Name')}</th>
-                    <th className="py-2.5 px-4 font-semibold">{t('Caminho / Evento', 'Path / Event')}</th>
-                    <th className="py-2.5 px-4 font-semibold text-right">{t('HTTP', 'HTTP')}</th>
-                    <th className="py-2.5 px-4 font-semibold text-right">{t('Latência', 'Latency')}</th>
+                    <th className="py-2.5 px-4 font-semibold">{t('App / Nome', 'App / Name')}</th>
+                    <th className="py-2.5 px-4 font-semibold">{t('Caminho / Aviso', 'Path / Alert')}</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">{t('Código', 'Code')}</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">{t('Rapidez', 'Speed')}</th>
                     <th className="py-2.5 px-4 font-semibold">{t('Estado', 'Status')}</th>
                   </tr>
                 </thead>
@@ -894,7 +894,7 @@ export const AnalyticsView: React.FC = () => {
                           ? t('Pedido API', 'API Request')
                           : item.kind === 'webhook_inbound'
                           ? t('Recebido', 'Inbound')
-                          : t('Entrega WH', 'WH Delivery');
+                          : t('Aviso enviado', 'Alert sent');
                       return (
                         <tr key={`${item.kind}-${item.id}`} className="hover:bg-slate-50/70">
                           <td className="py-2.5 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap tabular-nums">

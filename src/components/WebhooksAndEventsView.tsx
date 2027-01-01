@@ -699,11 +699,11 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="rounded-3xl bg-gradient-to-r from-[#0D9488] via-[#14B8A6] to-[#10B981] text-white p-6 flex flex-wrap items-center justify-between gap-4 border-b-[6px] border-[#0F766E]/50 shadow-lg">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900">Webhooks (Avisos Automáticos)</h1>
-          <p className="text-sm text-slate-600 mt-0.5">
-            Os <strong className="text-emerald-700">verdes</strong> são gerados aqui pelo ApiGrade. Os <strong className="text-violet-700">roxos</strong> vêm de outro site ou app. Cada um pode ter até 10 variantes.
+          <h1 className="font-display text-2xl sm:text-3xl font-bold !text-white">Avisos Automáticos</h1>
+          <p className="text-sm sm:text-base text-teal-50 font-semibold mt-1">
+            Os <strong className="text-emerald-200">verdes</strong> são criados aqui. Os <strong className="text-violet-200">roxos</strong> vêm de outro site ou app.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -887,7 +887,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
             <span>1. URL Activo e Seguro</span>
           </div>
           <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-            Cada webhook recebe um endereço HTTPS real em <code className="font-mono text-slate-800">/webhooks/seu-nome</code> com validação HMAC-SHA256 e teste real de eventos.
+            Cada aviso ganha um link seguro em <code className="font-mono text-slate-800">/webhooks/seu-nome</code> com senha secreta e teste num clique.
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -1301,14 +1301,14 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                       {wh.deliveredCount} entregues · {wh.failedCount} falhas · Máx. {wh.maxRetries} tentativas
                     </div>
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="shrink-0">Endpoint local activo:</span>
+                      <span className="shrink-0">Link para receber:</span>
                       <code className="font-mono text-slate-700 truncate max-w-xs sm:max-w-md">
                         {wh.generatedIngestUrl}
                       </code>
                       <button
                         type="button"
                         onClick={() => handleCopy(`live-${wh.id}`, wh.generatedIngestUrl)}
-                        aria-label={`Copiar endpoint local de ${wh.name}`}
+                        aria-label={`Copiar link de ${wh.name}`}
                         className="text-[#1D4ED8] shrink-0"
                       >
                         {copiedKey === `live-${wh.id}` ? (
@@ -1749,22 +1749,22 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
               {((modalMode === 'outbound' && authType !== 'hmac' && authType !== 'none') || authType === 'basic') && (
                 <div>
                   <label htmlFor="wh-auth-secret" className="block text-xs font-medium text-slate-700 mb-1">
-                    {authType === 'basic' ? 'Utilizador:senha (Basic Auth)' : authType === 'bearer' ? 'Token Bearer' : 'Valor da chave de API'}
+                    {authType === 'basic' ? 'Nome e senha' : authType === 'bearer' ? 'Senha de acesso (Token)' : 'Chave de acesso'}
                   </label>
-                  <input id="wh-auth-secret" type="password" value={authSecret} onChange={(e) => setAuthSecret(e.target.value)} required={modalMode === 'outbound'} placeholder={authType === 'basic' ? 'utilizador:senha' : authType === 'bearer' ? 'Cole o token de acesso' : 'Cole a chave de API'} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" autoComplete="off" />
-                  <p className="text-[11px] text-slate-500 mt-1">A credencial é cifrada no servidor e nunca é devolvida ao painel depois de guardada.</p>
+                  <input id="wh-auth-secret" type="password" value={authSecret} onChange={(e) => setAuthSecret(e.target.value)} required={modalMode === 'outbound'} placeholder={authType === 'basic' ? 'utilizador:senha' : authType === 'bearer' ? 'Cole o token aqui' : 'Cole a chave aqui'} className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" autoComplete="off" />
+                  <p className="text-[11px] text-slate-500 mt-1">A senha fica guardada em segurança e nunca volta a aparecer aberta.</p>
                 </div>
               )}
               {(authType === 'api_key' || authType === 'custom_header') && (
                 <div>
-                  <label htmlFor="wh-auth-header-name" className="block text-xs font-medium text-slate-700 mb-1">Nome do cabeçalho de autenticação</label>
+                  <label htmlFor="wh-auth-header-name" className="block text-xs font-medium text-slate-700 mb-1">Nome do cabeçalho</label>
                   <input id="wh-auth-header-name" value={authHeaderName} onChange={(e) => setAuthHeaderName(e.target.value)} placeholder="X-API-Key" className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg" />
                 </div>
               )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="wh-auth" className="block text-xs font-medium text-slate-700 mb-1">
-                    Segurança / Assinatura
+                    Protecção
                   </label>
                   <select
                     id="wh-auth"
@@ -1772,12 +1772,12 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                     onChange={(e) => setAuthType(e.target.value as 'hmac' | 'bearer' | 'none' | 'basic' | 'api_key' | 'custom_header')}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
-                    <option value="hmac">Assinatura HMAC-SHA256</option>
-                    <option value="bearer">Bearer Token</option>
-                    <option value="basic">Basic Auth (utilizador:senha)</option>
-                    <option value="api_key">API Key (cabeçalho)</option>
-                    <option value="custom_header">Cabeçalho de autenticação personalizado</option>
-                    <option value="none">Nenhuma (aberta)</option>
+                    <option value="hmac">Senha automática dos avisos</option>
+                    <option value="bearer">Senha de acesso (Token)</option>
+                    <option value="basic">Nome e senha</option>
+                    <option value="api_key">Chave simples</option>
+                    <option value="custom_header">Cabeçalho próprio</option>
+                    <option value="none">Sem senha (aberta)</option>
                   </select>
                 </div>
                 <div>
@@ -1949,7 +1949,7 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
                     }}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
-                    <option value="hmac">Assinatura HMAC-SHA256</option>
+                    <option value="hmac">Senha secreta automática (HMAC)</option>
                     <option value="bearer">Bearer Token</option>
                     <option value="basic">Basic Auth</option>
                     <option value="api_key">API Key</option>
@@ -2079,28 +2079,26 @@ export const WebhooksView: React.FC<WebhooksViewProps> = ({
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
                   <KeyRound className="w-4 h-4 text-amber-600" />
-                  <span>Actualizar Segredo HMAC</span>
+                  <span>Mudar senha dos avisos</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Webhook: <strong className="text-slate-800">{secretTarget.name}</strong> ({secretTarget.slug})
+                  Aviso: <strong className="text-slate-800">{secretTarget.name}</strong> ({secretTarget.slug})
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setSecretTarget(null)}
-                aria-label="Fechar modal de segredo"
+                aria-label="Fechar"
                 className="text-slate-400 hover:text-slate-700"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-lg p-3 text-xs leading-relaxed">
-              Para corrigir <strong>&ldquo;Assinatura HMAC não corresponde&rdquo;</strong>, cole exactamente o segredo
-              configurado no portal do provedor externo (ex.: MoMenu / paguei.ao) e guarde. O segredo é encriptado com
-              AES-256-GCM e nunca fica visível em texto simples.
+            <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-3.5 text-xs leading-relaxed">
+              Cole aqui exactamente a mesma senha que está configurada na outra app e guarde. Ela fica trancada e nunca volta a aparecer aberta.
             </div>
 
             {secretError && (
@@ -2313,8 +2311,8 @@ export const EventsView: React.FC<EventsViewProps> = ({
       });
       setMessage(
         res.result.deduplicated
-          ? `Idempotência aplicada (${res.result.idempotencyKey}): evento já processado anteriormente.`
-          : `Evento "${dispatchEventName}" distribuído — ${res.result.deliveries.length} registo(s) de entrega criados.`
+          ? `Aviso repetido ignorado (${res.result.idempotencyKey}): já tinha sido processado antes.`
+          : `Aviso "${dispatchEventName}" enviado — ${res.result.deliveries.length} entrega(s) criadas.`
       );
       await onRefresh();
     } catch (err) {
@@ -2326,11 +2324,11 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="rounded-3xl bg-gradient-to-r from-[#EA580C] via-[#F97316] to-[#F59E0B] text-white p-6 flex flex-wrap items-center justify-between gap-4 border-b-[6px] border-[#C2410C]/50 shadow-lg">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900">Eventos em Tempo Real &amp; Catálogo</h1>
-          <p className="text-sm text-slate-600 mt-0.5">
-            Acompanhe tudo em directo (data, hora, origem, API e cor) ou crie e dispare novos tipos de eventos.
+          <h1 className="font-display text-2xl sm:text-3xl font-bold !text-white">Eventos ao Vivo</h1>
+          <p className="text-sm sm:text-base text-orange-50 font-semibold mt-1">
+            Veja tudo o que acontece na hora ou crie e teste novos avisos.
           </p>
         </div>
         <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl shrink-0">
@@ -2411,20 +2409,20 @@ export const EventsView: React.FC<EventsViewProps> = ({
           </div>
           <div>
             <label htmlFor="disp-idem" className="block text-xs font-medium text-slate-700 mb-1">
-              Chave de Idempotência (opcional)
+              Código para evitar repetidos (opcional)
             </label>
             <input
               id="disp-idem"
               type="text"
               value={idempotencyKey}
               onChange={(e) => setIdempotencyKey(e.target.value)}
-              placeholder="Ex: idem_ord_2026_01"
+              placeholder="Ex: venda_2026_01"
               className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
             />
           </div>
           <div>
             <label htmlFor="disp-payload" className="block text-xs font-medium text-slate-700 mb-1">
-              Payload JSON
+              Dados do aviso (JSON)
             </label>
             <textarea
               id="disp-payload"
@@ -2795,15 +2793,15 @@ export const LogsAndDlqView: React.FC<
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="rounded-3xl bg-gradient-to-r from-[#D97706] via-[#F59E0B] to-[#F97316] text-white p-6 flex flex-wrap items-center justify-between gap-4 border-b-[6px] border-[#B45309]/50 shadow-lg">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900">
-            {t('Logs, Filas & Dead Letter Queue', 'Logs, Queues & Dead Letter Queue')}
+          <h1 className="font-display text-2xl sm:text-3xl font-bold !text-white">
+            {t('Histórico e Erros', 'History & Errors')}
           </h1>
-          <p className="text-sm text-slate-600 mt-0.5">
+          <p className="text-sm sm:text-base text-amber-50 font-semibold mt-1">
             {t(
-              'Inspeccione payloads entregues, copie comandos cURL, acompanhe em tempo real e reenvie falhas num clique.',
-              'Inspect delivered payloads, copy cURL replay commands, monitor live, and replay failures in one click.'
+              'Veja tudo o que chegou, a hora exacta e reenvie o que falhou num clique.',
+              'See everything that arrived, the exact time, and resend failures in one click.'
             )}
           </p>
         </div>
@@ -2865,7 +2863,7 @@ export const LogsAndDlqView: React.FC<
                 })`,
               ],
               ['deliveries', `${t('Entregas', 'Deliveries')} (${deliveries.length})`],
-              ['dlq', `Dead Letter (${dlqItems.length})`],
+              ['dlq', `${t('Com erro', 'Errors')} (${dlqItems.length})`],
               [
                 'alerts',
                 `${t('Alertas', 'Alerts')}${unreadAlertCount > 0 ? ` (${unreadAlertCount})` : ''}`,
@@ -2995,7 +2993,7 @@ export const LogsAndDlqView: React.FC<
                             {a.outcome === 'accepted'
                               ? t('Aceite', 'Accepted')
                               : a.outcome === 'deduplicated'
-                              ? t('Duplicado (idempotente)', 'Deduplicated')
+                              ? t('Repetido (ignorado)', 'Duplicate (skipped)')
                               : t('Rejeitado', 'Rejected')}
                           </span>
                           <span className="text-slate-300">·</span>
@@ -3066,13 +3064,13 @@ export const LogsAndDlqView: React.FC<
                             </div>
                             <div className="space-y-1">
                               <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
-                                <span>{t('Payload Recebido (redigido)', 'Received Payload (redacted)')}</span>
+                                <span>{t('Dados recebidos', 'Received data')}</span>
                                 <button
                                   type="button"
                                   onClick={() => void copyValue(`pld-${a.id}`, JSON.stringify(a.payloadPreview ?? {}, null, 2))}
                                   className="text-[#1D4ED8] hover:underline cursor-pointer"
                                 >
-                                  {copiedId === `pld-${a.id}` ? t('Copiado', 'Copied') : t('Copiar JSON', 'Copy JSON')}
+                                  {copiedId === `pld-${a.id}` ? t('Copiado', 'Copied') : t('Copiar', 'Copy')}
                                 </button>
                               </div>
                               <pre className="p-2.5 bg-slate-900 text-slate-100 rounded-lg text-[11px] font-mono overflow-x-auto max-h-56">
@@ -3082,7 +3080,7 @@ export const LogsAndDlqView: React.FC<
                           </div>
                           <div className="space-y-1">
                             <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
-                              <span>{t('Comando cURL de Referência (desenvolvedor)', 'Developer Reference cURL')}</span>
+                              <span>{t('Código de teste (opcional)', 'Test command (optional)')}</span>
                               <button
                                 type="button"
                                 onClick={() => void copyValue(`inb-curl-${a.id}`, buildInboundCurl(a))}
@@ -3218,8 +3216,8 @@ export const LogsAndDlqView: React.FC<
           {visibleDeliveries.length === 0 ? (
             <div className="p-8 text-center text-sm text-slate-500">
               {subTab === 'dlq'
-                ? t('Sem mensagens na Dead Letter Queue.', 'No messages in the Dead Letter Queue.')
-                : t('Nenhum registo de entrega encontrado.', 'No delivery logs found.')}
+                ? t('Tudo limpo! Não há avisos parados com erro.', 'All clear! No alerts stuck with errors.')
+                : t('Ainda não há entregas aqui.', 'No delivery logs found.')}
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
@@ -3241,8 +3239,8 @@ export const LogsAndDlqView: React.FC<
                         {d.status === 'delivered'
                           ? t('Entregue', 'Delivered')
                           : d.status === 'retrying'
-                          ? t('Em Reenvio', 'Retrying')
-                          : 'Dead Letter'}
+                          ? t('A tentar de novo', 'Retrying')
+                          : t('Com erro', 'Error')}
                       </span>
                       <span className="text-slate-300">·</span>
                       <span className="font-mono text-slate-600 tabular-nums">
@@ -3279,13 +3277,13 @@ export const LogsAndDlqView: React.FC<
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         <div className="space-y-1">
                           <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
-                            <span>{t('Payload Enviado', 'Request Payload')}</span>
+                            <span>{t('Dados enviados', 'Sent data')}</span>
                             <button
                               type="button"
                               onClick={() => void copyValue(`req-${d.id}`, JSON.stringify(d.requestPayload, null, 2))}
                               className="text-[#1D4ED8] hover:underline cursor-pointer"
                             >
-                              {copiedId === `req-${d.id}` ? t('Copiado', 'Copied') : t('Copiar JSON', 'Copy JSON')}
+                              {copiedId === `req-${d.id}` ? t('Copiado', 'Copied') : t('Copiar', 'Copy')}
                             </button>
                           </div>
                           <pre className="p-2.5 bg-slate-900 text-slate-100 rounded-lg text-[11px] font-mono overflow-x-auto max-h-48">

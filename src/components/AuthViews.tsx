@@ -234,22 +234,23 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+    <div className="min-h-screen flex flex-col">
       {/* Top Bar Contract: 3 zones */}
-      <header className="w-full bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
+      <header className="w-full bg-white/90 backdrop-blur-md border-b-2 border-blue-100">
+        <div className="max-w-7xl mx-auto px-6 h-[72px] flex items-center justify-between gap-8">
           <a
             href="/"
-            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="flex items-center gap-3 font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
-            ApiGrade
+            <img src="/icon.svg" alt="" className="w-10 h-10 rounded-2xl shrink-0 shadow-sm" />
+            <span>ApiGrade</span>
           </a>
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
-            <span className="whitespace-nowrap shrink-0">Gateway Multi-Endpoint</span>
-            <span className="text-slate-300" aria-hidden="true">/</span>
-            <span className="whitespace-nowrap shrink-0">Distribuição HMAC</span>
-            <span className="text-slate-300" aria-hidden="true">/</span>
-            <span className="whitespace-nowrap shrink-0">Isolamento Zero-Trust</span>
+          <nav className="hidden md:flex items-center gap-5 text-sm font-bold text-slate-500">
+            <span className="whitespace-nowrap shrink-0">{t('Fácil de usar', 'Easy to use')}</span>
+            <span className="text-blue-300" aria-hidden="true">·</span>
+            <span className="whitespace-nowrap shrink-0">{t('Chaves seguras', 'Safe keys')}</span>
+            <span className="text-blue-300" aria-hidden="true">·</span>
+            <span className="whitespace-nowrap shrink-0">{t('Pronto em segundos', 'Ready in seconds')}</span>
           </nav>
           <div className="shrink-0 flex items-center gap-2">
             <LanguageSwitcher compact />
@@ -258,94 +259,85 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8 lg:py-10 grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-        {/* Left Architecture Column */}
+        {/* Left Friendly Explanation Column */}
         <section className="lg:col-span-7 space-y-6">
           <div className="space-y-4">
-            <p className="text-xs font-medium text-[#1D4ED8]">
-              Camada de Intermediação e Replicação de APIs
-            </p>
-            <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 leading-tight max-w-2xl">
-              Uma API principal. Até 10 APIs secundárias independentes em tempo real.
+            <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-slate-900 leading-tight max-w-xl">
+              {t(
+                'Ligue as suas apps num só lugar, sem complicações.',
+                'Connect your apps in one place, no headaches.'
+              )}
             </h1>
-            <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-              Ligue a sua API original uma única vez com credenciais encriptadas no servidor. Gere
-              até 10 endpoints e Webhooks independentes com chaves próprias, controlo de eventos,
-              filas de reenvio e documentação técnica automática.
+            <p className="text-base sm:text-lg font-semibold text-slate-600 leading-relaxed max-w-lg">
+              {t(
+                'Crie a sua conta grátis em poucos segundos. O ApiGrade cria logo os seus links e chaves e ajuda-o a receber e enviar avisos entre apps.',
+                'Create your free account in seconds. ApiGrade sets up your links and keys and helps you send alerts between apps.'
+              )}
             </p>
           </div>
 
-          {/* Visual Mechanism Diagram */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900">Arquitectura de Distribuição</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  As credenciais originais nunca são expostas às aplicações consumidoras
-                </p>
-              </div>
-              <span className="text-xs font-mono text-slate-500 tabular-nums">AES-256-GCM · HMAC-SHA256</span>
-            </div>
+          <div className="kid-card p-6 space-y-5">
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              {t('O que vai ter assim que entrar:', 'What you get right after signing in:')}
+            </h2>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
-              <div className="p-4 bg-slate-50 rounded-lg border border-slate-200">
-                <div className="flex items-center gap-2 text-slate-900 font-semibold">
-                  <Lock className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-                  <span>1. API Principal</span>
+              <div className="p-4 bg-blue-50/70 rounded-2xl border-2 border-blue-200 space-y-2">
+                <div className="flex items-center gap-2 text-blue-900 font-display font-bold">
+                  <Lock className="w-5 h-5 text-blue-600 shrink-0" />
+                  <span>{t('1. Apps separadas', '1. Separate apps')}</span>
                 </div>
-                <p className="mt-2 text-xs text-slate-600 leading-relaxed">
-                  Registo único com Bearer Token, API Key ou Headers personalizados guardados de forma encriptada.
+                <p className="text-xs font-semibold text-slate-600 leading-relaxed">
+                  {t(
+                    'Cada app fica com a sua cor, nome e chaves próprias — nunca misturadas.',
+                    'Each app gets its own color, name, and keys — never mixed up.'
+                  )}
                 </p>
               </div>
 
-              <div className="p-4 bg-slate-50 rounded-lg border border-slate-200">
-                <div className="flex items-center gap-2 text-slate-900 font-semibold">
-                  <KeyRound className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-                  <span>2. Até 10 APIs Secundárias</span>
+              <div className="p-4 bg-violet-50/70 rounded-2xl border-2 border-violet-200 space-y-2">
+                <div className="flex items-center gap-2 text-violet-900 font-display font-bold">
+                  <KeyRound className="w-5 h-5 text-violet-600 shrink-0" />
+                  <span>{t('2. Senhas escondidas', '2. Hidden keys')}</span>
                 </div>
-                <p className="mt-2 text-xs text-slate-600 leading-relaxed">
-                  Cada aplicação recebe URL próprio (<code className="font-mono">/v1/endpoint-01..10</code>) e chave exclusiva.
+                <p className="text-xs font-semibold text-slate-600 leading-relaxed">
+                  {t(
+                    'Pode partilhar links seguros (até 10 por API) sem mostrar a chave original.',
+                    'Share safe links (up to 10 per API) without exposing your main secret.'
+                  )}
                 </p>
               </div>
 
-              <div className="p-4 bg-slate-50 rounded-lg border border-slate-200">
-                <div className="flex items-center gap-2 text-slate-900 font-semibold">
-                  <Webhook className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-                  <span>3. Motor de Eventos</span>
+              <div className="p-4 bg-emerald-50/70 rounded-2xl border-2 border-emerald-200 space-y-2">
+                <div className="flex items-center gap-2 text-emerald-900 font-display font-bold">
+                  <Webhook className="w-5 h-5 text-emerald-600 shrink-0" />
+                  <span>{t('3. Avisos que chegam', '3. Reliable alerts')}</span>
                 </div>
-                <p className="mt-2 text-xs text-slate-600 leading-relaxed">
-                  Polling automático, filas com backoff exponencial, Dead Letter Queue e reenvio manual.
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {t(
+                    'Se uma app falhar ao receber um aviso, o ApiGrade guarda e tenta outra vez.',
+                    'If an app misses an alert, ApiGrade saves it and tries again automatically.'
+                  )}
                 </p>
               </div>
             </div>
 
-            <div className="bg-[#0F172A] text-slate-200 rounded-lg p-4 font-mono text-xs space-y-1.5 overflow-x-auto">
-              <div className="text-slate-400">API Principal (Cofre Encriptado) → Gateway ApiGrade</div>
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-emerald-400">API 01</span>
-                <span className="truncate">https://api.apigrade.com/v1/pagamentos-01</span>
-                <span className="text-slate-400 shrink-0">App Checkout</span>
-              </div>
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-emerald-400">API 02</span>
-                <span className="truncate">https://api.apigrade.com/v1/pagamentos-02</span>
-                <span className="text-slate-400 shrink-0">App Faturação</span>
-              </div>
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-emerald-400">API 10</span>
-                <span className="truncate">https://api.apigrade.com/v1/pagamentos-10</span>
-                <span className="text-slate-400 shrink-0">ERP Interno</span>
-              </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
+              <span className="font-medium">
+                {t('Loja Online', 'Online Store')} → <strong className="text-[#1D4ED8]">ApiGrade</strong> → {t('App Móvel · CRM · ERP', 'Mobile App · CRM · ERP')}
+              </span>
+              <span className="text-emerald-700 font-semibold">
+                {t('Sem cartão necessário', 'No card required')}
+              </span>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-500">
-            <span>Sessões HttpOnly com protecção CSRF</span>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-500">
+            <span>{t('Sessão segura', 'Safe sign-in')}</span>
             <span aria-hidden="true">·</span>
-            <span>Autenticação 2FA TOTP</span>
+            <span>{t('Histórico com data e hora', 'Date & time history')}</span>
             <span aria-hidden="true">·</span>
-            <span>Protecção SSRF e Rate Limiting</span>
-            <span aria-hidden="true">·</span>
-            <span>Auditoria completa</span>
+            <span>{t('Reenvio com 1 clique', '1-click retry')}</span>
           </div>
         </section>
 
@@ -613,8 +605,8 @@ export const AuthViews: React.FC<AuthViewsProps> = ({
                 </button>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
                   {t(
-                    'Ao concluir o cadastro, geramos e testamos automaticamente o seu URL Base, 1 API funcional e 1 Webhook seguro com assinatura HMAC.',
-                    'Upon signup, we automatically generate and verify your Base URL, 1 working API, and 1 signed HMAC webhook.'
+                    'Quando criar a conta, preparamos logo o seu primeiro link e chave prontos a testar.',
+                    'When you sign up, we immediately prepare your first link and key ready to test.'
                   )}
                 </p>
               </form>

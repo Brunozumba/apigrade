@@ -1112,7 +1112,7 @@ class ApiGradeStore {
         this.snapshotVersion = result.version;
         this.clearDeletedTombstones();
         try {
-          await syncCoreEntitiesToPostgres({
+          const syncResult = await syncCoreEntitiesToPostgres({
             plans: this.state.plans,
             users: this.state.users,
             sessions: this.state.sessions,
@@ -1122,18 +1122,21 @@ class ApiGradeStore {
             settings: this.state.settings as unknown as Record<string, unknown>,
           });
           this.ensureIntegrationCollections();
-          const validUserIds = new Set(this.state.users.map((u) => u.id));
+          const mapOwner = (id: string) => syncResult.userIdMap.get(id) ?? id;
           await syncIntegrationsToPostgres({
-            categories: this.state.integrationCategories ?? [],
-            integrations: this.state.integrations ?? [],
-            environments: this.state.integrationEnvironments ?? [],
-            credentials: this.state.integrationCredentials ?? [],
-            apis: this.state.integrationApis ?? [],
-            endpoints: this.state.integrationEndpoints ?? [],
-            webhooks: this.state.integrationWebhooks ?? [],
-            connections: this.state.integrationConnections ?? [],
-            routes: this.state.integrationRoutes ?? [],
-            validUserIds,
+            categories: (this.state.integrationCategories ?? []).map((c) => ({
+              ...c,
+              ownerId: c.ownerId ? mapOwner(c.ownerId) : null,
+            })),
+            integrations: (this.state.integrations ?? []).map((i) => ({ ...i, ownerId: mapOwner(i.ownerId) })),
+            environments: (this.state.integrationEnvironments ?? []).map((e) => ({ ...e, ownerId: mapOwner(e.ownerId) })),
+            credentials: (this.state.integrationCredentials ?? []).map((cr) => ({ ...cr, ownerId: mapOwner(cr.ownerId) })),
+            apis: (this.state.integrationApis ?? []).map((a) => ({ ...a, ownerId: mapOwner(a.ownerId) })),
+            endpoints: (this.state.integrationEndpoints ?? []).map((ep) => ({ ...ep, ownerId: mapOwner(ep.ownerId) })),
+            webhooks: (this.state.integrationWebhooks ?? []).map((w) => ({ ...w, ownerId: mapOwner(w.ownerId) })),
+            connections: (this.state.integrationConnections ?? []).map((cn) => ({ ...cn, ownerId: mapOwner(cn.ownerId) })),
+            routes: (this.state.integrationRoutes ?? []).map((r) => ({ ...r, ownerId: mapOwner(r.ownerId) })),
+            validUserIds: syncResult.syncedUserIds,
           });
         } catch (syncErr) {
           const info = sanitizeDbError(syncErr);

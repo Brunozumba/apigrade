@@ -2,36 +2,93 @@
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-sans: 'Public Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: 'Fredoka', 'Nunito', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: 'Nunito', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  html {
+    font-size: 16px;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #F8FAFC;
-    color: #0F172A;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    background-color: #EEF6FF;
+    background-image:
+      radial-gradient(circle at 12% 8%, rgba(56, 189, 248, 0.14), transparent 36%),
+      radial-gradient(circle at 88% 12%, rgba(167, 139, 250, 0.12), transparent 34%),
+      radial-gradient(circle at 80% 88%, rgba(52, 211, 153, 0.10), transparent 36%);
+    background-attachment: fixed;
+    color: #1E293B;
+    font-weight: 600;
+    -webkit-font-smoothing: antialiased;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
     text-wrap: balance;
+    letter-spacing: -0.01em;
+    color: #0F172A;
   }
 
   code, pre, .font-mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
-}
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
+  /* Big, chunky, easy-to-tap inputs everywhere (User & Admin) */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]),
+  select,
+  textarea {
+    border-radius: 1rem;
+    border-width: 2px;
+    border-color: #CBD5E1;
+    background-color: #FFFFFF;
+    font-family: var(--font-sans);
+    font-weight: 600;
+    transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  }
 
-@layer base {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]):focus,
+  select:focus,
+  textarea:focus {
+    outline: none;
+    border-color: #2563EB;
+    box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.18);
+  }
+
+  /* Soft tactile press feedback for every button across the app */
+  button {
+    font-family: var(--font-sans);
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 120ms ease, box-shadow 120ms ease;
+  }
+
+  button:not(:disabled):active {
+    transform: translateY(1px) scale(0.985);
+  }
+
+  /* Friendly rounded, readable tables across every screen */
+  table thead tr {
+    background-color: #F0F7FF;
+  }
+
+  table th {
+    font-family: var(--font-display);
+    font-weight: 600;
+    color: #334155;
+    letter-spacing: 0.01em;
+  }
+
+  table tbody tr {
+    transition: background-color 120ms ease;
+  }
+
+  table tbody tr:hover {
+    background-color: #F5FAFF;
+  }
+
   :focus-visible {
-    outline: 2px solid #1D4ED8;
+    outline: 3px solid #2563EB;
     outline-offset: 2px;
   }
 
@@ -43,6 +100,201 @@
       scroll-behavior: auto !important;
     }
   }
+}
+
+/* Global friendly card feel for white panels across both User and Admin */
+@layer components {
+  .kid-card {
+    background-color: #FFFFFF;
+    border: 2px solid #DBEAFE;
+    border-radius: 1.5rem;
+    box-shadow: 0 6px 0 0 rgba(30, 64, 175, 0.06);
+  }
+
+  .kid-card-soft {
+    background-color: #FFFFFF;
+    border: 2px solid #E2E8F0;
+    border-radius: 1.5rem;
+    box-shadow: 0 5px 0 0 rgba(15, 23, 42, 0.05);
+  }
+
+  .kid-btn-blue {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    background-color: #2563EB;
+    color: #FFFFFF;
+    font-family: var(--font-display);
+    font-weight: 600;
+    border-radius: 1rem;
+    border-bottom: 4px solid #1D4ED8;
+    padding: 0.65rem 1.25rem;
+    cursor: pointer;
+    transition: background-color 150ms ease, transform 120ms ease, border-bottom-width 120ms ease;
+  }
+  .kid-btn-blue:hover:not(:disabled) {
+    background-color: #1D4ED8;
+  }
+  .kid-btn-blue:active:not(:disabled) {
+    transform: translateY(2px);
+    border-bottom-width: 2px;
+  }
+  .kid-btn-blue:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .kid-btn-green {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    background-color: #10B981;
+    color: #FFFFFF;
+    font-family: var(--font-display);
+    font-weight: 600;
+    border-radius: 1rem;
+    border-bottom: 4px solid #047857;
+    padding: 0.65rem 1.25rem;
+    cursor: pointer;
+    transition: background-color 150ms ease, transform 120ms ease, border-bottom-width 120ms ease;
+  }
+  .kid-btn-green:hover:not(:disabled) {
+    background-color: #059669;
+  }
+  .kid-btn-green:active:not(:disabled) {
+    transform: translateY(2px);
+    border-bottom-width: 2px;
+  }
+  .kid-btn-green:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .kid-btn-purple {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    background-color: #7C3AED;
+    color: #FFFFFF;
+    font-family: var(--font-display);
+    font-weight: 600;
+    border-radius: 1rem;
+    border-bottom: 4px solid #5B21B6;
+    padding: 0.65rem 1.25rem;
+    cursor: pointer;
+    transition: background-color 150ms ease, transform 120ms ease, border-bottom-width 120ms ease;
+  }
+  .kid-btn-purple:hover:not(:disabled) {
+    background-color: #6D28D9;
+  }
+  .kid-btn-purple:active:not(:disabled) {
+    transform: translateY(2px);
+    border-bottom-width: 2px;
+  }
+
+  .kid-btn-white {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    background-color: #FFFFFF;
+    color: #1E293B;
+    font-family: var(--font-display);
+    font-weight: 600;
+    border-radius: 1rem;
+    border: 2px solid #CBD5E1;
+    border-bottom-width: 4px;
+    padding: 0.6rem 1.2rem;
+    cursor: pointer;
+    transition: background-color 150ms ease, transform 120ms ease, border-bottom-width 120ms ease;
+  }
+  .kid-btn-white:hover:not(:disabled) {
+    background-color: #F0F7FF;
+    border-color: #93C5FD;
+  }
+  .kid-btn-white:active:not(:disabled) {
+    transform: translateY(2px);
+    border-bottom-width: 2px;
+  }
+
+  .kid-btn-amber {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    background-color: #F59E0B;
+    color: #FFFFFF;
+    font-family: var(--font-display);
+    font-weight: 600;
+    border-radius: 1rem;
+    border-bottom: 4px solid #B45309;
+    padding: 0.65rem 1.25rem;
+    cursor: pointer;
+    transition: background-color 150ms ease, transform 120ms ease, border-bottom-width 120ms ease;
+  }
+  .kid-btn-amber:hover:not(:disabled) {
+    background-color: #D97706;
+  }
+  .kid-btn-amber:active:not(:disabled) {
+    transform: translateY(2px);
+    border-bottom-width: 2px;
+  }
+
+  /* Elevate every existing white bordered panel across all 21 components so the joyful tactile look is truly uniform everywhere */
+  main .bg-white.border.border-slate-200,
+  main .bg-white.border.border-slate-300 {
+    border-width: 2px;
+    border-color: #DCE8F8;
+    border-radius: 1.5rem;
+    box-shadow: 0 5px 0 0 rgba(30, 64, 175, 0.05);
+  }
+
+  main .bg-white.border.border-slate-200.rounded-lg,
+  main .bg-white.border.border-slate-200.rounded-xl {
+    border-radius: 1.25rem;
+  }
+
+  /* Make small secondary white buttons inside main panels friendly and rounded */
+  main button.bg-white.border {
+    border-width: 2px;
+    border-radius: 0.9rem;
+    font-weight: 700;
+  }
+
+  main button.bg-\[\#1D4ED8\],
+  main button.bg-\[\#0F172A\] {
+    border-radius: 1rem;
+    border-bottom: 3px solid rgba(15, 23, 42, 0.25);
+    font-family: var(--font-display);
+    font-weight: 600;
+  }
+
+  main button.bg-\[\#1D4ED8\]:hover:not(:disabled) {
+    background-color: #1E40AF;
+  }
+
+  main button.bg-emerald-600 {
+    border-radius: 1rem;
+    border-bottom: 3px solid #047857;
+    font-family: var(--font-display);
+    font-weight: 600;
+  }
+
+  main button.bg-red-600,
+  main button.bg-red-700,
+  main button.bg-rose-600 {
+    border-radius: 1rem;
+    border-bottom: 3px solid #9F1239;
+    font-family: var(--font-display);
+    font-weight: 600;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Lightweight GPU-accelerated CSS 3D utilities for hero stage */
@@ -104,8 +356,8 @@
 
 .hero-mesh-grid {
   background-image:
-    linear-gradient(to right, rgba(148, 163, 184, 0.11) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(148, 163, 184, 0.11) 1px, transparent 1px);
+    linear-gradient(to right, rgba(59, 130, 246, 0.10) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(59, 130, 246, 0.10) 1px, transparent 1px);
   background-size: 44px 44px;
   mask-image: radial-gradient(ellipse 80% 70% at 50% 40%, #000 35%, transparent 100%);
 }
@@ -153,4 +405,3 @@
     transform: none !important;
   }
 }
-

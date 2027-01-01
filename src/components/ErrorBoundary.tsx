@@ -14,7 +14,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   static getDerivedStateFromError(error: Error): State {
     return {
       hasError: true,
-      message: error?.message || 'Ocorreu um erro inesperado na interface.',
+      message: error?.message || 'Algo não funcionou como esperado.',
     };
   }
 
@@ -25,21 +25,18 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
-          <div className="max-w-lg w-full bg-white border border-slate-200 rounded-xl p-8">
-            <h1 className="text-xl font-semibold text-slate-900">Algo correu mal</h1>
-            <p className="mt-2 text-sm text-slate-600">
-              A aplicação encontrou uma excepção inesperada. Pode recarregar a página para retomar o trabalho.
+        <div className="min-h-screen flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-3xl p-8 text-center space-y-4">
+            <h1 className="font-display text-2xl font-bold text-slate-900">Ops! Algo parou</h1>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Não se preocupe — clique no botão abaixo para reabrir a página.
             </p>
-            <pre className="mt-4 p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 overflow-x-auto">
-              {this.state.message}
-            </pre>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="mt-6 px-4 py-2 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors"
+              className="w-full py-3 px-5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-2xl transition-colors cursor-pointer"
             >
-              Recarregar ApiGrade
+              Reabrir página
             </button>
           </div>
         </div>

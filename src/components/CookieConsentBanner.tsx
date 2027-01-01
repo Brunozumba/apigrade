@@ -64,16 +64,10 @@ export const CookieConsentBanner: React.FC = () => {
     try {
       await apiRequest('/api/public/consent', {
         method: 'POST',
-        body: {
-          visitorId,
-          analytics: nextAnalytics,
-          marketing: nextMarketing,
-          policyVersion: POLICY_VERSION,
-          locale,
-        },
+        body: { visitorId, analytics: nextAnalytics, marketing: nextMarketing, policyVersion: POLICY_VERSION, locale },
       });
     } catch {
-      // Consent choice remains respected locally even if offline
+      // Respect choice locally even if offline
     } finally {
       setSaving(false);
     }
@@ -86,19 +80,21 @@ export const CookieConsentBanner: React.FC = () => {
       role="dialog"
       aria-modal={showPrefs}
       aria-labelledby="cookie-consent-title"
-      className="fixed bottom-4 left-4 right-4 z-50 mx-auto max-w-2xl rounded-xl border border-slate-200 bg-white p-4 shadow-lg sm:p-5"
+      className="fixed bottom-4 left-4 right-4 z-50 mx-auto max-w-xl rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xl space-y-4"
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-2.5">
-          <Cookie className="mt-0.5 h-5 w-5 shrink-0 text-[#1D4ED8]" aria-hidden="true" />
+        <div className="flex items-start gap-3">
+          <span className="w-10 h-10 rounded-2xl bg-blue-50 text-[#1D4ED8] flex items-center justify-center shrink-0">
+            <Cookie className="h-5 w-5" aria-hidden="true" />
+          </span>
           <div>
-            <h2 id="cookie-consent-title" className="text-sm font-semibold text-slate-900">
-              {t('Privacidade e Preferências de Cookies', 'Privacy & Cookie Preferences')}
+            <h2 id="cookie-consent-title" className="text-base font-bold text-slate-900">
+              {t('Podemos usar cookies?', 'Can we use cookies?')}
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-600">
               {t(
-                'Usamos cookies essenciais para autenticação e segurança. Cookies de analítica e marketing só são activados com o seu consentimento explícito.',
-                'We use essential cookies for authentication and security. Analytics and marketing cookies are only enabled with your explicit consent.'
+                'Os cookies básicos mantêm a sua conta segura. Pode escolher se quer activar os extras.',
+                'Basic cookies keep your account safe. You can choose whether to allow extras.'
               )}
             </p>
           </div>
@@ -110,8 +106,8 @@ export const CookieConsentBanner: React.FC = () => {
               setShowPrefs(false);
               if (getStoredConsent()) setVisible(false);
             }}
-            aria-label={t('Fechar preferências de cookies', 'Close cookie preferences')}
-            className="rounded-md p-1 text-slate-400 hover:text-slate-700"
+            aria-label={t('Fechar', 'Close')}
+            className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -119,101 +115,70 @@ export const CookieConsentBanner: React.FC = () => {
       </div>
 
       {showPrefs && (
-        <div className="mt-4 space-y-2.5 border-t border-slate-200 pt-3 text-xs">
-          <div className="flex items-center justify-between gap-3 rounded-lg bg-slate-50 p-3">
+        <div className="space-y-2.5 border-t border-slate-100 pt-3 text-xs">
+          <div className="flex items-center justify-between gap-3 rounded-2xl bg-slate-50 p-3.5">
             <div>
               <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
-                <span>{t('Essenciais (sempre activos)', 'Essential (always active)')}</span>
+                <ShieldCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                <span>{t('Básicos (sempre ligados)', 'Basic (always on)')}</span>
               </div>
-              <p className="mt-0.5 text-slate-600">
-                {t(
-                  'Sessão segura HttpOnly, protecção CSRF e preferências de idioma e segurança.',
-                  'Secure HttpOnly session, CSRF protection, language, and security preferences.'
-                )}
-              </p>
+              <p className="mt-0.5 text-slate-500">{t('Para fazer login com segurança.', 'To keep sign-in safe.')}</p>
             </div>
-            <span className="font-mono text-[11px] font-medium text-emerald-700">
-              {t('Activo', 'Active')}
-            </span>
+            <span className="font-semibold text-emerald-700">{t('Ligado', 'On')}</span>
           </div>
 
-          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-slate-200 p-3.5">
             <div>
-              <div className="font-semibold text-slate-900">
-                {t('Analítica de Desempenho', 'Performance Analytics')}
-              </div>
-              <p className="mt-0.5 text-slate-600">
-                {t(
-                  'Ajuda a medir latência e melhorar a experiência sem expor dados sensíveis.',
-                  'Helps measure latency and improve experience without exposing sensitive data.'
-                )}
-              </p>
+              <div className="font-semibold text-slate-900">{t('Estatísticas', 'Analytics')}</div>
+              <p className="mt-0.5 text-slate-500">{t('Ajuda a deixar o site mais rápido.', 'Helps keep the site fast.')}</p>
             </div>
-            <input
-              type="checkbox"
-              checked={analytics}
-              onChange={(e) => setAnalytics(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
-            />
+            <input type="checkbox" checked={analytics} onChange={(e) => setAnalytics(e.target.checked)} className="h-4 w-4 accent-[#1D4ED8]" />
           </label>
 
-          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-slate-200 p-3.5">
             <div>
-              <div className="font-semibold text-slate-900">
-                {t('Marketing e Conversão', 'Marketing & Conversion')}
-              </div>
-              <p className="mt-0.5 text-slate-600">
-                {t(
-                  'Permite medir campanhas de aquisição apenas após consentimento.',
-                  'Allows measuring acquisition campaigns only after explicit consent.'
-                )}
-              </p>
+              <div className="font-semibold text-slate-900">{t('Anúncios', 'Marketing')}</div>
+              <p className="mt-0.5 text-slate-500">{t('Só se aceitar.', 'Only if you agree.')}</p>
             </div>
-            <input
-              type="checkbox"
-              checked={marketing}
-              onChange={(e) => setMarketing(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
-            />
+            <input type="checkbox" checked={marketing} onChange={(e) => setMarketing(e.target.checked)} className="h-4 w-4 accent-[#1D4ED8]" />
           </label>
         </div>
       )}
 
-      <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <button
           type="button"
           onClick={() => setShowPrefs((prev) => !prev)}
           disabled={saving}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
         >
-          {showPrefs ? t('Ocultar opções', 'Hide options') : t('Personalizar', 'Customize')}
+          {showPrefs ? t('Esconder', 'Hide') : t('Escolher', 'Choose')}
         </button>
         <button
           type="button"
           onClick={() => void persistChoice(false, false)}
           disabled={saving}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
         >
-          {t('Apenas essenciais', 'Essential only')}
+          {t('Só os básicos', 'Basic only')}
         </button>
         {showPrefs ? (
           <button
             type="button"
             onClick={() => void persistChoice(analytics, marketing)}
             disabled={saving}
-            className="rounded-lg bg-[#1D4ED8] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1E40AF]"
+            className="rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E40AF] cursor-pointer"
           >
-            {t('Guardar preferências', 'Save preferences')}
+            {t('Guardar', 'Save')}
           </button>
         ) : (
           <button
             type="button"
             onClick={() => void persistChoice(true, true)}
             disabled={saving}
-            className="rounded-lg bg-[#1D4ED8] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1E40AF]"
+            className="rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E40AF] cursor-pointer"
           >
-            {t('Aceitar todos', 'Accept all')}
+            {t('Aceitar', 'Accept')}
           </button>
         )}
       </div>

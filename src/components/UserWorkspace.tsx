@@ -3,8 +3,11 @@ import {
   AlertTriangle,
   BarChart3,
   BookOpen,
+  Boxes,
+  ChevronDown,
   CreditCard,
   FileText,
+  GitBranch,
   HelpCircle,
   KeyRound,
   Layers,
@@ -12,6 +15,7 @@ import {
   LogOut,
   Menu,
   Pause,
+  Plus,
   Radio,
   RefreshCw,
   Server,
@@ -48,6 +52,8 @@ import {
   ProfileSecurityView,
   SupportView,
 } from './DocsBillingSupportProfile';
+import { IntegrationsModule } from './IntegrationsModule';
+import { ConnectionsView } from './ConnectionsView';
 import { LanguageSwitcher, useI18n } from '../lib/i18n';
 
 interface UserWorkspaceProps {
@@ -60,6 +66,8 @@ interface UserWorkspaceProps {
 
 type NavTab =
   | 'dashboard'
+  | 'integrations-hub'
+  | 'connections'
   | 'primary-apis'
   | 'secondary-apis'
   | 'webhooks'
@@ -77,178 +85,33 @@ interface NavItemDef {
   id: NavTab;
   labelPt: string;
   labelEn: string;
-  hintPt: string;
-  hintEn: string;
   icon: React.ComponentType<{ className?: string }>;
-  iconBoxClass: string;
-  activeClass: string;
-  headerIconClass: string;
+  tileBg: string;
+  tileActive: string;
 }
 
-const NAV_GROUPS: Array<{
-  titlePt: string;
-  titleEn: string;
-  items: NavItemDef[];
-}> = [
-  {
-    titlePt: 'Início',
-    titleEn: 'Start',
-    items: [
-      {
-        id: 'dashboard',
-        labelPt: 'Visão Geral',
-        labelEn: 'Overview',
-        hintPt: 'Resumo e atalhos',
-        hintEn: 'Summary & shortcuts',
-        icon: LayoutDashboard,
-        iconBoxClass: 'bg-slate-800 text-slate-300',
-        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
-        headerIconClass: 'bg-slate-100 text-slate-700',
-      },
-    ],
-  },
-  {
-    titlePt: 'As minhas ligações',
-    titleEn: 'My connections',
-    items: [
-      {
-        id: 'primary-apis',
-        labelPt: 'APIs & Integrações',
-        labelEn: 'APIs & Integrations',
-        hintPt: 'REST, MCP e outros apps',
-        hintEn: 'REST, MCP & other apps',
-        icon: Server,
-        iconBoxClass: 'bg-slate-800 text-slate-300',
-        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
-        headerIconClass: 'bg-slate-100 text-slate-700',
-      },
-      {
-        id: 'secondary-apis',
-        labelPt: 'APIs Secundárias',
-        labelEn: 'Secondary APIs',
-        hintPt: 'Cópias seguras (1–10)',
-        hintEn: 'Safe copies (1–10)',
-        icon: Layers,
-        iconBoxClass: 'bg-slate-800 text-slate-300',
-        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
-        headerIconClass: 'bg-slate-100 text-slate-700',
-      },
-      {
-        id: 'webhooks',
-        labelPt: 'Webhooks',
-        labelEn: 'Webhooks',
-        hintPt: 'Avisos automáticos',
-        hintEn: 'Automatic alerts',
-        icon: Webhook,
-        iconBoxClass: 'bg-slate-800 text-slate-300',
-        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
-        headerIconClass: 'bg-slate-100 text-slate-700',
-      },
-      {
-        id: 'events',
-        labelPt: 'Eventos',
-        labelEn: 'Events',
-        hintPt: 'Tipos de aviso',
-        hintEn: 'Alert types',
-        icon: Zap,
-        iconBoxClass: 'bg-slate-800 text-slate-300',
-        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
-        headerIconClass: 'bg-slate-100 text-slate-700',
-      },
-      {
-        id: 'api-keys',
-        labelPt: 'Chaves de Acesso',
-        labelEn: 'Access Keys',
-        hintPt: 'Senhas das suas APIs',
-        hintEn: 'Passwords for APIs',
-        icon: KeyRound,
-        iconBoxClass: 'bg-slate-800 text-slate-300',
-        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
-        headerIconClass: 'bg-slate-100 text-slate-700',
-      },
-    ],
-  },
-  {
-    titlePt: 'Acompanhar',
-    titleEn: 'Monitor',
-    items: [
-      {
-        id: 'logs',
-        labelPt: 'Registo e Erros',
-        labelEn: 'Logs & Errors',
-        hintPt: 'Ver o que chegou',
-        hintEn: 'Inspect activity',
-        icon: FileText,
-        iconBoxClass: 'bg-slate-800 text-slate-300',
-        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
-        headerIconClass: 'bg-slate-100 text-slate-700',
-      },
-      {
-        id: 'stats',
-        labelPt: 'Estatísticas',
-        labelEn: 'Analytics',
-        hintPt: 'Gráficos e rapidez',
-        hintEn: 'Charts & speed',
-        icon: BarChart3,
-        iconBoxClass: 'bg-slate-800 text-slate-300',
-        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
-        headerIconClass: 'bg-slate-100 text-slate-700',
-      },
-    ],
-  },
-  {
-    titlePt: 'Conta e ajuda',
-    titleEn: 'Account & help',
-    items: [
-      {
-        id: 'docs',
-        labelPt: 'Guia Fácil',
-        labelEn: 'Easy Guide',
-        hintPt: 'Como usar passo a passo',
-        hintEn: 'Step-by-step guide',
-        icon: BookOpen,
-        iconBoxClass: 'bg-slate-800 text-slate-300',
-        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
-        headerIconClass: 'bg-slate-100 text-slate-700',
-      },
-      {
-        id: 'billing',
-        labelPt: 'Plano e Limites',
-        labelEn: 'Plan & Limits',
-        hintPt: 'O que está incluído',
-        hintEn: 'What is included',
-        icon: CreditCard,
-        iconBoxClass: 'bg-slate-800 text-slate-300',
-        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
-        headerIconClass: 'bg-slate-100 text-slate-700',
-      },
-      {
-        id: 'profile',
-        labelPt: 'Meu Perfil',
-        labelEn: 'My Profile',
-        hintPt: 'Dados básicos e contactos',
-        hintEn: 'Basic info & contacts',
-        icon: User,
-        iconBoxClass: 'bg-slate-800 text-slate-300',
-        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
-        headerIconClass: 'bg-slate-100 text-slate-700',
-      },
-      {
-        id: 'support',
-        labelPt: 'Ajuda e Suporte',
-        labelEn: 'Help & Support',
-        hintPt: 'Falar connosco',
-        hintEn: 'Contact our team',
-        icon: HelpCircle,
-        iconBoxClass: 'bg-slate-800 text-slate-300',
-        activeClass: 'bg-[#1D4ED8] text-white shadow-sm',
-        headerIconClass: 'bg-slate-100 text-slate-700',
-      },
-    ],
-  },
+const PRIMARY_NAV: NavItemDef[] = [
+  { id: 'dashboard', labelPt: 'Início', labelEn: 'Home', icon: LayoutDashboard, tileBg: 'bg-blue-100 text-blue-600', tileActive: 'bg-blue-600 text-white' },
+  { id: 'integrations-hub', labelPt: 'Minhas Apps', labelEn: 'My Apps', icon: Boxes, tileBg: 'bg-emerald-100 text-emerald-600', tileActive: 'bg-emerald-600 text-white' },
+  { id: 'connections', labelPt: 'Regras de Envio', labelEn: 'Routing Rules', icon: GitBranch, tileBg: 'bg-violet-100 text-violet-600', tileActive: 'bg-violet-600 text-white' },
+  { id: 'logs', labelPt: 'Histórico', labelEn: 'History', icon: FileText, tileBg: 'bg-amber-100 text-amber-600', tileActive: 'bg-amber-500 text-white' },
+  { id: 'support', labelPt: 'Ajuda', labelEn: 'Help', icon: HelpCircle, tileBg: 'bg-rose-100 text-rose-600', tileActive: 'bg-rose-500 text-white' },
 ];
 
-const NAV_ITEMS: NavItemDef[] = NAV_GROUPS.flatMap((g) => g.items);
+const MORE_NAV: NavItemDef[] = [
+  { id: 'primary-apis', labelPt: 'APIs', labelEn: 'APIs', icon: Server, tileBg: 'bg-sky-100 text-sky-600', tileActive: 'bg-sky-600 text-white' },
+  { id: 'secondary-apis', labelPt: 'Cópias Seguras', labelEn: 'Safe Copies', icon: Layers, tileBg: 'bg-indigo-100 text-indigo-600', tileActive: 'bg-indigo-600 text-white' },
+  { id: 'webhooks', labelPt: 'Avisos (Webhooks)', labelEn: 'Alerts (Webhooks)', icon: Webhook, tileBg: 'bg-teal-100 text-teal-600', tileActive: 'bg-teal-600 text-white' },
+  { id: 'events', labelPt: 'Eventos', labelEn: 'Events', icon: Zap, tileBg: 'bg-orange-100 text-orange-600', tileActive: 'bg-orange-500 text-white' },
+  { id: 'api-keys', labelPt: 'Chaves', labelEn: 'Access Keys', icon: KeyRound, tileBg: 'bg-yellow-100 text-yellow-700', tileActive: 'bg-yellow-500 text-white' },
+  { id: 'stats', labelPt: 'Estatísticas', labelEn: 'Analytics', icon: BarChart3, tileBg: 'bg-cyan-100 text-cyan-600', tileActive: 'bg-cyan-600 text-white' },
+  { id: 'docs', labelPt: 'Guia Fácil', labelEn: 'Easy Guide', icon: BookOpen, tileBg: 'bg-pink-100 text-pink-600', tileActive: 'bg-pink-600 text-white' },
+  { id: 'billing', labelPt: 'Plano e Limites', labelEn: 'Plan & Limits', icon: CreditCard, tileBg: 'bg-lime-100 text-lime-700', tileActive: 'bg-lime-600 text-white' },
+  { id: 'profile', labelPt: 'Meu Perfil', labelEn: 'My Profile', icon: User, tileBg: 'bg-slate-200 text-slate-700', tileActive: 'bg-slate-700 text-white' },
+];
+
+const ALL_NAV_ITEMS: NavItemDef[] = [...PRIMARY_NAV, ...MORE_NAV];
+const MORE_TAB_IDS = new Set<NavTab>(MORE_NAV.map((item) => item.id));
 
 export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
   user,
@@ -260,6 +123,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
   const { locale, t } = useI18n();
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [liveMode, setLiveMode] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
 
@@ -371,10 +235,14 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
     return () => window.clearInterval(timer);
   }, [liveMode, refreshData]);
 
-  const currentNavItem = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
-  const CurrentNavIcon = currentNavItem.icon;
+  const navigateTo = (tab: NavTab) => {
+    setActiveTab(tab);
+    if (MORE_TAB_IDS.has(tab)) setMoreOpen(true);
+    setMobileMenuOpen(false);
+  };
+
+  const currentNavItem = ALL_NAV_ITEMS.find((n) => n.id === activeTab) ?? ALL_NAV_ITEMS[0];
   const currentNavLabel = locale === 'en' ? currentNavItem.labelEn : currentNavItem.labelPt;
-  const currentNavHint = locale === 'en' ? currentNavItem.hintEn : currentNavItem.hintPt;
 
   const userInitials = (user.fullName || user.email || 'U')
     .split(/\s+/)
@@ -384,157 +252,165 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
 
   const handleOpenGenerator = (primary: PrimaryApiPublic) => {
     setPreselectedPrimary(primary);
-    setActiveTab('secondary-apis');
+    navigateTo('secondary-apis');
   };
 
   const handleOpenDocs = (sec: SecondaryApiPublic) => {
     setDocsSecondaryId(sec.id);
-    setActiveTab('docs');
+    navigateTo('docs');
   };
 
   const eventNames = events.map((e) => e.eventName);
+  const moreSectionExpanded = moreOpen || MORE_TAB_IDS.has(activeTab);
 
   const sidebarContent = (
-    <div className="flex flex-col h-full justify-between">
+    <div className="flex flex-col h-full justify-between bg-white">
       <div className="p-4 space-y-5 overflow-y-auto">
+        {/* Brand */}
         <div className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img src="/icon.svg" alt="" className="w-8 h-8 rounded-lg shrink-0" />
-            <div className="min-w-0">
-              <span className="font-display text-base font-bold tracking-tight text-white block leading-tight">
+          <button
+            type="button"
+            onClick={() => navigateTo('dashboard')}
+            className="flex items-center gap-3 cursor-pointer text-left"
+          >
+            <img src="/icon.svg" alt="" className="w-11 h-11 rounded-2xl shrink-0 shadow-sm" />
+            <div>
+              <span className="font-display text-xl font-bold tracking-tight text-slate-900 block leading-none">
                 ApiGrade
               </span>
-              <span className="text-[11px] text-slate-400 block leading-tight truncate">
-                {t('Painel do cliente', 'User panel')}
+              <span className="text-[11px] font-bold text-blue-600">
+                {t('Painel fácil', 'Easy hub')}
               </span>
             </div>
-          </div>
+          </button>
           <button
             type="button"
             onClick={() => setMobileMenuOpen(false)}
             aria-label={t('Fechar menu', 'Close menu')}
-            className="lg:hidden text-slate-400 hover:text-white p-1"
+            className="lg:hidden p-2 text-slate-500 hover:text-slate-800 rounded-xl bg-slate-100 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Simple color key inside sidebar */}
-        <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3 space-y-1.5 text-[11px]">
-          <div className="font-medium text-slate-300">
-            {t('Guia rápido de cores', 'Quick color guide')}
-          </div>
-          <div className="flex items-center gap-2 text-emerald-300">
-            <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400 shrink-0" aria-hidden="true" />
-            <span className="truncate">{t('Criada pelo ApiGrade', 'Created by ApiGrade')}</span>
-          </div>
-          <div className="flex items-center gap-2 text-violet-300">
-            <span className="w-2.5 h-2.5 rounded-sm bg-violet-400 shrink-0" aria-hidden="true" />
-            <span className="truncate">{t('Vinda de outro app', 'From another app')}</span>
-          </div>
-        </div>
-
-        <nav aria-label={t('Navegação principal', 'Primary navigation')} className="space-y-4">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.titlePt} className="space-y-1">
-              <div className="px-2.5 text-[11px] font-medium text-slate-400">
-                {locale === 'en' ? group.titleEn : group.titlePt}
-              </div>
-              <div className="space-y-0.5">
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.id;
-                  const label = locale === 'en' ? item.labelEn : item.labelPt;
-                  const hint = locale === 'en' ? item.hintEn : item.hintPt;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveTab(item.id);
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl transition-colors duration-150 text-left cursor-pointer ${
-                        active
-                          ? item.activeClass
-                          : 'text-slate-200 hover:bg-slate-800/80 hover:text-white'
-                      }`}
-                    >
-                      <span
-                        className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
-                          active ? 'bg-white/20 text-white' : item.iconBoxClass
-                        }`}
-                      >
-                        <Icon className="w-3.5 h-3.5" />
-                      </span>
-                      <span className="flex-1 min-w-0">
-                        <span className="block text-xs font-semibold leading-tight truncate">
-                          {label}
-                        </span>
-                        <span
-                          className={`block text-[10px] leading-tight truncate mt-0.5 ${
-                            active ? 'text-white/80' : 'text-slate-400'
-                          }`}
-                        >
-                          {hint}
-                        </span>
-                      </span>
-                      {item.id === 'logs' && unreadAlertCount > 0 && (
-                        <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-amber-400 text-slate-950 rounded-full tabular-nums shrink-0">
-                          {unreadAlertCount > 9 ? '9+' : unreadAlertCount}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
+        {/* Simple 5-item colorful primary nav */}
+        <nav aria-label={t('Navegação principal', 'Primary navigation')} className="space-y-2">
+          {PRIMARY_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            const label = locale === 'en' ? item.labelEn : item.labelPt;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateTo(item.id)}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl text-[15px] font-bold transition-all duration-150 text-left cursor-pointer whitespace-nowrap border-2 ${
+                  active
+                    ? 'bg-blue-50 border-blue-300 border-b-[4px] text-blue-900'
+                    : 'bg-white border-transparent text-slate-700 hover:bg-slate-50 hover:border-slate-200'
+                }`}
+              >
+                <span className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${active ? item.tileActive : item.tileBg}`}>
+                  <Icon className="w-5 h-5" />
+                </span>
+                <span className="flex-1 truncate font-display">{label}</span>
+                {item.id === 'logs' && unreadAlertCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-400 text-amber-950 font-mono text-xs font-extrabold tabular-nums">
+                    {unreadAlertCount > 9 ? '9+' : unreadAlertCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </nav>
+
+        {/* Collapsible advanced tools */}
+        <div className="pt-4 border-t-2 border-slate-100">
+          <button
+            type="button"
+            onClick={() => setMoreOpen((v) => !v)}
+            aria-expanded={moreSectionExpanded}
+            className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-extrabold uppercase tracking-wider text-slate-500 hover:text-blue-700 bg-slate-50 hover:bg-blue-50 rounded-2xl transition-colors cursor-pointer"
+          >
+            <span>{t('Mais ferramentas', 'More tools')}</span>
+            <ChevronDown
+              className={`w-4 h-4 transition-transform duration-150 ${moreSectionExpanded ? 'rotate-180' : ''}`}
+            />
+          </button>
+
+          {moreSectionExpanded && (
+            <div className="mt-2 space-y-1">
+              {MORE_NAV.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                const label = locale === 'en' ? item.labelEn : item.labelPt;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTo(item.id)}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-2xl text-sm font-bold transition-all duration-150 text-left cursor-pointer whitespace-nowrap border-2 ${
+                      active
+                        ? 'bg-blue-50 border-blue-300 text-blue-900'
+                        : 'border-transparent text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    <span className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${active ? item.tileActive : item.tileBg}`}>
+                      <Icon className="w-4 h-4" />
+                    </span>
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
-      <div className="p-3.5 border-t border-slate-800 space-y-2.5 text-xs bg-slate-950/40">
+      {/* Account footer */}
+      <div className="p-4 border-t-2 border-slate-100 space-y-2">
         <button
           type="button"
-          onClick={() => {
-            setActiveTab('profile');
-            setMobileMenuOpen(false);
-          }}
-          className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-slate-800/80 text-left transition-colors cursor-pointer"
+          onClick={() => navigateTo('profile')}
+          className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl bg-slate-50 hover:bg-blue-50 border-2 border-slate-100 text-left transition-colors cursor-pointer"
         >
-          <div className="w-8 h-8 rounded-full bg-slate-700 text-white font-semibold text-xs flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-display font-bold text-sm flex items-center justify-center shrink-0 shadow-sm">
             {userInitials}
           </div>
           <div className="min-w-0 flex-1">
-            <div className="font-medium text-white truncate">{user.fullName}</div>
-            <div className="text-[11px] text-slate-400 truncate">{user.email}</div>
+            <div className="text-sm font-bold text-slate-900 truncate">{user.fullName}</div>
+            <div className="text-xs font-semibold text-blue-600 truncate capitalize">{user.planId}</div>
           </div>
         </button>
         <button
           type="button"
           onClick={onLogout}
-          className="w-full px-3 py-1.5 text-left text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+          className="w-full px-3.5 py-2.5 text-left text-sm font-bold text-slate-600 hover:text-rose-700 hover:bg-rose-50 rounded-2xl flex items-center gap-2 transition-colors cursor-pointer"
         >
-          <LogOut className="w-3.5 h-3.5" />
+          <LogOut className="w-4 h-4" />
           <span>{t('Sair da conta', 'Sign Out')}</span>
         </button>
       </div>
     </div>
   );
 
+  const CurrentIcon = currentNavItem.icon;
+
   return (
-    <div className="min-h-screen bg-[#F5F7FB] flex">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-[264px] bg-[#0F172A] text-slate-200 shrink-0 sticky top-0 h-screen border-r border-slate-800">
+    <div className="min-h-screen flex">
+      {/* Desktop Bright Sidebar */}
+      <aside className="hidden lg:block w-[268px] shrink-0 sticky top-0 h-screen border-r-2 border-blue-100 bg-white shadow-[4px_0_24px_rgba(30,64,175,0.04)]">
         {sidebarContent}
       </aside>
 
       {/* Mobile Sidebar Overlay */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-[272px] bg-[#0F172A] text-slate-200 h-full shadow-2xl">{sidebarContent}</div>
+          <div className="w-[280px] h-full shadow-2xl bg-white border-r-2 border-blue-100">
+            {sidebarContent}
+          </div>
           <div
-            className="flex-1 bg-slate-900/50 backdrop-blur-[1px]"
+            className="flex-1 bg-slate-900/40 backdrop-blur-[1px]"
             onClick={() => setMobileMenuOpen(false)}
             aria-hidden="true"
           />
@@ -543,85 +419,83 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
 
       {/* Main Viewport */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Contextual Header */}
-        <header className="h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200/90 px-4 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
+        {/* Clean Playful Header */}
+        <header className="h-[72px] bg-white/90 backdrop-blur-md border-b-2 border-blue-100 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              aria-label={t('Abrir menu de navegação', 'Open navigation menu')}
-              className="lg:hidden p-2 text-slate-700 hover:text-slate-900 rounded-lg hover:bg-slate-100"
+              aria-label={t('Abrir menu', 'Open menu')}
+              className="lg:hidden p-2.5 text-slate-700 hover:text-slate-900 rounded-2xl bg-blue-50 border-2 border-blue-100 cursor-pointer"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${currentNavItem.headerIconClass}`}>
-              <CurrentNavIcon className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold text-slate-900 truncate leading-tight">
-                {currentNavLabel}
-              </div>
-              <div className="text-[11px] text-slate-500 truncate leading-tight hidden sm:block">
-                {currentNavHint}
-              </div>
-            </div>
+            <span className={`hidden sm:flex w-10 h-10 rounded-2xl items-center justify-center shrink-0 ${currentNavItem.tileBg}`}>
+              <CurrentIcon className="w-5 h-5" />
+            </span>
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 truncate whitespace-nowrap">
+              {currentNavLabel}
+            </h1>
           </div>
 
-          <div className="flex items-center gap-2 text-xs text-slate-600 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => void handleSilentRefresh().catch(() => undefined)}
               disabled={refreshing}
               title={
                 lastRefreshedAt
-                  ? `${t('Última actualização', 'Last update')}: ${lastRefreshedAt.toLocaleTimeString()}`
-                  : t('Actualizar agora todos os dados', 'Refresh all data now')
+                  ? `${t('Actualizado', 'Updated')}: ${lastRefreshedAt.toLocaleTimeString()}`
+                  : t('Actualizar dados', 'Refresh data')
               }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-60 font-medium transition-colors cursor-pointer whitespace-nowrap"
+              aria-label={t('Actualizar dados', 'Refresh data')}
+              className="p-2.5 rounded-2xl border-2 border-slate-200 border-b-[4px] bg-white text-slate-600 hover:text-blue-700 hover:bg-blue-50 disabled:opacity-50 transition-all cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">{refreshing ? t('A actualizar...', 'Refreshing...') : t('Actualizar', 'Refresh')}</span>
+              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
+            {(activeTab === 'logs' || activeTab === 'webhooks' || activeTab === 'events') && (
+              <button
+                type="button"
+                onClick={() => setLiveMode((v) => !v)}
+                className={`hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl border-2 border-b-[4px] text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                  liveMode
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {liveMode ? <Radio className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                <span>{liveMode ? t('Ao vivo', 'Live') : t('Auto', 'Auto')}</span>
+              </button>
+            )}
+            <LanguageSwitcher compact />
             <button
               type="button"
-              onClick={() => setLiveMode((v) => !v)}
-              title={
-                lastRefreshedAt
-                  ? `${t('Última actualização', 'Last update')}: ${lastRefreshedAt.toLocaleTimeString()}`
-                  : t('Actualização automática a cada 5s', 'Auto-refresh every 5s')
-              }
-              className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                liveMode
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
+              onClick={() => navigateTo('integrations-hub')}
+              className="kid-btn-blue text-sm py-2 px-4 whitespace-nowrap shrink-0"
             >
-              {liveMode ? <Radio className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-              <span>{liveMode ? t('Ao vivo (5s)', 'Live (5s)') : t('Actualizar auto', 'Auto refresh')}</span>
+              <Plus className="w-4 h-4 stroke-[2.5]" />
+              <span className="hidden sm:inline">{t('Nova App', 'New App')}</span>
+              <span className="sm:hidden">{t('Nova', 'New')}</span>
             </button>
-            <LanguageSwitcher compact />
-            <span className="hidden md:inline text-slate-500 capitalize">
-              {t('Plano', 'Plan')}: <strong className="text-slate-800">{user.planId}</strong>
-            </span>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1320px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto">
           {refreshError && (
-            <div className="mb-5 p-3.5 bg-red-50 border border-red-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs text-red-900">
+            <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-sm text-red-900">
               <span>{refreshError}</span>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => void handleSilentRefresh().catch(() => undefined)}
-                  className="px-3 py-1 bg-red-600 hover:bg-red-700 text-white font-medium rounded-lg cursor-pointer"
+                  className="px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
                 >
-                  {t('Tentar novamente', 'Retry')}
+                  {t('Tentar de novo', 'Retry')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setRefreshError(null)}
-                  aria-label={t('Fechar erro', 'Dismiss error')}
+                  aria-label={t('Fechar aviso', 'Dismiss error')}
                   className="p-1 text-red-700 hover:text-red-900 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -629,14 +503,15 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
               </div>
             </div>
           )}
+
           {unreadAlertCount > 0 && activeTab !== 'logs' && (
-            <div className="mb-5 p-4 bg-amber-50 border border-amber-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+            <div className="mb-6 p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-sm text-amber-950">
               <div className="flex items-center gap-2.5 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
                 <span className="font-medium">
                   {t(
-                    `Atenção: há ${unreadAlertCount} aviso(s) de erro nas suas ligações para ver.`,
-                    `Heads up: ${unreadAlertCount} webhook/API alert(s) need attention.`
+                    `Há ${unreadAlertCount} aviso(s) para ver nas suas ligações.`,
+                    `${unreadAlertCount} alert(s) need your attention.`
                   )}
                 </span>
               </div>
@@ -644,11 +519,11 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
                 type="button"
                 onClick={() => {
                   setLogsInitialSubTab('alerts');
-                  setActiveTab('logs');
+                  navigateTo('logs');
                 }}
-                className="px-3.5 py-1.5 bg-[#0F172A] hover:bg-slate-800 text-white font-medium rounded-lg whitespace-nowrap cursor-pointer"
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl whitespace-nowrap cursor-pointer"
               >
-                {t('Ver o que aconteceu', 'Open alerts')}
+                {t('Ver agora', 'View now')}
               </button>
             </div>
           )}
@@ -664,11 +539,19 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
               onDismissOnboarding={onDismissOnboarding}
               loading={loading}
               onRefresh={handleSilentRefresh}
-              onNavigate={(tab) => setActiveTab(tab as NavTab)}
+              onNavigate={(tab) => navigateTo(tab as NavTab)}
             />
           )}
 
           {activeTab === 'stats' && <AnalyticsView />}
+
+          {activeTab === 'integrations-hub' && (
+            <IntegrationsModule onOpenConnections={() => navigateTo('connections')} />
+          )}
+
+          {activeTab === 'connections' && (
+            <ConnectionsView onRefresh={() => void handleSilentRefresh().catch(() => undefined)} />
+          )}
 
           {(activeTab === 'primary-apis' || activeTab === 'integrations') && (
             <PrimaryApisView
@@ -677,7 +560,7 @@ export const UserWorkspace: React.FC<UserWorkspaceProps> = ({
               events={eventNames}
               onRefresh={handleSilentRefresh}
               onOpenGenerator={handleOpenGenerator}
-              onNavigate={(tab) => setActiveTab(tab as NavTab)}
+              onNavigate={(tab) => navigateTo(tab as NavTab)}
             />
           )}
 

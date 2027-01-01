@@ -1,19 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  Bell,
+  Boxes,
   Check,
+  CheckCircle2,
   ChevronDown,
-  Cpu,
+  GitBranch,
   KeyRound,
-  Layers,
   Menu,
-  Radar,
   RefreshCw,
   ShieldCheck,
-  Terminal,
-  Webhook,
+  ShoppingBag,
+  Smartphone,
+  Store,
   X,
-  Zap,
 } from 'lucide-react';
 import type { PlanRecord } from '../shared/types';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -26,7 +27,7 @@ interface LandingPageProps {
   onAdminAccess: () => void;
 }
 
-type PreviewTab = 'primary' | 'secondary' | 'webhook';
+type StoryStep = 'receive' | 'protect' | 'send';
 
 export const LandingPage: React.FC<LandingPageProps> = ({
   onGetStarted,
@@ -35,7 +36,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onAdminAccess,
 }) => {
   const { locale, t } = useI18n();
-  const [activeTab, setActiveTab] = useState<PreviewTab>('primary');
+  const [storyStep, setStoryStep] = useState<StoryStep>('receive');
   const [openFaq, setOpenFaq] = useState<number>(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [plans, setPlans] = useState<PlanRecord[]>([]);
@@ -55,134 +56,104 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     };
   }, []);
 
-  const previewTabs: Record<
-    PreviewTab,
+  const storyContent: Record<
+    StoryStep,
     {
-      label: string;
-      endpoint: string;
-      method: string;
-      status: string;
-      latency: string;
-      headers: string[];
-      body: string;
-      caption: string;
+      tab: string;
+      badge: string;
+      headline: string;
+      detail: string;
+      fromLabel: string;
+      fromSub: string;
+      middleLabel: string;
+      middleSub: string;
+      toLabel: string;
+      toSub: string;
+      statusText: string;
     }
   > = {
-    primary: {
-      label: t('API Principal', 'Primary API'),
-      method: 'POST',
-      endpoint: '/v1/pagamentos-principal',
-      status: '200 OK',
-      latency: '42 ms',
-      headers: [
-        'Authorization: Bearer •••••••• (AES-256-GCM)',
-        'X-ApiGrade-Mode: managed-vault',
-        'X-Content-Type-Options: nosniff',
-      ],
-      body: `{
-  "ok": true,
-  "baseUrl": "https://api.apigrade.app/v1",
-  "source": "${t('cofre-encriptado', 'encrypted-vault')}",
-  "autoTest": "passed",
-  "secondarySlots": 10
-}`,
-      caption: t(
-        'As credenciais originais ficam encriptadas no servidor. Nenhuma aplicação externa vê a chave real.',
-        'Origin credentials stay encrypted on the server. No consumer app ever sees your raw secret.'
+    receive: {
+      tab: t('1. Receber', '1. Receive'),
+      badge: t('Chegou um aviso', 'Message arrived'),
+      headline: t('Alguém pagou na sua loja', 'Someone paid in your store'),
+      detail: t(
+        'A sua loja avisa o ApiGrade no mesmo instante. Tudo fica guardado com data e hora.',
+        'Your store notifies ApiGrade immediately. Everything is saved with date and time.'
       ),
+      fromLabel: t('Loja Online', 'Online Store'),
+      fromSub: t('Pagamento feito', 'Payment done'),
+      middleLabel: 'ApiGrade',
+      middleSub: t('Guarda e confere', 'Saves & checks'),
+      toLabel: t('Seu Painel', 'Your Panel'),
+      toSub: t('Vê na hora', 'See instantly'),
+      statusText: t('Aviso recebido e guardado', 'Alert received and saved'),
     },
-    secondary: {
-      label: t('10 Secundárias', '10 Secondary'),
-      method: 'GET',
-      endpoint: '/v1/checkout-01 · /v1/erp-02',
-      status: '200 OK',
-      latency: '28 ms',
-      headers: [
-        'X-API-Key: ag_live_••••8f3a (SHA-256)',
-        'X-RateLimit-Limit: 120/min',
-        'X-ApiGrade-Isolation: enabled',
-      ],
-      body: `{
-  "endpoint": "checkout-01",
-  "parent": "pagamentos-principal",
-  "keyStatus": "active",
-  "revokableIndividually": true,
-  "webhookBound": true
-}`,
-      caption: t(
-        'Cada app ligada recebe URL, chave e limite próprios. Revogue uma sem derrubar as outras.',
-        'Every connected app gets its own URL, API key, and rate limit. Revoke one without breaking the rest.'
+    protect: {
+      tab: t('2. Proteger', '2. Protect'),
+      badge: t('Tudo trancado', 'All locked'),
+      headline: t('As suas senhas ficam escondidas', 'Your passwords stay hidden'),
+      detail: t(
+        'Ninguém vê a chave original. Cada app ganha a sua própria senha segura e pode ser pausada quando quiser.',
+        'Nobody sees your main key. Every app gets its own safe password and can be paused anytime.'
       ),
+      fromLabel: t('App Externa', 'External App'),
+      fromSub: t('Usa chave própria', 'Uses its own key'),
+      middleLabel: 'ApiGrade',
+      middleSub: t('Cofre seguro', 'Safe vault'),
+      toLabel: t('Chave Original', 'Main Key'),
+      toSub: t('Sempre protegida', 'Always protected'),
+      statusText: t('Acesso validado sem expor segredos', 'Access checked without exposing secrets'),
     },
-    webhook: {
-      label: t('Webhook HMAC', 'HMAC Webhook'),
-      method: 'POST',
-      endpoint: '/webhooks/wh-pagamentos-01',
-      status: '202 Accepted',
-      latency: '36 ms',
-      headers: [
-        'x-webhook-id: evt_9f2a4c18',
-        'x-webhook-timestamp: 1798537392',
-        'x-webhook-signature: sha256=7c4e…b91d',
-      ],
-      body: `{
-  "ok": true,
-  "event": "webhook.test",
-  "signatureVerified": true,
-  "replayProtection": "active",
-  "retryPolicy": "up to 3 attempts"
-}`,
-      caption: t(
-        'Assinatura HMAC-SHA256 automática com protecção anti-repetição, cURL e reenvio de falhas.',
-        'Automatic HMAC-SHA256 signatures with replay protection, cURL inspection, and bulk replay.'
+    send: {
+      tab: t('3. Enviar', '3. Send'),
+      badge: t('Entregue', 'Delivered'),
+      headline: t('Envia para outras apps por si', 'Sends to other apps for you'),
+      detail: t(
+        'Um único aviso pode seguir para o seu CRM, contabilidade ou app móvel. Se falhar, o ApiGrade tenta outra vez.',
+        'One alert can go to your CRM, accounting, or mobile app. If one fails, ApiGrade tries again.'
       ),
+      fromLabel: 'ApiGrade',
+      fromSub: t('Distribui sozinho', 'Routes automatically'),
+      middleLabel: t('Suas Regras', 'Your Rules'),
+      middleSub: t('Para quem enviar', 'Who gets it'),
+      toLabel: t('CRM · App · ERP', 'CRM · App · ERP'),
+      toSub: t('Todos actualizados', 'All updated'),
+      statusText: t('Entregue para 3 apps sem perder nada', 'Delivered to 3 apps with nothing lost'),
     },
   };
 
+  const currentStory = storyContent[storyStep];
+
   const faqItems = [
     {
-      q: t(
-        'Como funciona a geração automática de APIs e Webhooks no ApiGrade?',
-        'How does automatic API and webhook provisioning work?'
-      ),
+      q: t('Preciso saber programar para usar?', 'Do I need to know how to code?'),
       a: t(
-        'Ao concluir o registo, o ApiGrade cria automaticamente o seu URL base, uma API principal gerida, uma API secundária funcional e um Webhook seguro com assinatura HMAC-SHA256, testando tudo na hora.',
-        'Right after signup, ApiGrade provisions your base URL, a managed primary API, a working secondary API, and a signed HMAC-SHA256 webhook — automatically tested end to end.'
+        'Não para começar. Escreve o nome da sua app, escolhe uma cor e o ApiGrade cria os links e as chaves sozinho.',
+        'Not to get started. Give your app a name, pick a color, and ApiGrade creates the links and keys for you.'
       ),
     },
     {
-      q: t(
-        'Como os Webhooks são protegidos contra acessos indevidos?',
-        'How are webhooks protected against tampering and abuse?'
-      ),
+      q: t('O que é um Webhook explicado de forma simples?', 'What is a Webhook in simple words?'),
       a: t(
-        'Os webhooks suportam assinatura HMAC-SHA256 com verificação de timestamp contra ataques de repetição, além de autenticação Bearer, Basic ou API Key e bloqueio SSRF por validação DNS.',
-        'Webhooks use HMAC-SHA256 signatures with timestamp replay protection, Bearer/Basic/API Key auth options, and strict DNS-level SSRF blocking.'
+        'É um aviso automático entre apps. Em vez de perguntar de minuto em minuto "já pagaram?", a loja manda uma mensagem na hora em que acontece.',
+        'It is an automatic message between apps. Instead of asking every minute "did they pay?", the store sends a message the instant it happens.'
       ),
     },
     {
-      q: t(
-        'Quantas APIs secundárias posso gerar a partir de uma API principal?',
-        'How many secondary APIs can I create per primary API?'
-      ),
+      q: t('Posso ligar várias apps ao mesmo tempo?', 'Can I connect several apps at once?'),
       a: t(
-        'É possível gerar até 10 APIs secundárias independentes por cada API principal, cada uma com chave própria em hash SHA-256, limite de requisições e webhook associado opcional.',
-        'Up to 10 independent secondary APIs per primary API — each with its own SHA-256 hashed key, rate limit, and optional linked webhook.'
+        'Sim. Cada app fica no seu próprio cartão com a sua cor. Pode receber dados de uma app e enviar para várias outras.',
+        'Yes. Every app lives in its own card with its own color. You can receive data from one app and send it to many others.'
       ),
     },
     {
-      q: t(
-        'Preciso de cartão de crédito ou pagamento para começar?',
-        'Do I need a credit card or payment to get started?'
-      ),
+      q: t('Preciso de pagar ou pôr cartão agora?', 'Do I need to pay or add a card now?'),
       a: t(
-        'Não. Os pagamentos online ainda não estão activos nesta fase de acesso antecipado. Pode criar conta, ligar APIs e testar webhooks livremente dentro dos limites disponíveis.',
-        'No. Online payments are not enabled during this early access phase. You can sign up, connect APIs, and verify webhooks freely within the available plan quotas.'
+        'Não. Nesta fase de acesso antecipado não há pagamentos online. Pode criar conta e experimentar tudo livremente dentro dos limites disponíveis.',
+        'No. During early access there are no online payments. You can create an account and test freely within the available limits.'
       ),
     },
   ];
-
-  const preview = previewTabs[activeTab];
 
   const scrollTo = (id: string) => {
     setMobileMenuOpen(false);
@@ -195,14 +166,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const numLocale = locale === 'en' ? 'en-US' : 'pt-PT';
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
-      {/* Top Bar — 3 clean zones */}
-      <header className="sticky top-0 z-40 w-full bg-[#090E1A]/90 backdrop-blur-md border-b border-white/10">
-        <div className="max-w-7xl mx-auto px-5 sm:px-6 h-16 flex items-center justify-between gap-6">
+    <div className="min-h-screen text-[#0F172A] flex flex-col">
+      {/* Top Bar — clean 3 zones */}
+      <header className="sticky top-0 z-40 w-full bg-white/95 backdrop-blur-md border-b border-slate-200">
+        <div className="max-w-6xl mx-auto px-5 sm:px-6 h-16 flex items-center justify-between gap-6">
           <button
             type="button"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-            className="flex items-center gap-2.5 text-white whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-2.5 text-[#0F172A] whitespace-nowrap shrink-0 cursor-pointer"
           >
             <img src="/icon.svg" alt="" className="w-7 h-7 rounded-md shrink-0" />
             <span className="font-display text-lg font-bold tracking-tight">ApiGrade</span>
@@ -210,51 +181,63 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
           <nav
             aria-label={t('Navegação principal', 'Primary navigation')}
-            className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-300"
+            className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600"
           >
-            <button type="button" onClick={() => scrollTo('funcionalidades')} className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer">
-              {t('Funcionalidades', 'Features')}
+            <button
+              type="button"
+              onClick={() => scrollTo('como-funciona')}
+              className="hover:text-[#0F172A] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {t('Como funciona', 'How it works')}
             </button>
-            <button type="button" onClick={() => scrollTo('como-funciona')} className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer">
-              {t('Como Funciona', 'How It Works')}
+            <button
+              type="button"
+              onClick={() => scrollTo('vantagens')}
+              className="hover:text-[#0F172A] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {t('Porque usar', 'Why use it')}
             </button>
-            <button type="button" onClick={() => scrollTo('planos')} className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+            <button
+              type="button"
+              onClick={() => scrollTo('planos')}
+              className="hover:text-[#0F172A] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
               {t('Planos', 'Plans')}
             </button>
-            <button type="button" onClick={() => scrollTo('seguranca')} className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer">
-              {t('Segurança', 'Security')}
-            </button>
-            <button type="button" onClick={() => scrollTo('faq')} className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer">
-              FAQ
+            <button
+              type="button"
+              onClick={() => scrollTo('perguntas')}
+              className="hover:text-[#0F172A] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {t('Perguntas', 'FAQ')}
             </button>
           </nav>
 
           <div className="hidden md:flex items-center gap-3 shrink-0">
-            <LanguageSwitcher variant="dark" compact />
+            <LanguageSwitcher compact />
             <button
               type="button"
               onClick={onLogin}
-              className="px-3.5 py-2 text-sm font-medium text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-3.5 py-2 text-sm font-medium text-slate-700 hover:text-[#0F172A] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {t('Entrar', 'Sign In')}
             </button>
             <button
               type="button"
               onClick={onGetStarted}
-              className="cta-gloss px-4 py-2 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#2563EB] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-lg shadow-blue-950/50"
+              className="kid-btn-blue text-sm py-2 px-5 whitespace-nowrap shrink-0"
             >
               {t('Criar Conta', 'Create Account')}
             </button>
           </div>
 
           <div className="md:hidden flex items-center gap-2">
-            <LanguageSwitcher variant="dark" compact />
+            <LanguageSwitcher compact />
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
-              aria-label={mobileMenuOpen ? t('Fechar menu', 'Close menu') : t('Abrir menu', 'Open menu')}
-              aria-expanded={mobileMenuOpen}
-              className="p-2 text-slate-200 hover:text-white rounded-lg border border-slate-700"
+              aria-label={t('Abrir menu', 'Open menu')}
+              className="p-2 text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
             >
               {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
@@ -262,637 +245,436 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
 
         {mobileMenuOpen && (
-          <div className="md:hidden bg-[#090E1A] border-t border-slate-800 px-5 py-4 space-y-3">
-            <div className="flex flex-col gap-2 text-sm font-medium text-slate-200">
-              <button type="button" onClick={() => scrollTo('funcionalidades')} className="text-left py-1.5 hover:text-white">
-                {t('Funcionalidades', 'Features')}
+          <div className="md:hidden border-t border-slate-200 bg-white px-5 py-4 space-y-3">
+            <div className="flex flex-col space-y-2 text-sm font-medium text-slate-700">
+              <button type="button" onClick={() => scrollTo('como-funciona')} className="text-left py-1.5">
+                {t('Como funciona', 'How it works')}
               </button>
-              <button type="button" onClick={() => scrollTo('como-funciona')} className="text-left py-1.5 hover:text-white">
-                {t('Como Funciona', 'How It Works')}
+              <button type="button" onClick={() => scrollTo('vantagens')} className="text-left py-1.5">
+                {t('Porque usar', 'Why use it')}
               </button>
-              <button type="button" onClick={() => scrollTo('planos')} className="text-left py-1.5 hover:text-white">
+              <button type="button" onClick={() => scrollTo('planos')} className="text-left py-1.5">
                 {t('Planos', 'Plans')}
               </button>
-              <button type="button" onClick={() => scrollTo('seguranca')} className="text-left py-1.5 hover:text-white">
-                {t('Segurança', 'Security')}
-              </button>
-              <button type="button" onClick={() => scrollTo('faq')} className="text-left py-1.5 hover:text-white">
-                FAQ
+              <button type="button" onClick={() => scrollTo('perguntas')} className="text-left py-1.5">
+                {t('Perguntas', 'FAQ')}
               </button>
             </div>
-            <div className="pt-3 border-t border-slate-800 flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onGetStarted();
-                }}
-                className="w-full py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#2563EB] rounded-lg"
-              >
-                {t('Criar Conta', 'Create Account')}
-              </button>
+            <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
                 onClick={() => {
                   setMobileMenuOpen(false);
                   onLogin();
                 }}
-                className="w-full py-2.5 text-sm font-medium text-slate-200 border border-slate-700 rounded-lg hover:bg-slate-800"
+                className="flex-1 py-2.5 text-sm font-medium text-slate-700 border border-slate-200 rounded-xl"
               >
                 {t('Entrar', 'Sign In')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onGetStarted();
+                }}
+                className="flex-1 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] rounded-xl"
+              >
+                {t('Criar Conta', 'Create Account')}
               </button>
             </div>
           </div>
         )}
       </header>
 
-      {/* High-Impact Hero with Lightweight Pure CSS 3D Stage */}
-      <section className="relative bg-[#090E1A] text-white overflow-hidden border-b border-slate-800/80">
-        {/* Subtle depth lighting + masked grid (compositor-friendly) */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_65%_55%_at_75%_30%,rgba(29,78,216,0.38),transparent_65%),radial-gradient(ellipse_50%_45%_at_15%_85%,rgba(14,165,233,0.16),transparent_60%)]"
-        />
-        <div aria-hidden="true" className="pointer-events-none absolute inset-0 hero-mesh-grid" />
-
-        <div className="relative max-w-7xl mx-auto px-5 sm:px-6 pt-12 pb-16 lg:pt-20 lg:pb-24 grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-center">
-          {/* Left Copy & Aggressive CTA */}
+      {/* Hero — Super clear, warm, direct, visual */}
+      <section className="max-w-6xl mx-auto w-full px-5 sm:px-6 pt-12 pb-16 lg:pt-20 lg:pb-24">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
           <div className="lg:col-span-6 space-y-6">
-            <p className="text-xs sm:text-sm font-semibold tracking-wide text-sky-400">
-              {t('Infraestrutura de APIs, Webhooks e Eventos em tempo real', 'Real-time API, Webhook & Event Infrastructure')}
-            </p>
-            <h1 className="font-display text-[clamp(2.25rem,4.5vw,3.95rem)] font-extrabold tracking-tight text-white leading-[1.03]">
+            <h1
+              className="font-display font-extrabold tracking-tight text-[#0F172A] leading-[1.06]"
+              style={{ fontSize: 'clamp(2.35rem, 4.5vw, 3.75rem)', textWrap: 'balance' }}
+            >
               {t(
-                'Pare de perder integrações. Lance APIs e Webhooks agora.',
-                'Stop losing integrations. Launch APIs and webhooks now.'
+                'Ligue as suas apps de forma fácil e direta.',
+                'Connect your apps the simple way.'
               )}
             </h1>
-            <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-xl">
+            <p className="text-lg text-slate-600 leading-relaxed max-w-xl">
               {t(
-                'Crie a conta e receba na hora o seu URL base, 1 API pronta, 1 Webhook assinado com HMAC-SHA256 e até 10 ligações secundárias — sem expor nenhuma chave original.',
-                'Sign up and instantly get your base URL, 1 working API, 1 HMAC-SHA256 webhook, and up to 10 isolated secondary endpoints — without exposing a single origin secret.'
+                'Receba avisos quando acontece um pagamento ou pedido e envie logo para as suas outras apps. Tudo num só lugar, sem complicação.',
+                'Get notified when a payment or order happens and pass it straight to your other apps. All in one easy place.'
               )}
             </p>
-
-            {/* Bold Primary Conversion Pair */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5 pt-2">
+            <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
                 onClick={onGetStarted}
-                className="cta-gloss px-7 py-4 text-sm sm:text-base font-bold text-white bg-[#1D4ED8] hover:bg-[#2563EB] rounded-xl transition-all flex items-center justify-center gap-2.5 whitespace-nowrap cursor-pointer shadow-xl shadow-blue-950/60 hover:-translate-y-0.5"
+                className="px-7 py-3.5 text-base font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-xl transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer"
               >
                 <span>{t('Criar Conta', 'Create Account')}</span>
                 <ArrowRight className="w-4 h-4 shrink-0" />
               </button>
               <button
                 type="button"
-                onClick={onLogin}
-                className="px-6 py-4 text-sm sm:text-base font-semibold text-slate-100 bg-white/5 hover:bg-white/10 border border-white/15 hover:border-white/30 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                onClick={() => scrollTo('como-funciona')}
+                className="px-5 py-3.5 text-base font-medium text-slate-700 hover:text-[#0F172A] hover:bg-slate-100 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
               >
-                {t('Entrar no Painel', 'Sign In to Workspace')}
+                {t('Ver como funciona', 'See how it works')}
               </button>
             </div>
-
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-3 text-xs sm:text-sm text-slate-300">
-              <span className="inline-flex items-center gap-1.5">
-                <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-                {t('Pronto em segundos', 'Ready in seconds')}
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-                {t('Sem cartão de crédito', 'No credit card')}
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-                {t('Testes em 1 clique', 'One-click live tests')}
-              </span>
-            </div>
+            <p className="text-sm text-slate-500">
+              {t('Grátis para testar agora', 'Free to try right now')}
+              <span className="mx-2 text-slate-300" aria-hidden="true">·</span>
+              {t('Sem cartão', 'No card needed')}
+              <span className="mx-2 text-slate-300" aria-hidden="true">·</span>
+              {t('Pronto em segundos', 'Ready in seconds')}
+            </p>
           </div>
 
-          {/* Right Lightweight Pure-CSS 3D Layered Architecture Stage */}
-          <div className="lg:col-span-6 stage-3d">
-            <div className="scene-3d max-w-xl mx-auto lg:ml-auto">
-              {/* Back Depth Plane (CSS 3D Shadow Wireframe) */}
-              <div
-                aria-hidden="true"
-                className="hidden lg:block plane-3d-back absolute inset-0 rounded-2xl border border-blue-500/25 bg-gradient-to-br from-blue-950/60 to-slate-950/80 shadow-2xl shadow-blue-950/50"
-              />
+          {/* Interactive Simple Visual Diagram */}
+          <div className="lg:col-span-6">
+            <div className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-7 space-y-6">
+              <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+                {(['receive', 'protect', 'send'] as StoryStep[]).map((step) => (
+                  <button
+                    key={step}
+                    type="button"
+                    onClick={() => setStoryStep(step)}
+                    className={`flex-1 py-2 px-3 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                      storyStep === step
+                        ? 'bg-[#0F172A] text-white'
+                        : 'text-slate-600 hover:text-[#0F172A]'
+                    }`}
+                  >
+                    {storyContent[step].tab}
+                  </button>
+                ))}
+              </div>
 
-              {/* Main Elevated Console Plane */}
-              <div className="plane-3d-main relative rounded-2xl border border-slate-700/80 bg-[#050A15]/95 backdrop-blur-sm overflow-hidden shadow-2xl shadow-black/70">
-                <div
-                  className="grid grid-cols-3 border-b border-slate-800 bg-slate-900/80"
-                  role="tablist"
-                  aria-label={t('Fluxo de geração ApiGrade', 'ApiGrade provisioning flow')}
-                >
-                  {(Object.keys(previewTabs) as PreviewTab[]).map((key) => {
-                    const selected = activeTab === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        role="tab"
-                        aria-selected={selected}
-                        onClick={() => setActiveTab(key)}
-                        className={`px-3 py-3.5 text-xs font-semibold transition-colors whitespace-nowrap border-b-2 cursor-pointer ${
-                          selected
-                            ? 'border-[#3B82F6] text-white bg-slate-900'
-                            : 'border-transparent text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {previewTabs[key].label}
-                      </button>
-                    );
-                  })}
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-[#1D4ED8]">{currentStory.badge}</div>
+                <h2 className="font-display text-xl sm:text-2xl font-bold text-[#0F172A]">
+                  {currentStory.headline}
+                </h2>
+                <p className="text-sm text-slate-600 leading-relaxed">{currentStory.detail}</p>
+              </div>
+
+              {/* 3-box visual story */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center pt-1">
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-center space-y-2">
+                  <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-slate-700 flex items-center justify-center mx-auto">
+                    {storyStep === 'receive' ? (
+                      <Store className="w-5 h-5" />
+                    ) : storyStep === 'protect' ? (
+                      <ShoppingBag className="w-5 h-5" />
+                    ) : (
+                      <Boxes className="w-5 h-5" />
+                    )}
+                  </div>
+                  <div className="text-sm font-semibold text-[#0F172A]">{currentStory.fromLabel}</div>
+                  <div className="text-xs text-slate-500">{currentStory.fromSub}</div>
                 </div>
 
-                <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0 font-mono text-xs sm:text-sm">
-                    <span className="px-2 py-0.5 rounded bg-blue-500/20 text-sky-300 font-semibold shrink-0">
-                      {preview.method}
-                    </span>
-                    <span className="text-slate-100 truncate">{preview.endpoint}</span>
+                <div className="p-4 rounded-2xl bg-[#1D4ED8] text-white text-center space-y-2">
+                  <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center mx-auto">
+                    {storyStep === 'receive' ? (
+                      <Bell className="w-5 h-5" />
+                    ) : storyStep === 'protect' ? (
+                      <KeyRound className="w-5 h-5" />
+                    ) : (
+                      <GitBranch className="w-5 h-5" />
+                    )}
                   </div>
-                  <div className="flex items-center gap-3 font-mono text-xs tabular-nums shrink-0">
-                    <span className="text-emerald-400 font-semibold">{preview.status}</span>
-                    <span className="text-slate-500">{preview.latency}</span>
-                  </div>
+                  <div className="text-sm font-bold">{currentStory.middleLabel}</div>
+                  <div className="text-xs text-blue-100">{currentStory.middleSub}</div>
                 </div>
 
-                <div className="px-5 py-3.5 border-b border-slate-800/80 space-y-1.5 font-mono text-xs">
-                  <div className="text-[11px] font-sans font-semibold text-slate-500 mb-1">
-                    {t('Protecções activas automaticamente', 'Active security headers')}
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-center space-y-2">
+                  <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-emerald-700 flex items-center justify-center mx-auto">
+                    {storyStep === 'receive' ? (
+                      <CheckCircle2 className="w-5 h-5" />
+                    ) : storyStep === 'protect' ? (
+                      <ShieldCheck className="w-5 h-5" />
+                    ) : (
+                      <Smartphone className="w-5 h-5" />
+                    )}
                   </div>
-                  {preview.headers.map((h) => (
-                    <div key={h} className="text-slate-300 truncate">
-                      {h}
-                    </div>
-                  ))}
-                </div>
-
-                <pre className="px-5 py-4 font-mono text-xs leading-relaxed text-sky-200 overflow-x-auto bg-[#030712]">
-                  {preview.body}
-                </pre>
-
-                <div className="px-5 py-3.5 border-t border-slate-800 bg-slate-900/60 text-xs text-slate-300 leading-relaxed">
-                  {preview.caption}
+                  <div className="text-sm font-semibold text-[#0F172A]">{currentStory.toLabel}</div>
+                  <div className="text-xs text-slate-500">{currentStory.toSub}</div>
                 </div>
               </div>
 
-              {/* Floating Front 3D Card A (Top-Right) */}
-              <div
-                aria-hidden="true"
-                className="hidden lg:flex plane-3d-front-a absolute -top-6 -right-6 items-center gap-2.5 rounded-xl border border-slate-700 bg-slate-900/95 px-3.5 py-2.5 shadow-xl shadow-black/50 backdrop-blur"
-              >
-                <div className="w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
-                  <ShieldCheck className="w-4 h-4" />
-                </div>
-                <div className="text-left leading-tight">
-                  <div className="text-[11px] font-semibold text-white">HMAC-SHA256</div>
-                  <div className="text-[10px] font-mono text-emerald-400 tabular-nums">
-                    {t('Assinatura verificada', 'Signature verified')}
-                  </div>
-                </div>
-              </div>
-
-              {/* Floating Front 3D Card B (Bottom-Left) */}
-              <div
-                aria-hidden="true"
-                className="hidden lg:flex plane-3d-front-b absolute -bottom-6 -left-7 items-center gap-2.5 rounded-xl border border-slate-700 bg-slate-900/95 px-3.5 py-2.5 shadow-xl shadow-black/50 backdrop-blur"
-              >
-                <div className="w-8 h-8 rounded-lg bg-blue-500/20 text-sky-400 flex items-center justify-center shrink-0">
-                  <Cpu className="w-4 h-4" />
-                </div>
-                <div className="text-left leading-tight">
-                  <div className="text-[11px] font-semibold text-white">
-                    {t('1 → 10 APIs & MCP', '1 → 10 APIs & MCP')}
-                  </div>
-                  <div className="text-[10px] font-mono text-slate-400 tabular-nums">
-                    {t('AES-256-GCM · Isolado', 'AES-256-GCM · Isolated')}
-                  </div>
-                </div>
+              <div className="flex items-center gap-2 pt-3 border-t border-slate-100 text-sm font-medium text-emerald-700">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{currentStory.statusText}</span>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* Crisp Spec Strip */}
-      <section className="bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-5 sm:px-6 py-8 grid grid-cols-2 lg:grid-cols-4 gap-6 lg:gap-8">
-          <div className="space-y-1">
-            <div className="font-display text-2xl sm:text-3xl font-extrabold text-[#0F172A] tabular-nums">
-              {t('Até 10', 'Up to 10')}
-            </div>
-            <p className="text-xs sm:text-sm text-slate-600 leading-snug">
-              {t(
-                'APIs secundárias e webhooks isolados por cada API principal',
-                'Isolated secondary APIs and webhooks per primary API'
-              )}
-            </p>
-          </div>
-          <div className="space-y-1">
-            <div className="font-display text-2xl sm:text-3xl font-extrabold text-[#0F172A] tabular-nums">
-              HMAC-SHA256
-            </div>
-            <p className="text-xs sm:text-sm text-slate-600 leading-snug">
-              {t(
-                'Assinatura criptográfica com timestamp anti-replay em cada evento',
-                'Cryptographic signatures with timestamp replay protection'
-              )}
-            </p>
-          </div>
-          <div className="space-y-1">
-            <div className="font-display text-2xl sm:text-3xl font-extrabold text-[#0F172A] tabular-nums">
-              AES-256-GCM
-            </div>
-            <p className="text-xs sm:text-sm text-slate-600 leading-snug">
-              {t(
-                'Encriptação real de tokens, segredos e credenciais em repouso',
-                'Authenticated encryption for tokens, secrets, and credentials at rest'
-              )}
-            </p>
-          </div>
-          <div className="space-y-1">
-            <div className="font-display text-2xl sm:text-3xl font-extrabold text-[#0F172A] tabular-nums">
-              {t('MCP + REST', 'MCP + REST')}
-            </div>
-            <p className="text-xs sm:text-sm text-slate-600 leading-snug">
-              {t(
-                'Integre sistemas tradicionais, webhooks e agentes num só painel',
-                'Connect traditional apps, webhooks, and agents in one workspace'
-              )}
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* Bento Capabilities */}
-      <section id="funcionalidades" className="max-w-7xl mx-auto px-5 sm:px-6 py-16 lg:py-22 space-y-10">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
-          <div className="max-w-2xl space-y-3">
-            <p className="text-xs font-semibold text-[#1D4ED8] uppercase tracking-wider">
-              {t('Tudo num único painel', 'Everything in one workspace')}
-            </p>
+      {/* 3 Simple Steps */}
+      <section id="como-funciona" className="bg-white border-y border-slate-200">
+        <div className="max-w-6xl mx-auto px-5 sm:px-6 py-16 lg:py-20 space-y-10">
+          <div className="max-w-2xl space-y-2">
             <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[#0F172A]">
-              {t(
-                'Fácil para começar. Forte o suficiente para produção.',
-                'Easy to start. Strong enough for production.'
-              )}
+              {t('Funciona em 3 passos simples', 'It works in 3 simple steps')}
             </h2>
-            <p className="text-base text-slate-600 leading-relaxed">
+            <p className="text-base text-slate-600">
               {t(
-                'Linguagem clara para quem não é programador e ferramentas completas — cURL, JavaScript, Node.js, Python e MCP — para equipas técnicas.',
-                'Clear copy for non-technical teams alongside full cURL, JavaScript, Node.js, Python, and MCP tooling for developers.'
+                'Feito para qualquer pessoa perceber logo à primeira vista.',
+                'Built so anyone understands it at first glance.'
               )}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onGetStarted}
-            className="self-start md:self-auto px-5 py-3 text-sm font-semibold text-white bg-[#0F172A] hover:bg-slate-800 rounded-xl transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <span>{t('Criar Conta', 'Create Account')}</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <div className="p-6 rounded-3xl bg-blue-50/70 border-2 border-b-[5px] border-blue-200 space-y-3">
+              <div className="w-10 h-10 rounded-full bg-[#1D4ED8] text-white font-display font-bold text-lg flex items-center justify-center tabular-nums">
+                1
+              </div>
+              <h3 className="font-display text-xl font-bold text-[#0F172A]">
+                {t('Adicione a sua app', 'Add your app')}
+              </h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                {t(
+                  'Escreva o nome (ex.: Minha Loja) e escolha uma cor. O ApiGrade cria os links e as senhas automaticamente.',
+                  'Write a name (e.g. My Store) and pick a color. ApiGrade creates the links and keys automatically.'
+                )}
+              </p>
+            </div>
+
+            <div className="p-6 rounded-3xl bg-emerald-50/70 border-2 border-b-[5px] border-emerald-200 space-y-3">
+              <div className="w-10 h-10 rounded-full bg-[#0F172A] text-white font-display font-bold text-lg flex items-center justify-center tabular-nums">
+                2
+              </div>
+              <h3 className="font-display text-xl font-bold text-[#0F172A]">
+                {t('Receba avisos na hora', 'Get instant alerts')}
+              </h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                {t(
+                  'Quando acontece um pagamento ou novo pedido, ele aparece logo no seu painel com todos os detalhes.',
+                  'When a payment or new order happens, it shows up right in your panel with every detail.'
+                )}
+              </p>
+            </div>
+
+            <div className="p-6 rounded-3xl bg-violet-50/70 border-2 border-b-[5px] border-violet-200 space-y-3">
+              <div className="w-10 h-10 rounded-full bg-emerald-600 text-white font-display font-bold text-lg flex items-center justify-center tabular-nums">
+                3
+              </div>
+              <h3 className="font-display text-xl font-bold text-[#0F172A]">
+                {t('Envie para onde quiser', 'Send it anywhere')}
+              </h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                {t(
+                  'Escolha que outras apps recebem o aviso. Se alguma estiver desligada, o ApiGrade tenta enviar outra vez.',
+                  'Pick which other apps get the alert. If one is offline, ApiGrade tries sending it again.'
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-blue-50 border border-blue-200 px-5 py-4 flex flex-wrap items-center justify-center gap-3 text-sm font-medium text-slate-800">
+            <span className="text-[#1D4ED8] font-semibold">{t('Exemplo real:', 'Real example:')}</span>
+            <span>{t('Cliente paga na sua loja', 'Customer pays in your store')}</span>
+            <ArrowRight className="w-4 h-4 text-[#1D4ED8] shrink-0" aria-hidden="true" />
+            <span>{t('O ApiGrade recebe o aviso', 'ApiGrade receives the alert')}</span>
+            <ArrowRight className="w-4 h-4 text-[#1D4ED8] shrink-0" aria-hidden="true" />
+            <span className="text-emerald-700 font-semibold">{t('As suas outras apps sabem na hora', 'Your other apps know instantly')}</span>
+          </div>
+        </div>
+      </section>
+
+      {/* Why Use It — Asymmetric Bento, plain language */}
+      <section id="vantagens" className="max-w-6xl mx-auto w-full px-5 sm:px-6 py-16 lg:py-20 space-y-10">
+        <div className="max-w-2xl space-y-2">
+          <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[#0F172A]">
+            {t('Tudo organizado, sem confusão', 'Everything organized, zero confusion')}
+          </h2>
+          <p className="text-base text-slate-600">
+            {t(
+              'O trabalho difícil fica escondido atrás do ecrã. Para si, tudo é simples e claro.',
+              'The hard work stays behind the scenes. For you, everything is simple and clear.'
+            )}
+          </p>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <article className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 flex flex-col justify-between gap-6 transition-colors hover:border-slate-300">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          <div className="md:col-span-2 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 flex flex-col justify-between gap-5">
             <div className="space-y-3">
-              <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#1D4ED8] flex items-center justify-center">
-                <Terminal className="w-5 h-5" />
+              <div className="w-11 h-11 rounded-xl bg-blue-50 text-[#1D4ED8] flex items-center justify-center">
+                <Boxes className="w-5 h-5" />
               </div>
-              <h3 className="font-display text-xl sm:text-2xl font-bold text-[#0F172A]">
-                {t('Pronto a usar no instante do registo', 'Ready to run the moment you sign up')}
+              <h3 className="font-display text-2xl font-bold text-[#0F172A]">
+                {t('Cada app com a sua cor e espaço', 'Every app has its own color and space')}
               </h3>
               <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-xl">
                 {t(
-                  'Esqueça ecrãs vazios. Ao criar conta, o ApiGrade gera o seu URL base, a primeira API principal, uma cópia secundária e um Webhook HMAC já verificado.',
-                  'Skip blank dashboards. Registration automatically creates your base URL, primary API, secondary endpoint, and verified HMAC webhook.'
+                  'Separe a sua loja, o seu sistema de pagamentos e a sua app móvel. Num segundo sabe de onde veio cada aviso e para onde foi.',
+                  'Keep your store, payments, and mobile app neatly apart. See in one second where every alert came from and where it went.'
                 )}
               </p>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 border-t border-slate-100 text-xs font-medium text-slate-700">
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-                {t('URL Base Gerado', 'Generated Base URL')}
-                <div className="font-mono text-[11px] text-slate-500 mt-1 truncate">/v1/… & /webhooks/…</div>
-              </div>
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-                {t('Chave Protegida', 'Protected Key')}
-                <div className="font-mono text-[11px] text-slate-500 mt-1 truncate">Hash SHA-256</div>
-              </div>
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-                {t('Teste Automático', 'Automatic Check')}
-                <div className="font-mono text-[11px] text-emerald-700 mt-1 truncate">
-                  {t('Individual e em lote', 'Single & batch test')}
-                </div>
-              </div>
-            </div>
-          </article>
-
-          <article className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 flex flex-col justify-between gap-6 transition-colors hover:border-slate-300">
-            <div className="space-y-3">
-              <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-900 flex items-center justify-center">
-                <Layers className="w-5 h-5" />
-              </div>
-              <h3 className="font-display text-xl sm:text-2xl font-bold text-[#0F172A]">
-                {t('Até 10 APIs secundárias por origem', 'Up to 10 secondary APIs per source')}
-              </h3>
-              <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-                {t(
-                  'Partilhe a mesma API com Checkout, ERP, Mobile, CRM e parceiros usando chaves, nomes, cores e webhooks independentes.',
-                  'Share one primary API with Checkout, ERP, Mobile, CRM, and partners using separate keys, names, tags, and webhooks.'
-                )}
-              </p>
-            </div>
-            <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs font-medium text-slate-600">
-              <span>{t('Rotação e revogação individual', 'Individual rotation & revocation')}</span>
-              <span className="font-mono font-bold text-[#1D4ED8] tabular-nums">01..10</span>
-            </div>
-          </article>
-
-          <article className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 flex flex-col justify-between gap-6 transition-colors hover:border-slate-300">
-            <div className="space-y-3">
-              <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-900 flex items-center justify-center">
-                <RefreshCw className="w-5 h-5" />
-              </div>
-              <h3 className="font-display text-xl sm:text-2xl font-bold text-[#0F172A]">
-                {t('Eventos ao vivo, estatísticas e DLQ', 'Live events, analytics & DLQ')}
-              </h3>
-              <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-                {t(
-                  'Veja data, hora, origem, latência e código HTTP de cada evento em tempo real. Reenvie falhas num único clique e exporte relatórios CSV.',
-                  'Track date, time, source, latency, and HTTP status in real time. Replay failed deliveries in one click and export CSV reports.'
-                )}
-              </p>
-            </div>
-            <div className="pt-4 border-t border-slate-100 flex items-center gap-2 text-xs font-mono text-slate-600">
-              <Webhook className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-              <span>x-webhook-redelivery: true</span>
-            </div>
-          </article>
-
-          <article className="lg:col-span-7 bg-[#090E1A] text-white rounded-2xl p-6 sm:p-8 flex flex-col justify-between gap-6 border border-slate-800">
-            <div className="space-y-3">
-              <div className="w-10 h-10 rounded-xl bg-blue-500/20 text-sky-400 flex items-center justify-center">
-                <Radar className="w-5 h-5" />
-              </div>
-              <h3 className="font-display text-xl sm:text-2xl font-bold text-white">
-                {t('Ligue APIs de outras apps e gere secrets', 'Connect external APIs and generate secrets')}
-              </h3>
-              <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
-                {t(
-                  'Adicione o URL de gateways de pagamento, CRMs ou serviços próprios. Gere secrets de API e Webhook opcionais para cada ligação e teste todas de uma só vez.',
-                  'Add payment gateways, CRMs, or custom services. Generate optional API and webhook secrets per variation and run batch health tests anytime.'
-                )}
-              </p>
-            </div>
-            <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <span className="text-xs sm:text-sm text-slate-300 flex items-center gap-2">
-                <Zap className="w-4 h-4 text-sky-400 shrink-0" />
-                {t('REST, Webhooks HMAC e integração MCP.', 'REST, HMAC webhooks, and MCP integration.')}
+            <div className="flex flex-wrap items-center gap-4 text-sm font-medium text-slate-700 pt-2 border-t border-slate-100">
+              <span className="inline-flex items-center gap-2">
+                <span className="w-3 h-3 rounded-full bg-blue-600" aria-hidden="true" />
+                {t('Loja Online', 'Online Store')}
               </span>
-              <button
-                type="button"
-                onClick={onGetStarted}
-                className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-xs sm:text-sm font-bold text-[#0F172A] bg-white hover:bg-slate-100 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <span>{t('Criar Conta', 'Create Account')}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              <span className="inline-flex items-center gap-2">
+                <span className="w-3 h-3 rounded-full bg-emerald-600" aria-hidden="true" />
+                {t('Pagamentos', 'Payments')}
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span className="w-3 h-3 rounded-full bg-violet-600" aria-hidden="true" />
+                {t('App Móvel', 'Mobile App')}
+              </span>
             </div>
-          </article>
-        </div>
-      </section>
+          </div>
 
-      {/* How It Works */}
-      <section id="como-funciona" className="bg-white border-y border-slate-200">
-        <div className="max-w-7xl mx-auto px-5 sm:px-6 py-16 lg:py-20 space-y-12">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
-            <div className="max-w-2xl space-y-3">
-              <p className="text-xs font-semibold text-[#1D4ED8] uppercase tracking-wider">
-                {t('Fluxo directo em 3 passos', 'Direct 3-step flow')}
-              </p>
-              <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[#0F172A]">
+          <div className="bg-[#0F172A] text-white rounded-2xl p-6 sm:p-8 flex flex-col justify-between gap-4">
+            <div className="w-11 h-11 rounded-xl bg-white/10 text-emerald-300 flex items-center justify-center">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div className="space-y-2">
+              <h3 className="font-display text-xl font-bold">
+                {t('Seguro por defeito', 'Safe by default')}
+              </h3>
+              <p className="text-sm text-slate-300 leading-relaxed">
                 {t(
-                  'Do registo ao webhook verificado em menos de dois minutos.',
-                  'From signup to a verified webhook in under two minutes.'
+                  'As suas chaves ficam trancadas no servidor. Pode pausar ou trocar uma chave a qualquer momento sem desligar tudo.',
+                  'Your keys stay locked on the server. Pause or change a key anytime without shutting everything down.'
                 )}
-              </h2>
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
+            <div className="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+              <RefreshCw className="w-5 h-5" />
+            </div>
+            <h3 className="font-display text-lg font-bold text-[#0F172A]">
+              {t('Não perde avisos', 'Never lose an alert')}
+            </h3>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              {t(
+                'Se a app de destino falhar, o ApiGrade guarda o aviso e tenta entregar de novo por si.',
+                'If a target app goes down, ApiGrade saves the alert and tries sending it again.'
+              )}
+            </p>
+          </div>
+
+          <div className="md:col-span-2 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+            <div className="space-y-2 max-w-lg">
+              <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-800 flex items-center justify-center">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <h3 className="font-display text-xl font-bold text-[#0F172A]">
+                {t('Veja num instante se funcionou', 'See right away if it worked')}
+              </h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                {t(
+                  'Cada pedido mostra a hora certa, o tempo que demorou e se foi entregue bem. Sem adivinhar.',
+                  'Every request shows the exact time, speed, and whether it arrived safely. No guessing.'
+                )}
+              </p>
             </div>
             <button
               type="button"
               onClick={onGetStarted}
-              className="self-start md:self-auto px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#2563EB] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-5 py-3 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
             >
               {t('Criar Conta', 'Create Account')}
             </button>
           </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-            <div className="border-t-2 border-[#1D4ED8] pt-5 space-y-3">
-              <div className="font-mono text-sm font-bold text-[#1D4ED8] tabular-nums">01</div>
-              <h3 className="font-display text-xl font-bold text-[#0F172A]">
-                {t('Crie a sua conta', 'Create your account')}
-              </h3>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                {t(
-                  'O ApiGrade gera automaticamente o seu URL base, a primeira API e um Webhook assinado prontos para usar.',
-                  'ApiGrade automatically creates your base URL, initial API, and signed webhook ready to use.'
-                )}
-              </p>
-            </div>
-
-            <div className="border-t-2 border-slate-300 pt-5 space-y-3">
-              <div className="font-mono text-sm font-bold text-slate-500 tabular-nums">02</div>
-              <h3 className="font-display text-xl font-bold text-[#0F172A]">
-                {t('Ligue apps e multiplique APIs', 'Connect apps and scale APIs')}
-              </h3>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                {t(
-                  'Crie até 10 APIs secundárias, adicione serviços externos com secrets opcionais e teste tudo individualmente ou em lote.',
-                  'Create up to 10 secondary APIs, add external services with optional secrets, and test one by one or all at once.'
-                )}
-              </p>
-            </div>
-
-            <div className="border-t-2 border-slate-300 pt-5 space-y-3">
-              <div className="font-mono text-sm font-bold text-slate-500 tabular-nums">03</div>
-              <h3 className="font-display text-xl font-bold text-[#0F172A]">
-                {t('Controle tudo com dados reais', 'Control everything with real data')}
-              </h3>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                {t(
-                  'Acompanhe gráficos reais, horários de pico, respostas HTTP, latência e faça replay de qualquer erro sem perder dados.',
-                  'Monitor live charts, peak hours, HTTP responses, latency, and replay failures without losing a single event.'
-                )}
-              </p>
-            </div>
-          </div>
         </div>
       </section>
 
-      {/* Plans from Live Database */}
+      {/* Live Plans from /api/public/config */}
       {plans.length > 0 && (
-        <section id="planos" className="max-w-7xl mx-auto w-full px-5 sm:px-6 py-16 lg:py-20 space-y-10">
-          <div className="max-w-2xl space-y-3">
-            <p className="text-xs font-semibold text-[#1D4ED8] uppercase tracking-wider">
-              {t('Planos e limites disponíveis', 'Available plans & quotas')}
-            </p>
-            <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[#0F172A]">
-              {t('Comece agora sem cobrança online.', 'Start now with zero online billing.')}
-            </h2>
-            <p className="text-base text-slate-600 leading-relaxed">
-              {t(
-                'Nesta fase de acesso antecipado pode criar conta, testar integrações e validar os seus fluxos com limites reais.',
-                'During early access you can create an account, connect integrations, and test real quotas freely.'
-              )}
-            </p>
-          </div>
+        <section id="planos" className="bg-white border-y border-slate-200">
+          <div className="max-w-6xl mx-auto px-5 sm:px-6 py-16 lg:py-20 space-y-10">
+            <div className="max-w-2xl space-y-2">
+              <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[#0F172A]">
+                {t('Planos disponíveis', 'Available plans')}
+              </h2>
+              <p className="text-base text-slate-600">
+                {t(
+                  'Comece agora sem pagar nada online nesta fase inicial.',
+                  'Start now with no online payments during early access.'
+                )}
+              </p>
+            </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            {plans.map((plan) => (
-              <div
-                key={plan.id}
-                className="bg-white border border-slate-200 hover:border-slate-300 rounded-2xl p-6 flex flex-col justify-between gap-6 transition-colors"
-              >
-                <div className="space-y-4">
-                  <div>
-                    <div className="text-xs font-medium text-slate-500">
-                      {plan.audience || t('Acesso antecipado', 'Early access')}
-                    </div>
-                    <h3 className="font-display text-xl font-bold text-[#0F172A] mt-0.5">{plan.name}</h3>
-                  </div>
-                  <div className="text-sm font-semibold text-slate-700">
-                    {t('Sem pagamento online por agora', 'No online payment yet')}
-                  </div>
-                  <ul className="space-y-2.5 text-xs sm:text-sm text-slate-600 pt-3 border-t border-slate-100">
-                    <li className="flex items-center gap-2">
-                      <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span className="tabular-nums">
-                        {t(`Até ${plan.maxPrimaryApis} APIs principais`, `Up to ${plan.maxPrimaryApis} primary APIs`)}
-                      </span>
-                    </li>
-                    <li className="flex items-center gap-2">
-                      <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span className="tabular-nums">
-                        {t(
-                          `Até ${plan.maxSecondaryPerPrimary} secundárias por API`,
-                          `Up to ${plan.maxSecondaryPerPrimary} secondary per API`
-                        )}
-                      </span>
-                    </li>
-                    <li className="flex items-center gap-2">
-                      <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span className="tabular-nums">
-                        {t(`Até ${plan.maxWebhooks} webhooks activos`, `Up to ${plan.maxWebhooks} active webhooks`)}
-                      </span>
-                    </li>
-                    <li className="flex items-center gap-2">
-                      <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span className="tabular-nums">
-                        {plan.maxRequestsPerMonth.toLocaleString(numLocale)} {t('pedidos / mês', 'requests / mo')}
-                      </span>
-                    </li>
-                  </ul>
-                </div>
-                <button
-                  type="button"
-                  onClick={onGetStarted}
-                  className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0F172A] hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {plans.map((plan) => (
+                <div
+                  key={plan.id}
+                  className="bg-white border-2 border-b-[5px] border-blue-200 rounded-3xl p-6 flex flex-col justify-between gap-6 shadow-sm"
                 >
-                  {t('Criar Conta', 'Create Account')}
-                </button>
-              </div>
-            ))}
+                  <div className="space-y-4">
+                    <div>
+                      <div className="text-xs font-medium text-slate-500">
+                        {plan.audience || t('Acesso antecipado', 'Early access')}
+                      </div>
+                      <h3 className="font-display text-xl font-bold text-[#0F172A] mt-0.5">{plan.name}</h3>
+                    </div>
+                    <div className="text-sm font-semibold text-slate-700">
+                      {t('Sem pagamento online por agora', 'No online payment yet')}
+                    </div>
+                    <ul className="space-y-2.5 text-sm text-slate-600 pt-3 border-t border-slate-200">
+                      <li className="flex items-center gap-2">
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span className="tabular-nums">
+                          {t(`Até ${plan.maxPrimaryApis} APIs principais`, `Up to ${plan.maxPrimaryApis} primary APIs`)}
+                        </span>
+                      </li>
+                      <li className="flex items-center gap-2">
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span className="tabular-nums">
+                          {t(
+                            `Até ${plan.maxSecondaryPerPrimary} cópias por API`,
+                            `Up to ${plan.maxSecondaryPerPrimary} copies per API`
+                          )}
+                        </span>
+                      </li>
+                      <li className="flex items-center gap-2">
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span className="tabular-nums">
+                          {t(`Até ${plan.maxWebhooks} avisos activos`, `Up to ${plan.maxWebhooks} active webhooks`)}
+                        </span>
+                      </li>
+                      <li className="flex items-center gap-2">
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span className="tabular-nums">
+                          {plan.maxRequestsPerMonth.toLocaleString(numLocale)} {t('pedidos / mês', 'requests / mo')}
+                        </span>
+                      </li>
+                    </ul>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onGetStarted}
+                    className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0F172A] hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+                  >
+                    {t('Criar Conta', 'Create Account')}
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         </section>
       )}
 
-      {/* Security Section */}
-      <section id="seguranca" className="max-w-7xl mx-auto w-full px-5 sm:px-6 pb-16 lg:pb-20">
-        <div className="rounded-3xl bg-[#090E1A] text-white p-7 sm:p-10 lg:p-12 border border-slate-800 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-          <div className="lg:col-span-5 space-y-4">
-            <div className="w-11 h-11 rounded-xl bg-blue-500/20 text-sky-400 flex items-center justify-center">
-              <ShieldCheck className="w-6 h-6" />
-            </div>
-            <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight">
-              {t(
-                'Segurança real desde o primeiro pedido.',
-                'Real security from the very first request.'
-              )}
-            </h2>
-            <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-              {t(
-                'Todas as regras críticas correm no servidor com base de dados PostgreSQL persistente. Nenhuma credencial ou segredo HMAC é exposto no navegador.',
-                'Every critical rule runs server-side backed by persistent PostgreSQL. Zero credentials or HMAC secrets ever touch the browser.'
-              )}
-            </p>
-          </div>
-
-          <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-1.5">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <KeyRound className="w-4 h-4 text-sky-400 shrink-0" />
-                {t('Encriptação AES-256-GCM', 'AES-256-GCM Encryption')}
-              </div>
-              <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                {t(
-                  'Tokens de origem e segredos de assinatura guardados com chave fora do código.',
-                  'Origin tokens and signing secrets encrypted with a key managed outside the codebase.'
-                )}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-1.5">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0" />
-                {t('Bloqueio SSRF e DNS', 'SSRF & DNS Protection')}
-              </div>
-              <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                {t(
-                  'Validação rigorosa de URLs e IPs privados impede chamadas indevidas à rede interna.',
-                  'Strict URL and private IP blocking prevents unauthorized internal network calls.'
-                )}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-1.5">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <Webhook className="w-4 h-4 text-sky-400 shrink-0" />
-                HMAC + Timestamp
-              </div>
-              <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                {t(
-                  'Cada webhook inclui assinatura verificável e janela anti-replay para travar fraudes.',
-                  'Every webhook includes verifiable signatures and a replay-prevention window.'
-                )}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-1.5">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <Layers className="w-4 h-4 text-sky-400 shrink-0" />
-                {t('RBAC e Sessões HttpOnly', 'RBAC & HttpOnly Sessions')}
-              </div>
-              <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                {t(
-                  'Protecção CSRF, rate limiting, auditoria de acções e Super Admin blindado.',
-                  'CSRF protection, rate limiting, audit logging, and protected Super Admin access.'
-                )}
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* FAQ */}
-      <section id="faq" className="max-w-4xl mx-auto w-full px-5 sm:px-6 pb-16 lg:pb-20 space-y-8">
-        <div className="space-y-2 text-center">
-          <p className="text-xs font-semibold text-[#1D4ED8] uppercase tracking-wider">
-            {t('Perguntas frequentes', 'Frequently asked questions')}
-          </p>
+      {/* Simple FAQ */}
+      <section id="perguntas" className="max-w-4xl mx-auto w-full px-5 sm:px-6 py-16 lg:py-20 space-y-8">
+        <div className="text-center space-y-2">
           <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[#0F172A]">
-            {t('Respostas directas antes de começar', 'Direct answers before you start')}
+            {t('Dúvidas comuns', 'Common questions')}
           </h2>
+          <p className="text-base text-slate-600">
+            {t('Respostas curtas e fáceis de entender.', 'Short and easy answers.')}
+          </p>
         </div>
 
         <div className="divide-y divide-slate-200 border border-slate-200 bg-white rounded-2xl overflow-hidden">
@@ -920,48 +702,39 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
       </section>
 
-      {/* Aggressive High-Conversion Final Banner */}
-      <section className="relative bg-[#1D4ED8] text-white overflow-hidden">
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,rgba(255,255,255,0.18),transparent_55%)]"
-        />
-        <div className="relative max-w-7xl mx-auto px-5 sm:px-6 py-16 lg:py-20 flex flex-col lg:flex-row lg:items-center justify-between gap-8">
-          <div className="max-w-2xl space-y-3">
-            <h2 className="font-display text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight leading-[1.06]">
-              {t(
-                'Não adie a sua próxima integração. Coloque tudo no ar hoje.',
-                'Stop delaying your next integration. Put it live today.'
-              )}
+      {/* Final Call to Action */}
+      <section className="bg-[#1D4ED8] text-white">
+        <div className="max-w-6xl mx-auto px-5 sm:px-6 py-14 lg:py-16 flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="max-w-xl space-y-2">
+            <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight">
+              {t('Pronto para ligar as suas apps?', 'Ready to connect your apps?')}
             </h2>
-            <p className="text-base sm:text-lg text-blue-100 leading-relaxed">
+            <p className="text-base text-blue-100">
               {t(
-                'Entre em segundos com URL base, API principal, cópia secundária e Webhook HMAC já prontos e testados.',
-                'Start in seconds with a tested base URL, primary API, secondary copy, and HMAC webhook.'
+                'Crie a sua conta grátis e veja tudo a funcionar em poucos segundos.',
+                'Create your free account and see it working in seconds.'
               )}
             </p>
           </div>
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={onGetStarted}
-              className="px-8 py-4 text-sm sm:text-base font-bold text-[#0F172A] bg-white hover:bg-slate-100 rounded-xl transition-all flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer shadow-xl shadow-blue-950/30 hover:-translate-y-0.5"
-            >
-              <span>{t('Criar Conta', 'Create Account')}</span>
-              <ArrowRight className="w-4 h-4 shrink-0" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onGetStarted}
+            className="px-8 py-3.5 text-base font-bold text-[#0F172A] bg-white hover:bg-slate-100 rounded-xl transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer shrink-0 self-start md:self-center"
+          >
+            <span>{t('Criar Conta', 'Create Account')}</span>
+            <ArrowRight className="w-4 h-4 shrink-0" />
+          </button>
         </div>
       </section>
 
-      {/* Quiet Footer — Site Logo Icon acts as discreet Admin Entry */}
+      {/* Quiet Footer */}
       <footer className="bg-[#090E1A] text-slate-400 border-t border-slate-800">
-        <div className="max-w-7xl mx-auto px-5 sm:px-6 py-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
+        <div className="max-w-6xl mx-auto px-5 sm:px-6 py-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-1">
             <div className="font-display text-base font-bold text-white tracking-tight">ApiGrade</div>
             <p className="text-xs text-slate-500">
               © {new Date().getFullYear()} ApiGrade.{' '}
-              {t('Gestão segura de APIs, Webhooks e Eventos.', 'Secure API, Webhook & Event Management.')}
+              {t('Ligue as suas apps com facilidade.', 'Connect your apps with ease.')}
             </p>
           </div>
 

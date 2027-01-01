@@ -94,11 +94,11 @@ function formatRelativeTime(timestampMs: number): string {
 }
 
 function formatSourceTypeLabel(sourceType: DeliveryLogPublic['sourceType']): string {
-  if (sourceType === 'webhook_ingest') return 'Webhook recebido';
-  if (sourceType === 'api_proxy') return 'Chamada de API';
+  if (sourceType === 'webhook_ingest') return 'Aviso recebido';
+  if (sourceType === 'api_proxy') return 'Pedido de app';
   if (sourceType === 'polling') return 'Verificação automática';
-  if (sourceType === 'webhook_test') return 'Teste HTTPS';
-  return 'Disparo manual';
+  if (sourceType === 'webhook_test') return 'Teste rápido';
+  return 'Envio manual';
 }
 
 function safeHostFromUrl(url: string): string {
@@ -237,7 +237,7 @@ export const LiveEventsPanel: React.FC<LiveEventsPanelProps> = ({
             ? 'Entregue'
             : d.status === 'retrying'
               ? 'A tentar de novo'
-              : 'Falhou (DLQ)',
+              : 'Parou com erro',
         httpStatus: d.httpStatus,
         latencyMs: d.latencyMs,
         originLabel: formatSourceTypeLabel(d.sourceType),
@@ -543,7 +543,7 @@ export const LiveEventsPanel: React.FC<LiveEventsPanelProps> = ({
         <button
           type="button"
           onClick={() => setOutcomeFilter(outcomeFilter === 'error' ? 'all' : 'error')}
-          className={`rounded-lg px-3 py-2 text-left border transition-colors cursor-pointer ${
+          className={`rounded-xl px-3 py-2 text-left border transition-colors cursor-pointer ${
             outcomeFilter === 'error'
               ? 'bg-rose-600 text-white border-rose-600'
               : 'bg-rose-50/70 text-rose-900 border-rose-200 hover:bg-rose-100/70'
@@ -562,19 +562,19 @@ export const LiveEventsPanel: React.FC<LiveEventsPanelProps> = ({
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Procurar evento, API, webhook, IP ou erro..."
+            placeholder="Procurar aviso, app ou erro..."
             aria-label="Pesquisar eventos em tempo real"
-            className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs"
+            className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
           />
         </div>
 
         <select
           value={apiFilter}
           onChange={(e) => setApiFilter(e.target.value)}
-          aria-label="Filtrar por API"
-          className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-700 max-w-[190px]"
+          aria-label="Filtrar por App"
+          className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-700 max-w-[190px]"
         >
-          <option value="all">API: Todas</option>
+          <option value="all">App: Todas</option>
           {primaryApis.map((p) => (
             <option key={p.id} value={p.id}>
               {p.name}
@@ -585,10 +585,10 @@ export const LiveEventsPanel: React.FC<LiveEventsPanelProps> = ({
         <select
           value={webhookFilter}
           onChange={(e) => setWebhookFilter(e.target.value)}
-          aria-label="Filtrar por Webhook"
-          className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-700 max-w-[190px]"
+          aria-label="Filtrar por Aviso"
+          className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-700 max-w-[190px]"
         >
-          <option value="all">Webhook: Todos</option>
+          <option value="all">Aviso: Todos</option>
           {webhooks.map((w) => (
             <option key={w.id} value={w.id}>
               {w.name}
@@ -600,13 +600,13 @@ export const LiveEventsPanel: React.FC<LiveEventsPanelProps> = ({
           value={sortBy}
           onChange={(e) => setSortBy(e.target.value as EventSort)}
           aria-label="Ordenar eventos"
-          className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-700 font-medium"
+          className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-700 font-medium"
         >
           <option value="newest">Ordenar: Mais recentes</option>
           <option value="oldest">Ordenar: Mais antigos</option>
           <option value="errors">Ordenar: Erros primeiro</option>
-          <option value="api">Ordenar: Por API (A–Z)</option>
-          <option value="webhook">Ordenar: Por Webhook (A–Z)</option>
+          <option value="api">Ordenar: Por App (A–Z)</option>
+          <option value="webhook">Ordenar: Por Aviso (A–Z)</option>
           <option value="slowest">Ordenar: Mais lentos</option>
         </select>
 
@@ -620,7 +620,7 @@ export const LiveEventsPanel: React.FC<LiveEventsPanelProps> = ({
               setApiFilter('all');
               setWebhookFilter('all');
             }}
-            className="px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900 border border-slate-200 bg-white rounded-lg inline-flex items-center gap-1 cursor-pointer"
+            className="px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900 border border-slate-200 bg-white rounded-xl inline-flex items-center gap-1 cursor-pointer"
           >
             <X className="w-3 h-3" />
             <span>Limpar</span>
@@ -629,7 +629,7 @@ export const LiveEventsPanel: React.FC<LiveEventsPanelProps> = ({
       </div>
 
       {notice && (
-        <div className="mx-4 sm:mx-5 mt-3 p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-center justify-between gap-3">
+        <div className="mx-4 sm:mx-5 mt-3 p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900 flex items-center justify-between gap-3">
           <span>{notice}</span>
           <button type="button" onClick={() => setNotice(null)} aria-label="Fechar aviso">
             <X className="w-3.5 h-3.5" />
@@ -641,11 +641,11 @@ export const LiveEventsPanel: React.FC<LiveEventsPanelProps> = ({
       {visibleEvents.length === 0 ? (
         <div className="p-10 text-center space-y-2">
           <Filter className="w-6 h-6 text-slate-300 mx-auto" />
-          <p className="text-sm font-medium text-slate-800">Sem eventos para mostrar ainda</p>
+          <p className="text-sm font-medium text-slate-800">Ainda não há eventos para mostrar</p>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
             {hasFilters
-              ? 'Tente limpar os filtros acima para ver todos os registos.'
-              : 'Quando um webhook chegar, for enviado ou uma API for chamada, aparece aqui em tempo real.'}
+              ? 'Tente limpar os filtros acima para ver tudo.'
+              : 'Quando chegar um aviso ou uma app falar com outra, aparece aqui na hora.'}
           </p>
         </div>
       ) : (
@@ -654,11 +654,11 @@ export const LiveEventsPanel: React.FC<LiveEventsPanelProps> = ({
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
                 <th className="py-2.5 px-4 whitespace-nowrap">Data e Hora</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Tipo / De onde veio</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">API que mandou / ligada</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Webhook</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Tipo / Origem</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">App</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Aviso</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Evento</th>
-                <th className="py-2.5 px-3 whitespace-nowrap text-right">Estado / Tempo</th>
+                <th className="py-2.5 px-3 whitespace-nowrap text-right">Estado / Rapidez</th>
                 <th className="py-2.5 px-4 whitespace-nowrap text-right">Detalhes</th>
               </tr>
             </thead>

@@ -229,7 +229,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
       const normalizedUrl = result.normalizedUrl || baseUrl.trim();
       setBaseUrl(normalizedUrl);
       const sourceUrl = new URL(normalizedUrl);
-      const sourceSlug = `${sourceUrl.hostname.replace(/^www\\./i, '').split('.').slice(0, -1).join('-') || sourceUrl.hostname.replace(/[^a-z0-9]+/gi, '-')}${sourceUrl.pathname.split('/').filter(Boolean).length ? '-' + sourceUrl.pathname.split('/').filter(Boolean).join('-') : ''}`
+      const sourceSlug = `${sourceUrl.hostname.replace(/^www\./i, '').split('.').slice(0, -1).join('-') || sourceUrl.hostname.replace(/[^a-z0-9]+/gi, '-')}${sourceUrl.pathname.split('/').filter(Boolean).length ? '-' + sourceUrl.pathname.split('/').filter(Boolean).join('-') : ''}`
         .toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'external-api';
       const suggestedName = result.suggestedName || sourceUrl.hostname;
       setName(suggestedName);
@@ -660,14 +660,14 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="rounded-3xl bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#2563EB] text-white p-6 flex flex-wrap items-center justify-between gap-4 border-b-[6px] border-[#0369A1]/50 shadow-lg">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900">
-            Minhas APIs &amp; Integrações
+          <h1 className="font-display text-2xl sm:text-3xl font-bold !text-white">
+            Minhas APIs
             <TermHelp termKey="primary-api" />
           </h1>
-          <p className="text-sm text-slate-600 mt-0.5">
-            Tudo num só lugar: APIs <strong className="text-emerald-700">verdes</strong> (criadas no ApiGrade), <strong className="text-violet-700">roxas</strong> (de outros apps), <strong>MCP</strong> e outras formas de integração.
+          <p className="text-sm sm:text-base text-sky-50 font-semibold mt-1">
+            Tudo num só lugar: as <strong className="text-emerald-200">verdes</strong> (criadas aqui) e as <strong className="text-violet-200">roxas</strong> (de outras apps).
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -941,9 +941,9 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
           <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-indigo-950">Integração por MCP (Model Context Protocol)</h2>
+                <h2 className="text-base font-bold text-indigo-950">Ligar a assistentes (MCP)</h2>
                 <p className="text-xs text-indigo-900/80 mt-0.5">
-                  Ligue as suas APIs e Webhooks directamente a assistentes e agentes de IA (Claude Desktop, Cursor, Windsurf, agentes internos).
+                  Ligue as suas apps e avisos a ferramentas externas de IA.
                 </p>
               </div>
               <button
@@ -1021,29 +1021,29 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
       {integrationTab === 'other' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="bg-white border border-sky-200 rounded-2xl p-5 space-y-3">
-            <div className="text-sm font-semibold text-sky-950">Webhooks Directos (HMAC-SHA256)</div>
+            <div className="text-sm font-semibold text-sky-950">Avisos automáticos protegidos</div>
             <p className="text-xs text-slate-600">
-              Receba ou envie avisos em tempo real com verificação de assinatura, idempotência e janela anti-replay de 5 minutos.
+              Receba ou envie avisos na hora, com senha secreta para garantir que vieram mesmo da app certa e sem repetir mensagens.
             </p>
             {onNavigate && (
               <button
                 type="button"
                 onClick={() => onNavigate('webhooks')}
-                className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#0F172A] hover:bg-slate-800 rounded-lg cursor-pointer"
+                className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
               >
-                Abrir Webhooks
+                Abrir Avisos
               </button>
             )}
           </div>
           <div className="bg-white border border-violet-200 rounded-2xl p-5 space-y-3">
-            <div className="text-sm font-semibold text-violet-950">APIs Externas (GraphQL / SOAP / XML / REST)</div>
+            <div className="text-sm font-semibold text-violet-950">Ligar app ou site externo</div>
             <p className="text-xs text-slate-600">
-              Adicione qualquer serviço externo HTTP/HTTPS com auto-detecção de métodos, autenticação Bearer/Basic/API Key e cabeçalhos personalizados.
+              Cole o link de qualquer serviço externo. O ApiGrade detecta o que ele suporta e guarda a sua chave escondida com segurança.
             </p>
             <button
               type="button"
               onClick={() => openCreateModal('external')}
-              className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#0F172A] hover:bg-slate-800 rounded-lg cursor-pointer"
+              className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
             >
               Ligar App Externo
             </button>
@@ -1338,11 +1338,11 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                       <span className="font-semibold">Credenciais precisam de actualização segura: </span>
                       <span>
                         {api.secretNeedsReentry && api.webhookSecretNeedsReentry
-                          ? 'reintroduza o token de acesso e o segredo HMAC de webhook.'
+                          ? 'coloque de novo a chave de acesso e a senha dos avisos.'
                           : api.secretNeedsReentry
-                            ? 'reintroduza a chave/token de acesso desta API.'
-                            : 'reintroduza o segredo HMAC de webhook desta API.'}{' '}
-                        O identificador, as APIs secundárias, slugs e chaves existentes serão preservados.
+                            ? 'coloque de novo a chave de acesso desta API.'
+                            : 'coloque de novo a senha dos avisos desta API.'}{' '}
+                        Tudo o resto (links e cópias) continua igual.
                       </span>
                     </div>
                   </div>
@@ -1381,7 +1381,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200 text-xs">
                   <div className="min-w-0 truncate">
-                    <span className="text-slate-500 mr-1.5">URL Base da API Gerada (Gateway):</span>
+                    <span className="text-slate-500 mr-1.5">Link principal da API:</span>
                     <code className="font-mono text-slate-900 ml-1">{api.gatewayApiBaseUrl}</code>
                   </div>
                   <button
@@ -1520,11 +1520,11 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                       onChange={(e) => setAuthType(e.target.value as PrimaryAuthType)}
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                     >
-                      <option value="api_key">API Key — Chave simples (Opcional)</option>
-                      <option value="none">Sem chave (API pública)</option>
-                      <option value="bearer">Bearer Token (Token de autorização)</option>
-                      <option value="basic">Utilizador e Senha (Basic Auth)</option>
-                      <option value="custom_header">Cabeçalho Personalizado</option>
+                      <option value="api_key">Chave simples (Opcional)</option>
+                      <option value="none">Sem senha (aberta)</option>
+                      <option value="bearer">Senha de acesso (Token)</option>
+                      <option value="basic">Nome e senha</option>
+                      <option value="custom_header">Cabeçalho próprio</option>
                     </select>
                   </div>
                 )}
@@ -1661,10 +1661,10 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                         onChange={(e) => setSecret(e.target.value)}
                         placeholder={
                           editingApi?.secretNeedsReentry
-                            ? 'Introduza novamente o Bearer Token / API Key para cifragem permanente'
+                            ? 'Cole de novo a sua chave de acesso para guardar em segurança'
                             : editingId
                               ? 'Deixe em branco para manter a chave actual'
-                              : 'Opcional: cole aqui a sua API Key se a API exigir'
+                              : 'Opcional: cole a sua chave aqui'
                         }
                         className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                       />
@@ -1699,7 +1699,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                         Secrets de segurança <span className="font-normal text-violet-700">(Opcional)</span>
                       </div>
                       <p className="text-[11px] text-violet-800 mt-0.5">
-                        Pode deixar desligado ou gerar já um Secret da API e um Secret do Webhook (HMAC) para proteger esta ligação.
+                        Pode deixar desligado ou criar já uma senha para a API e outra para proteger os avisos.
                       </p>
                     </div>
                     <button
@@ -1742,7 +1742,7 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                         className="mt-0.5 accent-violet-600"
                       />
                       <span>
-                        <span className="font-medium text-slate-900 block">Secret do Webhook (HMAC)</span>
+                        <span className="font-medium text-slate-900 block">Senha dos avisos</span>
                         <span className="text-[11px] text-slate-500 font-mono">whsec_... (mostrado ao guardar)</span>
                       </span>
                     </label>
@@ -1820,10 +1820,10 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                       </div>
                       <div>
                         <label htmlFor="pri-wh-secret" className="block text-xs font-medium text-slate-700 mb-1">
-                          Senha HMAC para Webhooks recebidos (opcional)
+                          Senha dos avisos recebidos (opcional)
                           <TermHelp termKey="hmac" />
                           {editingApi?.webhookSecretNeedsReentry && (
-                            <span className="ml-2 text-amber-700 font-semibold">Reintrodução recomendada</span>
+                            <span className="ml-2 text-amber-700 font-semibold">Colocar de novo</span>
                           )}
                         </label>
                         <input
@@ -1833,15 +1833,15 @@ export const PrimaryApisView: React.FC<PrimaryApisViewProps> = ({
                           onChange={(e) => setWebhookSigningSecret(e.target.value)}
                           placeholder={
                             editingApi?.webhookSecretNeedsReentry
-                              ? 'Introduza novamente o segredo HMAC (ex: whsec_...)'
+                              ? 'Cole de novo a senha dos avisos (ex: whsec_...)'
                               : editingId
-                                ? 'Deixe em branco para manter o segredo HMAC actual'
+                                ? 'Deixe em branco para manter a senha actual'
                                 : 'whsec_...'
                           }
                           className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
                         />
                         <p className="text-[11px] text-slate-500 mt-1">
-                          Se receber webhooks de outro portal (ex.: MoMenu / paguei.ao), cole aqui o segredo exacto configurado nesse portal para evitar HTTP 401.
+                          Se receber avisos de outro site, cole aqui a mesma senha que está lá configurada.
                         </p>
                       </div>
                     </div>

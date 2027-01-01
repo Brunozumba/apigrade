@@ -1,22 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  ArrowRight,
   CreditCard,
+  Eye,
+  FileText,
   Globe,
   LogOut,
+  Megaphone,
+  Menu,
+  MessageSquare,
+  RefreshCw,
   Search,
   Settings,
   Shield,
   ShieldAlert,
-  Users,
-  UserCog,
-  Megaphone,
-  FileText,
-  Eye,
-  Menu,
-  RefreshCw,
   Trash2,
-  MessageSquare,
+  UserCog,
+  Users,
   X,
 } from 'lucide-react';
 import type {
@@ -49,7 +50,6 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
   const [checking, setChecking] = useState(true);
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
 
-  // Bootstrap fields
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -59,7 +59,6 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
   const [totpCode, setTotpCode] = useState('');
   const [totpPreview, setTotpPreview] = useState('');
 
-  // Standard admin login + forced production 2FA enrollment + recovery codes
   const [requires2fa, setRequires2fa] = useState(false);
   const [useRecoveryCode, setUseRecoveryCode] = useState(false);
   const [recoveryCodeInput, setRecoveryCodeInput] = useState('');
@@ -98,7 +97,7 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
       setTotpQr(res.qrCodeDataUrl ?? '');
       setTotpPreview(res.currentCodePreview ?? '');
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Erro ao gerar chave 2FA.');
+      setError(err instanceof ApiError ? err.message : t('Erro ao gerar chave 2FA.', 'Error generating 2FA key.'));
     }
   };
 
@@ -118,7 +117,7 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
         onAdminAuthenticated(res.admin);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Erro na inicialização do Super Admin.');
+      setError(err instanceof ApiError ? err.message : t('Erro ao criar administrador.', 'Error creating admin.'));
     } finally {
       setLoading(false);
     }
@@ -138,7 +137,7 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
       setEnrollmentPreview(res.currentCodePreview ?? '');
       setEnrollmentCode('');
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Não foi possível iniciar a configuração 2FA.');
+      setError(err instanceof ApiError ? err.message : t('Erro ao iniciar 2FA.', 'Failed to start 2FA setup.'));
     } finally {
       setLoading(false);
     }
@@ -158,7 +157,7 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
       setIssuedRecoveryCodes(res.recoveryCodes);
       setPendingAdminUser(res.admin);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Código TOTP inválido.');
+      setError(err instanceof ApiError ? err.message : t('Código inválido.', 'Invalid code.'));
     } finally {
       setLoading(false);
     }
@@ -192,33 +191,35 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
         onAdminAuthenticated(res.admin);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Falha na autenticação administrativa.');
+      setError(err instanceof ApiError ? err.message : t('Não foi possível entrar.', 'Sign-in failed.'));
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#0F172A] text-slate-100 flex flex-col justify-center items-center p-6">
-      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-xl p-7 space-y-6">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-4">
-          <div className="flex items-center gap-2.5">
-            <Shield className="w-5 h-5 text-blue-400" />
+    <div className="min-h-screen flex flex-col justify-center items-center p-6">
+      <div className="w-full max-w-md kid-card p-8 space-y-6">
+        <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+          <div className="flex items-center gap-3">
+            <span className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-md">
+              <Shield className="w-6 h-6" />
+            </span>
             <div>
-              <h1 className="font-display text-base font-bold text-white">
-                {t('ApiGrade Administração', 'ApiGrade Admin')}
+              <h1 className="font-display text-xl font-bold text-slate-900 leading-tight">
+                {t('Painel Admin', 'Admin Panel')}
               </h1>
-              <p className="text-xs text-slate-400">
-                {t('Sessão administrativa isolada', 'Isolated admin session')}
+              <p className="text-xs font-semibold text-blue-600">
+                {t('Área de gestão fácil', 'Simple management area')}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <LanguageSwitcher variant="dark" compact />
+            <LanguageSwitcher compact />
             <button
               type="button"
               onClick={onBackToApp}
-              className="text-xs text-slate-400 hover:text-white cursor-pointer"
+              className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
             >
               {t('Voltar', 'Back')}
             </button>
@@ -226,24 +227,22 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
         </div>
 
         {error && (
-          <div role="alert" className="p-3 bg-red-950/60 border border-red-800 rounded-lg text-xs text-red-200">
+          <div role="alert" className="p-3.5 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-800">
             {error}
           </div>
         )}
 
         {checking ? (
-          <p className="text-xs text-slate-400 text-center py-6">A verificar estado administrativo...</p>
+          <p className="text-sm text-slate-500 text-center py-8">{t('A verificar...', 'Checking...')}</p>
         ) : issuedRecoveryCodes && pendingAdminUser ? (
           <div className="space-y-4">
-            <div className="p-3 bg-emerald-950/50 border border-emerald-700/70 rounded-lg text-xs text-emerald-100 space-y-1">
-              <div className="font-semibold text-white">2FA Activado — Guarde os seus códigos de recuperação</div>
-              <p>
-                Estes 10 códigos são mostrados apenas uma vez. Cada código funciona apenas uma vez caso perca acesso ao telemóvel.
-              </p>
+            <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-900 space-y-1">
+              <div className="font-semibold text-sm">{t('Guarde os seus códigos de recuperação', 'Save your recovery codes')}</div>
+              <p>{t('Estes 10 códigos aparecem só agora. Cada um serve uma vez.', 'These 10 codes are shown only once. Each works once.')}</p>
             </div>
-            <div className="grid grid-cols-2 gap-2 p-3 bg-slate-950 border border-slate-700 rounded-lg font-mono text-xs text-emerald-300">
+            <div className="grid grid-cols-2 gap-2 p-3 bg-slate-50 border border-slate-200 rounded-2xl font-mono text-xs text-slate-900">
               {issuedRecoveryCodes.map((code) => (
-                <div key={code} className="px-2 py-1 bg-slate-900 rounded text-center">{code}</div>
+                <div key={code} className="px-2 py-1.5 bg-white border border-slate-200 rounded-xl text-center">{code}</div>
               ))}
             </div>
             <button
@@ -252,65 +251,63 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                 void navigator.clipboard.writeText(issuedRecoveryCodes.join('\n'));
                 setCopiedCodes(true);
               }}
-              className="w-full py-2 px-3 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-white rounded-lg border border-slate-600 cursor-pointer"
+              className="w-full py-2.5 px-4 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-900 rounded-xl cursor-pointer"
             >
-              {copiedCodes ? 'Códigos copiados' : 'Copiar todos os códigos'}
+              {copiedCodes ? t('Códigos copiados', 'Codes copied') : t('Copiar todos os códigos', 'Copy all codes')}
             </button>
-            <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+            <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 checked={codesAcknowledged}
                 onChange={(e) => setCodesAcknowledged(e.target.checked)}
-                className="mt-0.5 accent-blue-500"
+                className="mt-0.5 accent-[#1D4ED8]"
               />
-              <span>Confirmo que guardei estes códigos de recuperação em local seguro.</span>
+              <span>{t('Confirmo que guardei estes códigos num lugar seguro.', 'I saved these codes in a safe place.')}</span>
             </label>
             <button
               type="button"
               disabled={!codesAcknowledged}
               onClick={() => onAdminAuthenticated(pendingAdminUser)}
-              className="w-full py-2.5 px-4 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg cursor-pointer"
+              className="w-full py-3 px-4 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-2xl cursor-pointer"
             >
-              Entrar na Consola Administrativa
+              {t('Entrar no Painel Admin', 'Enter Admin Panel')}
             </button>
           </div>
         ) : enrollmentToken ? (
           <form onSubmit={handleConfirmEnrollment} className="space-y-4">
-            <div className="p-3 bg-blue-950/50 border border-blue-800/70 rounded-lg text-xs text-blue-100 space-y-1">
-              <div className="font-semibold text-white">Configuração 2FA Obrigatória (Super Admin)</div>
-              <p>
-                Digitalize o QR Code com Google Authenticator, Microsoft Authenticator ou Authy e introduza o código de 6 dígitos.
-              </p>
+            <div className="p-4 bg-blue-50 border border-blue-200 rounded-2xl text-xs text-blue-950 space-y-1">
+              <div className="font-semibold text-sm">{t('Activar protecção extra (2FA)', 'Enable extra protection (2FA)')}</div>
+              <p>{t('Leia o código QR na sua app autenticadora e escreva os 6 números.', 'Scan the QR code in your authenticator app and enter the 6 digits.')}</p>
             </div>
             {enrollmentQr && (
-              <div className="flex justify-center p-3 bg-white rounded-lg">
-                <img src={enrollmentQr} alt="QR Code 2FA Admin" className="w-44 h-44" />
+              <div className="flex justify-center p-3 bg-white border border-slate-200 rounded-2xl">
+                <img src={enrollmentQr} alt="QR Code 2FA" className="w-44 h-44" />
               </div>
             )}
-            <div className="p-3 bg-slate-950 border border-slate-800 rounded-lg text-xs space-y-2">
-              <div className="text-slate-400">Chave manual (Base32):</div>
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs space-y-2">
+              <div className="text-slate-500">{t('Chave manual:', 'Manual key:')}</div>
               <div className="flex items-center gap-2">
-                <code className="font-mono text-emerald-300 break-all flex-1">{enrollmentSecret}</code>
+                <code className="font-mono text-slate-900 break-all flex-1">{enrollmentSecret}</code>
                 <button
                   type="button"
                   onClick={() => {
                     void navigator.clipboard.writeText(enrollmentSecret);
                     setCopiedKey(true);
                   }}
-                  className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-[11px] shrink-0 cursor-pointer"
+                  className="px-2.5 py-1 bg-white border border-slate-200 text-slate-700 rounded-lg text-[11px] font-medium shrink-0 cursor-pointer"
                 >
-                  {copiedKey ? 'Copiado' : 'Copiar'}
+                  {copiedKey ? t('Copiado', 'Copied') : t('Copiar', 'Copy')}
                 </button>
               </div>
               {enrollmentPreview && (
-                <div className="font-mono text-slate-400">
-                  Código actual (ambiente de desenvolvimento): <strong className="text-white">{enrollmentPreview}</strong>
+                <div className="font-mono text-slate-500">
+                  {t('Código actual:', 'Current code:')} <strong className="text-slate-900">{enrollmentPreview}</strong>
                 </div>
               )}
             </div>
             <div>
-              <label htmlFor="enroll-2fa-code" className="block text-xs font-medium text-slate-300 mb-1">
-                Código de 6 dígitos da app autenticadora
+              <label htmlFor="enroll-2fa-code" className="block text-xs font-medium text-slate-700 mb-1.5">
+                {t('Código de 6 números', '6-digit code')}
               </label>
               <input
                 id="enroll-2fa-code"
@@ -321,15 +318,15 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                 value={enrollmentCode}
                 onChange={(e) => setEnrollmentCode(e.target.value)}
                 placeholder="000000"
-                className="w-full px-3 py-2 text-sm font-mono tracking-widest bg-slate-950 border border-slate-700 rounded-lg text-white"
+                className="w-full px-3.5 py-2.5 text-sm font-mono tracking-widest bg-white border border-slate-300 rounded-xl text-slate-900"
               />
             </div>
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-2.5 px-4 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg cursor-pointer"
+              className="w-full py-3 px-4 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-2xl cursor-pointer"
             >
-              {loading ? 'A validar...' : 'Activar 2FA e Gerar Códigos de Recuperação'}
+              {loading ? t('A validar...', 'Validating...') : t('Activar 2FA e continuar', 'Enable 2FA & continue')}
             </button>
             <button
               type="button"
@@ -339,23 +336,20 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                 setEnrollmentQr('');
                 setError(null);
               }}
-              className="w-full py-1.5 text-xs text-slate-400 hover:text-white cursor-pointer"
+              className="w-full py-1.5 text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
             >
-              Cancelar e voltar ao login
+              {t('Voltar ao login', 'Back to sign in')}
             </button>
           </form>
         ) : needsBootstrap ? (
           <form onSubmit={handleBootstrapSubmit} className="space-y-4">
-            <div className="p-3 bg-blue-950/50 border border-blue-800/70 rounded-lg text-xs text-blue-200 space-y-1">
-              <div className="font-semibold text-white">Bootstrap Seguro do Primeiro Super Admin</div>
-              <p>
-                Nenhum Super Admin está configurado ainda. Complete esta inicialização única com 2FA obrigatório; a rota ficará permanentemente bloqueada após a criação.
-              </p>
+            <div className="p-4 bg-blue-50 border border-blue-200 rounded-2xl text-xs text-blue-950 space-y-1">
+              <div className="font-semibold text-sm">{t('Criar primeiro administrador', 'Create first admin')}</div>
+              <p>{t('Configuração única inicial com 2FA obrigatório.', 'One-time initial setup with required 2FA.')}</p>
             </div>
-
             <div>
-              <label htmlFor="boot-name" className="block text-xs font-medium text-slate-300 mb-1">
-                Nome do Super Admin
+              <label htmlFor="boot-name" className="block text-xs font-medium text-slate-700 mb-1">
+                {t('Nome completo', 'Full name')}
               </label>
               <input
                 id="boot-name"
@@ -363,17 +357,28 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                 required
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="Ex: Administrador Principal"
-                className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white"
+                placeholder={t('Administrador Principal', 'Main Admin')}
+                className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl"
               />
             </div>
             <div>
-              <label htmlFor="boot-secret" className="block text-xs font-medium text-slate-300 mb-1">Segredo de bootstrap (configurado no servidor)</label>
-              <input id="boot-secret" type="password" required minLength={32} value={bootstrapSecret} onChange={(e) => setBootstrapSecret(e.target.value)} placeholder="APIGRADE_ADMIN_BOOTSTRAP_SECRET" className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white" />
+              <label htmlFor="boot-secret" className="block text-xs font-medium text-slate-700 mb-1">
+                {t('Senha inicial do servidor', 'Server bootstrap secret')}
+              </label>
+              <input
+                id="boot-secret"
+                type="password"
+                required
+                minLength={32}
+                value={bootstrapSecret}
+                onChange={(e) => setBootstrapSecret(e.target.value)}
+                placeholder="APIGRADE_ADMIN_BOOTSTRAP_SECRET"
+                className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl"
+              />
             </div>
             <div>
-              <label htmlFor="boot-email" className="block text-xs font-medium text-slate-300 mb-1">
-                E-mail Administrativo
+              <label htmlFor="boot-email" className="block text-xs font-medium text-slate-700 mb-1">
+                {t('E-mail', 'Email')}
               </label>
               <input
                 id="boot-email"
@@ -382,12 +387,12 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="admin@apigrade.com"
-                className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white"
+                className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl"
               />
             </div>
             <div>
-              <label htmlFor="boot-pwd" className="block text-xs font-medium text-slate-300 mb-1">
-                Palavra-passe Forte
+              <label htmlFor="boot-pwd" className="block text-xs font-medium text-slate-700 mb-1">
+                {t('Palavra-passe', 'Password')}
               </label>
               <input
                 id="boot-pwd"
@@ -395,35 +400,34 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Mín. 8 caracteres, maiúscula e número"
-                className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white"
+                placeholder={t('Mín. 8 letras e números', 'Min. 8 chars & numbers')}
+                className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl"
               />
             </div>
-
-            <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg space-y-2.5 text-xs">
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5 text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-medium text-slate-200">2FA TOTP Obrigatório (Super Admin)</span>
+                <span className="font-semibold text-slate-800">{t('Código de 6 números (2FA)', '6-digit code (2FA)')}</span>
                 {!totpSecret && (
                   <button
                     type="button"
                     onClick={initBootstrapTotp}
-                    className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs"
+                    className="px-3 py-1.5 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white rounded-xl font-medium cursor-pointer"
                   >
-                    Gerar Chave 2FA
+                    {t('Gerar chave', 'Generate key')}
                   </button>
                 )}
               </div>
               {totpSecret && (
                 <>
                   {totpQr && (
-                    <div className="flex justify-center p-2.5 bg-white rounded-lg">
-                      <img src={totpQr} alt="QR Code 2FA Bootstrap" className="w-40 h-40" />
+                    <div className="flex justify-center p-2 bg-white border border-slate-200 rounded-xl">
+                      <img src={totpQr} alt="QR Code 2FA" className="w-40 h-40" />
                     </div>
                   )}
-                  <div className="font-mono text-emerald-300 break-all">Chave: {totpSecret}</div>
+                  <div className="font-mono text-slate-700 break-all">{totpSecret}</div>
                   {totpPreview && (
-                    <div className="font-mono text-slate-400">
-                      Código actual de validação: <strong className="text-white">{totpPreview}</strong>
+                    <div className="font-mono text-slate-500">
+                      {t('Código actual:', 'Current code:')} <strong className="text-slate-900">{totpPreview}</strong>
                     </div>
                   )}
                   <input
@@ -432,27 +436,26 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                     maxLength={6}
                     value={totpCode}
                     onChange={(e) => setTotpCode(e.target.value)}
-                    placeholder="Introduza o código de 6 dígitos"
-                    aria-label="Código 2FA do Super Admin"
-                    className="w-full px-3 py-2 text-sm font-mono bg-slate-900 border border-slate-700 rounded-lg text-white"
+                    placeholder={t('6 números', '6 digits')}
+                    aria-label="Código 2FA"
+                    className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-xl"
                   />
                 </>
               )}
             </div>
-
             <button
               type="submit"
               disabled={loading || !totpSecret}
-              className="w-full py-2.5 px-4 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg"
+              className="w-full py-3 px-4 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-2xl cursor-pointer"
             >
-              {loading ? 'A inicializar...' : 'Concluir Bootstrap e Entrar'}
+              {loading ? t('A criar...', 'Creating...') : t('Criar e entrar', 'Create & sign in')}
             </button>
           </form>
         ) : (
           <form onSubmit={handleAdminLogin} className="space-y-4">
             <div>
-              <label htmlFor="adm-email" className="block text-xs font-medium text-slate-300 mb-1">
-                E-mail Administrativo
+              <label htmlFor="adm-email" className="block text-xs font-medium text-slate-700 mb-1.5">
+                {t('E-mail', 'Email')}
               </label>
               <input
                 id="adm-email"
@@ -460,12 +463,12 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white"
+                className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
             <div>
-              <label htmlFor="adm-pwd" className="block text-xs font-medium text-slate-300 mb-1">
-                Palavra-passe
+              <label htmlFor="adm-pwd" className="block text-xs font-medium text-slate-700 mb-1.5">
+                {t('Palavra-passe', 'Password')}
               </label>
               <input
                 id="adm-pwd"
@@ -473,15 +476,15 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-lg text-white"
+                className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
             {requires2fa && (
               <div className="space-y-2">
                 {!useRecoveryCode ? (
                   <div>
-                    <label htmlFor="adm-2fa" className="block text-xs font-medium text-slate-300 mb-1">
-                      Código 2FA (6 dígitos)
+                    <label htmlFor="adm-2fa" className="block text-xs font-medium text-slate-700 mb-1.5">
+                      {t('Código 2FA (6 números)', '2FA code (6 digits)')}
                     </label>
                     <input
                       id="adm-2fa"
@@ -492,13 +495,13 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                       value={totpCode}
                       onChange={(e) => setTotpCode(e.target.value)}
                       placeholder="000000"
-                      className="w-full px-3 py-2 text-sm font-mono tracking-widest bg-slate-950 border border-slate-700 rounded-lg text-white"
+                      className="w-full px-3.5 py-2.5 text-sm font-mono tracking-widest border border-slate-300 rounded-xl"
                     />
                   </div>
                 ) : (
                   <div>
-                    <label htmlFor="adm-recovery" className="block text-xs font-medium text-slate-300 mb-1">
-                      Código de recuperação 2FA
+                    <label htmlFor="adm-recovery" className="block text-xs font-medium text-slate-700 mb-1.5">
+                      {t('Código de recuperação', 'Recovery code')}
                     </label>
                     <input
                       id="adm-recovery"
@@ -507,7 +510,7 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                       value={recoveryCodeInput}
                       onChange={(e) => setRecoveryCodeInput(e.target.value)}
                       placeholder="XXXX-XXXX"
-                      className="w-full px-3 py-2 text-sm font-mono bg-slate-950 border border-slate-700 rounded-lg text-white"
+                      className="w-full px-3.5 py-2.5 text-sm font-mono border border-slate-300 rounded-xl"
                     />
                   </div>
                 )}
@@ -517,18 +520,20 @@ export const AdminLoginView: React.FC<AdminLoginProps> = ({
                     setUseRecoveryCode((v) => !v);
                     setError(null);
                   }}
-                  className="text-xs text-blue-400 hover:text-blue-300 underline cursor-pointer"
+                  className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer"
                 >
-                  {useRecoveryCode ? 'Usar código de 6 dígitos da app' : 'Usar código de recuperação'}
+                  {useRecoveryCode
+                    ? t('Usar código de 6 números', 'Use 6-digit app code')
+                    : t('Usar código de recuperação', 'Use recovery code')}
                 </button>
               </div>
             )}
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-2.5 px-4 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
+              className="w-full py-3 px-4 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-2xl cursor-pointer transition-colors"
             >
-              {loading ? 'A validar...' : 'Entrar na Consola Administrativa'}
+              {loading ? t('A entrar...', 'Signing in...') : t('Entrar no Painel Admin', 'Sign in to Admin')}
             </button>
           </form>
         )}
@@ -543,7 +548,18 @@ interface AdminDashboardProps {
   onBackToApp: () => void;
 }
 
-type AdminTab = 'overview' | 'users' | 'platform' | 'commercial' | 'audit' | 'settings' | 'staff' | 'communications' | 'content' | 'traffic' | 'support';
+type AdminTab =
+  | 'overview'
+  | 'users'
+  | 'platform'
+  | 'commercial'
+  | 'audit'
+  | 'settings'
+  | 'staff'
+  | 'communications'
+  | 'content'
+  | 'traffic'
+  | 'support';
 
 export const AdminConsole: React.FC<AdminDashboardProps> = ({
   admin,
@@ -617,7 +633,7 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
   const [newStaffName, setNewStaffName] = useState('');
   const [newStaffEmail, setNewStaffEmail] = useState('');
   const [newStaffPassword, setNewStaffPassword] = useState('');
-  const [newStaffRole, setNewStaffRole] = useState<'admin'|'manager'|'operator'|'support'|'developer'>('support');
+  const [newStaffRole, setNewStaffRole] = useState<'admin' | 'manager' | 'operator' | 'support' | 'developer'>('support');
   const [newStaffPermissions, setNewStaffPermissions] = useState<string[]>(['admin:read_overview']);
   const [messageTitle, setMessageTitle] = useState('');
   const [messageBody, setMessageBody] = useState('');
@@ -627,20 +643,17 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
   const [pageTitle, setPageTitle] = useState('');
   const [pageBody, setPageBody] = useState('');
 
-  // Inline / modal editor state (replaces window.prompt / window.confirm)
   const [editingStaff, setEditingStaff] = useState<{ id: string; fullName: string; permissions: string[] } | null>(null);
   const [editingComm, setEditingComm] = useState<{ id: string; title: string; message: string; actionUrl: string } | null>(null);
   const [replyingTicket, setReplyingTicket] = useState<{ id: string; subject: string; reply: string } | null>(null);
   const [retryJobsSummary, setRetryJobsSummary] = useState<{ pending: number; processing: number; done: number; deadLetter: number } | null>(null);
 
-  // Admin 2FA management state (Settings tab)
   const [adminMfaStatus, setAdminMfaStatus] = useState<{ twoFactorEnabled: boolean; recoveryCodesRemaining: number } | null>(null);
   const [adminRegenCode, setAdminRegenCode] = useState('');
   const [adminNewCodes, setAdminNewCodes] = useState<string[] | null>(null);
   const [adminSetupData, setAdminSetupData] = useState<{ secret: string; qrCodeDataUrl: string } | null>(null);
   const [adminSetupCode, setAdminSetupCode] = useState('');
 
-  // Commercial form state
   const [newPromoCode, setNewPromoCode] = useState('');
   const [newPromoDiscount, setNewPromoDiscount] = useState(15);
   const [newPlanName, setNewPlanName] = useState('');
@@ -656,18 +669,19 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
   const can = (permission: string): boolean => {
     if (admin.role === 'super_admin') return true;
     if (Array.isArray(admin.adminPermissions)) return admin.adminPermissions.includes(permission);
-    const defaults: Record<string,string[]> = {
-      admin: ['admin:read_overview','admin:read_users','admin:manage_users','admin:manage_roles','admin:read_platform','admin:suspend_integrations','admin:manage_billing','admin:manage_settings','admin:read_audit','admin:manage_staff','admin:manage_content','admin:manage_notifications','admin:read_traffic','admin:manage_platform_data','admin:manage_commercial','admin:manage_support'],
-      manager: ['admin:read_overview','admin:read_users','admin:manage_users','admin:read_platform','admin:suspend_integrations','admin:manage_billing','admin:read_audit','admin:manage_content','admin:manage_notifications','admin:read_traffic','admin:manage_support'],
-      operator: ['admin:read_overview','admin:read_users','admin:read_platform','admin:suspend_integrations','admin:manage_support'],
-      support: ['admin:read_overview','admin:read_users','admin:read_platform','admin:read_audit','admin:manage_support'],
-      developer: ['admin:read_overview','admin:read_platform'],
+    const defaults: Record<string, string[]> = {
+      admin: ['admin:read_overview', 'admin:read_users', 'admin:manage_users', 'admin:manage_roles', 'admin:read_platform', 'admin:suspend_integrations', 'admin:manage_billing', 'admin:manage_settings', 'admin:read_audit', 'admin:manage_staff', 'admin:manage_content', 'admin:manage_notifications', 'admin:read_traffic', 'admin:manage_platform_data', 'admin:manage_commercial', 'admin:manage_support'],
+      manager: ['admin:read_overview', 'admin:read_users', 'admin:manage_users', 'admin:read_platform', 'admin:suspend_integrations', 'admin:manage_billing', 'admin:read_audit', 'admin:manage_content', 'admin:manage_notifications', 'admin:read_traffic', 'admin:manage_support'],
+      operator: ['admin:read_overview', 'admin:read_users', 'admin:read_platform', 'admin:suspend_integrations', 'admin:manage_support'],
+      support: ['admin:read_overview', 'admin:read_users', 'admin:read_platform', 'admin:read_audit', 'admin:manage_support'],
+      developer: ['admin:read_overview', 'admin:read_platform'],
     };
     return (defaults[admin.role] || []).includes(permission);
   };
+
   const loadAll = async (q = userSearch) => {
     const safe = async (path: string): Promise<any> => { try { return await apiRequest<any>(path); } catch { return null; } };
-    const [ov,us,pl,au,st,mfa] = await Promise.all([
+    const [ov, us, pl, au, st, mfa] = await Promise.all([
       can('admin:read_overview') ? safe('/api/admin/overview') : Promise.resolve(null),
       can('admin:read_users') ? safe('/api/admin/users?q=' + encodeURIComponent(q)) : Promise.resolve(null),
       can('admin:read_platform') ? safe('/api/admin/platform') : Promise.resolve(null),
@@ -693,13 +707,13 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
 
   const handleStatusChange = (targetUser: UserPublic, nextStatus: AccountStatus) => {
     setConfirmAction({
-      title: `Confirmar alteração do estado de ${targetUser.email} para "${nextStatus}"?`,
+      title: t(`Mudar o estado de ${targetUser.email} para "${nextStatus}"?`, `Change status of ${targetUser.email} to "${nextStatus}"?`),
       run: async () => {
         await apiRequest(`/api/admin/users/${targetUser.id}/status`, {
           method: 'PATCH',
           body: { status: nextStatus },
         });
-        setNotice(`Estado de ${targetUser.email} actualizado para ${nextStatus}.`);
+        setNotice(t(`Estado de ${targetUser.email} actualizado.`, `Updated status for ${targetUser.email}.`));
         await loadAll();
       },
     });
@@ -707,13 +721,13 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
 
   const handleRoleChange = (targetUser: UserPublic, nextRole: RoleName) => {
     setConfirmAction({
-      title: `Confirmar alteração de permissão RBAC de ${targetUser.email} para "${nextRole}"?`,
+      title: t(`Mudar o papel de ${targetUser.email} para "${nextRole}"?`, `Change role of ${targetUser.email} to "${nextRole}"?`),
       run: async () => {
         await apiRequest(`/api/admin/users/${targetUser.id}/role`, {
           method: 'PATCH',
           body: { role: nextRole },
         });
-        setNotice(`Permissão RBAC de ${targetUser.email} actualizada para ${nextRole}.`);
+        setNotice(t(`Papel de ${targetUser.email} actualizado.`, `Updated role for ${targetUser.email}.`));
         await loadAll();
       },
     });
@@ -725,105 +739,158 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
     setError(null);
     try {
       await apiRequest('/api/admin/settings', { method: 'PATCH', body: settings });
-      setNotice('Configurações globais guardadas com auditoria.');
+      setNotice(t('Definições guardadas.', 'Settings saved.'));
       await loadAll();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Erro ao guardar configurações.');
+      setError(err instanceof ApiError ? err.message : t('Erro ao guardar definições.', 'Failed to save settings.'));
     }
   };
 
-  const navItems: Array<{ id: AdminTab; label: string; icon: React.ReactNode; permission: string }> = [
-    { id: 'overview', label: 'Visão Global', icon: <Activity className="w-4 h-4" />, permission: 'admin:read_overview' },
-    { id: 'users', label: 'Utilizadores & RBAC', icon: <Users className="w-4 h-4" />, permission: 'admin:read_users' },
-    { id: 'staff', label: 'Funcionários & Permissões', icon: <UserCog className="w-4 h-4" />, permission: 'admin:manage_staff' },
-    { id: 'platform', label: 'Plataforma & APIs', icon: <Globe className="w-4 h-4" />, permission: 'admin:read_platform' },
-    { id: 'communications', label: 'Notificações & Anúncios', icon: <Megaphone className="w-4 h-4" />, permission: 'admin:manage_notifications' },
-    { id: 'content', label: 'Conteúdos do Site', icon: <FileText className="w-4 h-4" />, permission: 'admin:manage_content' },
-    { id: 'traffic', label: 'Visitas & Tráfego', icon: <Eye className="w-4 h-4" />, permission: 'admin:read_traffic' },
-    { id: 'support', label: 'Apoio ao Cliente', icon: <MessageSquare className="w-4 h-4" />, permission: 'admin:manage_support' },
-    { id: 'commercial', label: 'Gestão Comercial', icon: <CreditCard className="w-4 h-4" />, permission: 'admin:manage_billing' },
-    { id: 'audit', label: 'Auditoria & Segurança', icon: <ShieldAlert className="w-4 h-4" />, permission: 'admin:read_audit' },
-    { id: 'settings', label: 'Configurações Gerais', icon: <Settings className="w-4 h-4" />, permission: 'admin:manage_settings' },
+  const navGroups: Array<{
+    title: string;
+    items: Array<{
+      id: AdminTab;
+      label: string;
+      icon: React.ComponentType<{ className?: string }>;
+      permission: string;
+      tileBg: string;
+      tileActive: string;
+    }>;
+  }> = [
+    {
+      title: t('Painel', 'Dashboard'),
+      items: [
+        { id: 'overview', label: t('Resumo', 'Summary'), icon: Activity, permission: 'admin:read_overview', tileBg: 'bg-blue-100 text-blue-600', tileActive: 'bg-blue-600 text-white' },
+        { id: 'users', label: t('Utilizadores', 'Users'), icon: Users, permission: 'admin:read_users', tileBg: 'bg-emerald-100 text-emerald-600', tileActive: 'bg-emerald-600 text-white' },
+        { id: 'staff', label: t('Equipa', 'Team'), icon: UserCog, permission: 'admin:manage_staff', tileBg: 'bg-violet-100 text-violet-600', tileActive: 'bg-violet-600 text-white' },
+      ],
+    },
+    {
+      title: t('Operação', 'Operations'),
+      items: [
+        { id: 'platform', label: t('Apps e APIs', 'Apps & APIs'), icon: Globe, permission: 'admin:read_platform', tileBg: 'bg-sky-100 text-sky-600', tileActive: 'bg-sky-600 text-white' },
+        { id: 'support', label: t('Suporte', 'Support'), icon: MessageSquare, permission: 'admin:manage_support', tileBg: 'bg-rose-100 text-rose-600', tileActive: 'bg-rose-500 text-white' },
+        { id: 'communications', label: t('Avisos', 'Announcements'), icon: Megaphone, permission: 'admin:manage_notifications', tileBg: 'bg-amber-100 text-amber-600', tileActive: 'bg-amber-500 text-white' },
+        { id: 'commercial', label: t('Planos', 'Plans'), icon: CreditCard, permission: 'admin:manage_billing', tileBg: 'bg-lime-100 text-lime-700', tileActive: 'bg-lime-600 text-white' },
+      ],
+    },
+    {
+      title: t('Sistema e Site', 'System & Site'),
+      items: [
+        { id: 'content', label: t('Páginas', 'Pages'), icon: FileText, permission: 'admin:manage_content', tileBg: 'bg-pink-100 text-pink-600', tileActive: 'bg-pink-600 text-white' },
+        { id: 'traffic', label: t('Visitas', 'Traffic'), icon: Eye, permission: 'admin:read_traffic', tileBg: 'bg-cyan-100 text-cyan-600', tileActive: 'bg-cyan-600 text-white' },
+        { id: 'audit', label: t('Segurança', 'Security'), icon: ShieldAlert, permission: 'admin:read_audit', tileBg: 'bg-orange-100 text-orange-600', tileActive: 'bg-orange-500 text-white' },
+        { id: 'settings', label: t('Definições', 'Settings'), icon: Settings, permission: 'admin:manage_settings', tileBg: 'bg-indigo-100 text-indigo-600', tileActive: 'bg-indigo-600 text-white' },
+      ],
+    },
   ];
 
-  const activeNav = navItems.find((item) => item.id === tab) ?? navItems[0];
+  const allNav = navGroups.flatMap((g) => g.items);
+  const activeNav = allNav.find((item) => item.id === tab) ?? allNav[0];
+  const ActiveIcon = activeNav.icon;
 
   const sidebarInner = (
-    <div className="flex flex-col h-full justify-between">
+    <div className="flex flex-col h-full justify-between bg-white">
       <div className="p-4 space-y-5 overflow-y-auto">
-        <div className="flex items-center justify-between px-2 pt-1">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img src="/icon.svg" alt="" className="w-8 h-8 rounded-lg shrink-0" />
+        <div className="flex items-center justify-between px-1">
+          <div className="flex items-center gap-3 min-w-0">
+            <img src="/icon.svg" alt="" className="w-11 h-11 rounded-2xl shrink-0 shadow-sm" />
             <div className="min-w-0">
-              <div className="font-display text-base font-bold text-white leading-tight truncate">ApiGrade</div>
-              <div className="text-[11px] text-slate-400 font-mono uppercase truncate">{admin.role}</div>
+              <div className="font-display text-xl font-bold text-slate-900 leading-none truncate">
+                ApiGrade
+              </div>
+              <div className="text-[11px] font-bold text-indigo-600 truncate mt-0.5">
+                {t('Admin fácil', 'Simple Admin')}
+              </div>
             </div>
           </div>
           <button
             type="button"
             onClick={() => setMobileNavOpen(false)}
             aria-label={t('Fechar menu', 'Close menu')}
-            className="lg:hidden p-1 text-slate-400 hover:text-white cursor-pointer"
+            className="lg:hidden p-2 text-slate-500 hover:text-slate-800 rounded-xl bg-slate-100 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
-        <nav className="space-y-1">
-          {navItems.filter((item) => can(item.permission)).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                setTab(item.id);
-                setMobileNavOpen(false);
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-xs font-semibold rounded-xl transition-colors text-left cursor-pointer ${
-                tab === item.id
-                  ? 'bg-[#1D4ED8] text-white shadow-sm'
-                  : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
-              }`}
-            >
-              {item.icon}
-              <span className="truncate">{item.label}</span>
-            </button>
-          ))}
+
+        <nav className="space-y-5">
+          {navGroups.map((group) => {
+            const visibleItems = group.items.filter((item) => can(item.permission));
+            if (visibleItems.length === 0) return null;
+            return (
+              <div key={group.title} className="space-y-1.5">
+                <div className="px-3 text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
+                  {group.title}
+                </div>
+                <div className="space-y-1">
+                  {visibleItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = tab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setTab(item.id);
+                          setMobileNavOpen(false);
+                        }}
+                        className={`w-full flex items-center gap-3 px-3 py-2 text-sm font-bold rounded-2xl transition-all text-left cursor-pointer whitespace-nowrap border-2 ${
+                          active
+                            ? 'bg-blue-50 border-blue-300 border-b-[4px] text-blue-900'
+                            : 'border-transparent text-slate-700 hover:bg-slate-50 hover:border-slate-200'
+                        }`}
+                      >
+                        <span className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${active ? item.tileActive : item.tileBg}`}>
+                          <Icon className="w-4 h-4" />
+                        </span>
+                        <span className="truncate font-display">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
         </nav>
       </div>
 
-      <div className="p-4 border-t border-slate-800 space-y-2 text-xs bg-slate-950/40">
-        <div className="px-2 text-slate-400 truncate font-medium">{admin.email}</div>
+      <div className="p-4 border-t-2 border-slate-100 space-y-2 text-xs">
+        <div className="px-3 py-2 bg-slate-50 rounded-2xl font-bold text-slate-600 truncate border-2 border-slate-100">{admin.email}</div>
         <button
           type="button"
           onClick={onBackToApp}
-          className="w-full px-3 py-2 text-left text-slate-200 hover:text-white hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+          className="w-full px-3.5 py-2.5 text-left text-sm font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border-2 border-blue-200 rounded-2xl transition-colors cursor-pointer"
         >
-          {t('Ir para Área de Cliente', 'Go to User Workspace')}
+          {t('Abrir Área de Cliente', 'Open User Workspace')}
         </button>
         <button
           type="button"
           onClick={onLogout}
-          className="w-full px-3 py-2 text-left text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 rounded-xl flex items-center gap-2 transition-colors cursor-pointer"
+          className="w-full px-3.5 py-2.5 text-left text-sm font-bold text-slate-600 hover:text-rose-700 hover:bg-rose-50 rounded-2xl flex items-center gap-2 transition-colors cursor-pointer"
         >
-          <LogOut className="w-3.5 h-3.5" />
-          <span>{t('Terminar Sessão Admin', 'Sign Out Admin')}</span>
+          <LogOut className="w-4 h-4" />
+          <span>{t('Sair do Admin', 'Sign out Admin')}</span>
         </button>
       </div>
     </div>
   );
 
   return (
-    <div className="min-h-screen bg-[#F5F7FB] flex">
-      {/* Desktop Admin Sidebar */}
-      <aside className="hidden lg:block w-[264px] bg-[#0F172A] text-slate-200 shrink-0 sticky top-0 h-screen border-r border-slate-800">
+    <div className="min-h-screen flex">
+      {/* Desktop Bright Sidebar */}
+      <aside className="hidden lg:block w-[268px] shrink-0 sticky top-0 h-screen border-r-2 border-blue-100 bg-white shadow-[4px_0_24px_rgba(30,64,175,0.04)]">
         {sidebarInner}
       </aside>
 
-      {/* Mobile Admin Drawer */}
+      {/* Mobile Drawer */}
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-[272px] bg-[#0F172A] text-slate-200 h-full shadow-2xl">{sidebarInner}</div>
+          <div className="w-[280px] h-full shadow-2xl bg-white border-r-2 border-blue-100">
+            {sidebarInner}
+          </div>
           <div
-            className="flex-1 bg-slate-900/50 backdrop-blur-[1px]"
+            className="flex-1 bg-slate-900/40 backdrop-blur-[1px]"
             onClick={() => setMobileNavOpen(false)}
             aria-hidden="true"
           />
@@ -832,30 +899,25 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
 
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200/90 px-4 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
+        <header className="h-[72px] bg-white/90 backdrop-blur-md border-b-2 border-blue-100 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
               aria-label={t('Abrir menu admin', 'Open admin menu')}
-              className="lg:hidden p-2 text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+              className="lg:hidden p-2.5 text-slate-700 bg-blue-50 border-2 border-blue-100 rounded-2xl cursor-pointer"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
-              {activeNav.icon}
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold text-slate-900 truncate leading-tight">
-                {activeNav.label}
-              </div>
-              <div className="text-[11px] text-slate-500 truncate hidden sm:block">
-                {t('Consola Administrativa · Acesso restrito', 'Admin Console · Restricted access')}
-              </div>
-            </div>
+            <span className={`hidden sm:flex w-10 h-10 rounded-2xl items-center justify-center shrink-0 ${activeNav.tileBg}`}>
+              <ActiveIcon className="w-5 h-5" />
+            </span>
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 truncate whitespace-nowrap">
+              {activeNav.label}
+            </h1>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
               disabled={refreshing}
@@ -863,994 +925,1045 @@ export const AdminConsole: React.FC<AdminDashboardProps> = ({
                 setRefreshing(true);
                 void loadAll().finally(() => setRefreshing(false));
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-60 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+              aria-label={t('Actualizar', 'Refresh')}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl border-2 border-slate-200 border-b-[4px] bg-white text-slate-700 hover:bg-blue-50 hover:border-blue-300 disabled:opacity-60 text-sm font-bold transition-all cursor-pointer whitespace-nowrap"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">{refreshing ? t('A actualizar...', 'Refreshing...') : t('Actualizar', 'Refresh')}</span>
             </button>
             <LanguageSwitcher compact />
           </div>
         </header>
 
-        {/* Main Admin Content */}
-        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-[1360px] w-full mx-auto space-y-6">
-        {error && (
-          <div role="alert" className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800">
-            {error}
-          </div>
-        )}
-        {notice && (
-          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900">
-            {notice}
-          </div>
-        )}
-
-        {tab === 'staff' && can('admin:manage_staff') && (
-          <div className="space-y-5">
-            <h1 className="font-display text-2xl font-bold text-slate-900">Funcionários e permissões personalizadas</h1>
-            <form onSubmit={async (e) => { e.preventDefault(); setError(null); try { await apiRequest('/api/admin/staff',{method:'POST',body:{fullName:newStaffName,email:newStaffEmail,password:newStaffPassword,role:newStaffRole,permissions:newStaffPermissions}}); setNewStaffName('');setNewStaffEmail('');setNewStaffPassword('');setNotice('Funcionário criado.');await loadAll(); } catch (err) { setError(err instanceof ApiError ? err.message : 'Erro ao criar funcionário.'); } }} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-              <h2 className="font-semibold text-sm">Adicionar funcionário</h2>
-              <div className="grid md:grid-cols-3 gap-3"><input required value={newStaffName} onChange={e=>setNewStaffName(e.target.value)} placeholder="Nome completo" className="border rounded-lg p-2 text-sm"/><input required type="email" value={newStaffEmail} onChange={e=>setNewStaffEmail(e.target.value)} placeholder="E-mail" className="border rounded-lg p-2 text-sm"/><input required type="password" value={newStaffPassword} onChange={e=>setNewStaffPassword(e.target.value)} placeholder="Palavra-passe inicial forte" className="border rounded-lg p-2 text-sm"/></div>
-              <select value={newStaffRole} onChange={e=>setNewStaffRole(e.target.value as 'admin'|'manager'|'operator'|'support'|'developer')} className="border rounded-lg p-2 text-sm"><option value="support">Suporte</option><option value="operator">Operador</option><option value="manager">Gestor</option><option value="developer">Programador</option><option value="admin">Administrador</option></select>
-              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">{staffPermissions.map(p=><label key={p} className="flex gap-2 items-center"><input type="checkbox" checked={newStaffPermissions.includes(p)} onChange={e=>setNewStaffPermissions(v=>e.target.checked?[...v,p]:v.filter(x=>x!==p))}/>{p}</label>)}</div>
-              <button className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs">Criar funcionário</button>
-            </form>
-            <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto"><table className="w-full text-xs"><thead><tr className="bg-slate-50 text-left"><th className="p-3">Funcionário</th><th className="p-3">Função</th><th className="p-3">Permissões</th><th className="p-3">Estado</th><th className="p-3">Acção</th></tr></thead><tbody>{staff.map(x=><tr key={x.id} className="border-t"><td className="p-3">{x.fullName}<div className="text-slate-500">{x.email}</div></td><td className="p-3">{x.role}</td><td className="p-3">{(x.adminPermissions||[]).join(', ')||'Sem permissões'}</td><td className="p-3">{x.status}</td><td className="p-3"><button type="button" onClick={async()=>{const status=x.status==='active'?'suspended':'active';await apiRequest('/api/admin/staff/'+x.id+'/status',{method:'PATCH',body:{status}});await loadAll();}} className="underline cursor-pointer">{x.status==='active'?'Suspender':'Reactivar'}</button><button type="button" onClick={()=>setEditingStaff({id:x.id,fullName:x.fullName,permissions:[...(x.adminPermissions||[])]})} className="ml-2 underline cursor-pointer">Editar permissões</button><button type="button" onClick={()=>setConfirmAction({title:`Bloquear o funcionário ${x.email}?`,run:async()=>{await apiRequest('/api/admin/staff/'+x.id+'/status',{method:'PATCH',body:{status:'blocked'}});setNotice('Funcionário bloqueado.');await loadAll();}})} className="ml-2 text-amber-700 underline cursor-pointer">Bloquear</button><button type="button" onClick={()=>setConfirmAction({title:`Remover o funcionário ${x.email}? A sessão será revogada imediatamente.`,run:async()=>{await apiRequest('/api/admin/staff/'+x.id+'/status',{method:'PATCH',body:{status:'deleted'}});setNotice('Funcionário removido.');await loadAll();}})} className="ml-2 text-red-700 underline cursor-pointer">Eliminar</button></td></tr>)}</tbody></table></div>
-          </div>
-        )}
-
-        {tab === 'communications' && can('admin:manage_notifications') && (
-          <div className="space-y-5"><h1 className="font-display text-2xl font-bold text-slate-900">Notificações, popups, anúncios e CTA</h1>
-            <form onSubmit={async e=>{e.preventDefault();setError(null);try{await apiRequest('/api/admin/communications',{method:'POST',body:{title:messageTitle,message:messageBody,actionUrl:messageActionUrl,kind:messageKind,audience:'all',active:true}});setMessageTitle('');setMessageBody('');setMessageActionUrl('');setNotice('Comunicação publicada.');await loadAll();}catch(err){setError(err instanceof ApiError?err.message:'Erro ao publicar comunicação.');}}} className="bg-white border rounded-xl p-5 space-y-3">
-              <input required value={messageTitle} onChange={e=>setMessageTitle(e.target.value)} placeholder="Título" className="w-full border rounded-lg p-2 text-sm"/><textarea required value={messageBody} onChange={e=>setMessageBody(e.target.value)} placeholder="Mensagem, anúncio ou chamada para acção" className="w-full border rounded-lg p-2 text-sm min-h-28"/><input value={messageActionUrl} onChange={e=>setMessageActionUrl(e.target.value)} placeholder="URL do botão CTA (opcional)" className="w-full border rounded-lg p-2 text-sm"/><select value={messageKind} onChange={e=>setMessageKind(e.target.value)} className="border rounded-lg p-2 text-sm"><option value="announcement">Anúncio</option><option value="notification">Notificação</option><option value="popup">Popup</option><option value="advertisement">Publicidade</option><option value="cta">CTA</option></select><button className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs">Publicar</button>
-            </form><div className="space-y-2">{communications.map(n=><div key={n.id} className="bg-white border rounded-xl p-4 flex justify-between gap-4"><div><b>{n.title}</b><p className="text-sm text-slate-600">{n.message}</p><small>{n.kind} · {n.audience} · {n.active?'Activa':'Inactiva'}</small></div><div className="flex gap-2 items-start"><button type="button" onClick={()=>setEditingComm({id:n.id,title:n.title,message:n.message,actionUrl:n.actionUrl||''})} className="text-xs underline cursor-pointer">Editar</button><button type="button" onClick={async()=>{await apiRequest('/api/admin/communications/'+n.id,{method:'PATCH',body:{active:!n.active}});await loadAll();}} className="text-xs underline cursor-pointer">{n.active?'Desactivar':'Activar'}</button><button type="button" onClick={()=>setConfirmAction({title:`Eliminar a comunicação "${n.title}"?`,run:async()=>{await apiRequest('/api/admin/communications/'+n.id,{method:'DELETE'});await loadAll();}})} aria-label="Eliminar" className="cursor-pointer"><Trash2 className="w-4 h-4"/></button></div></div>)}</div>
-          </div>
-        )}
-
-        {tab === 'content' && can('admin:manage_content') && (
-          <div className="space-y-5"><h1 className="font-display text-2xl font-bold text-slate-900">Gestão de conteúdos e textos das páginas</h1>
-            <form onSubmit={async e=>{e.preventDefault();await apiRequest('/api/admin/content-pages',{method:'POST',body:{path:pagePath,title:pageTitle,body:pageBody,published:true}});setNotice('Página guardada.');await loadAll();}} className="bg-white border rounded-xl p-5 space-y-3"><input required value={pagePath} onChange={e=>setPagePath(e.target.value)} placeholder="/sobre" className="w-full border rounded-lg p-2 text-sm"/><input required value={pageTitle} onChange={e=>setPageTitle(e.target.value)} placeholder="Título da página" className="w-full border rounded-lg p-2 text-sm"/><textarea value={pageBody} onChange={e=>setPageBody(e.target.value)} placeholder="Conteúdo da página" className="w-full border rounded-lg p-2 text-sm min-h-40"/><button className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs">Guardar / Publicar</button></form>
-            <div className="bg-white border rounded-xl divide-y">{contentPages.map(p=><div key={p.id} className="p-3 flex justify-between"><div><b>{p.title}</b><div className="text-xs text-slate-500">{p.path} · {p.published?'Publicada':'Rascunho'}</div></div><div><button type="button" onClick={()=>{setPagePath(p.path);setPageTitle(p.title);setPageBody(p.body);}} className="text-xs underline mr-3 cursor-pointer">Editar</button><button type="button" onClick={async()=>{await apiRequest('/api/admin/content-pages/'+p.id,{method:'PATCH',body:{published:!p.published}});await loadAll();}} className="text-xs underline cursor-pointer">{p.published?'Despublicar':'Publicar'}</button></div></div>)}</div>
-          </div>
-        )}
-
-        {tab === 'traffic' && can('admin:read_traffic') && traffic && (
-          <div className="space-y-5"><h1 className="font-display text-2xl font-bold text-slate-900">Visitas e tráfego do sistema</h1><div className="grid sm:grid-cols-2 gap-4"><div className="bg-white border rounded-xl p-5"><div className="text-xs text-slate-500">Visualizações registadas</div><div className="text-3xl font-semibold">{traffic.totalViews}</div></div><div className="bg-white border rounded-xl p-5"><div className="text-xs text-slate-500">Visitantes únicos aproximados</div><div className="text-3xl font-semibold">{traffic.uniqueVisitors}</div></div></div><div className="bg-white border rounded-xl p-5"><h2 className="font-semibold mb-3">Páginas mais visitadas</h2>{traffic.byPath.map((x:any)=><div key={x.path} className="flex justify-between border-b py-2 text-sm"><span>{x.path}</span><b>{x.count}</b></div>)}</div></div>
-        )}
-        {tab === 'support' && can('admin:manage_support') && (
-          <div className="space-y-5">
-            <h1 className="font-display text-2xl font-bold text-slate-900">Tickets de suporte</h1>
-            <div className="space-y-3">{supportTickets.map(ticket=><div key={ticket.id} className="bg-white border rounded-xl p-4 space-y-2"><div className="flex justify-between gap-3"><div><b>{ticket.subject}</b><div className="text-xs text-slate-500">{ticket.ownerEmail} · {ticket.category}</div></div><span className="text-xs">{ticket.status}</span></div><p className="text-sm text-slate-700 whitespace-pre-wrap">{ticket.message}</p>{ticket.adminReply && <p className="text-xs text-blue-800 bg-blue-50 p-2 rounded">Resposta: {ticket.adminReply}</p>}<div className="flex flex-wrap gap-2"><button type="button" onClick={()=>setReplyingTicket({id:ticket.id,subject:ticket.subject,reply:ticket.adminReply||''})} className="text-xs underline cursor-pointer">Responder</button><button type="button" onClick={async()=>{await apiRequest('/api/admin/support-tickets/'+ticket.id,{method:'PATCH',body:{status:'resolved'}});await loadAll();}} className="text-xs underline cursor-pointer">Marcar resolvido</button></div></div>)}</div>
-          </div>
-        )}
-
-        {/* TAB: OVERVIEW */}
-        {tab === 'overview' && overview && (
-          <div className="space-y-6">
-            <div>
-              <h1 className="font-display text-2xl font-bold text-slate-900">Visão Global da Plataforma</h1>
-              <p className="text-sm text-slate-600">
-                Monitorização operacional sem exposição de palavras-passe ou credenciais originais de clientes.
-              </p>
+        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto space-y-6">
+          {error && (
+            <div role="alert" className="p-4 bg-rose-50 border-2 border-rose-200 rounded-2xl text-sm font-bold text-rose-800">
+              {error}
             </div>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                <div className="text-xs text-slate-500">Utilizadores Registados</div>
-                <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">{overview.stats.totalUsers}</div>
-                <div className="text-xs text-slate-500">{overview.stats.activeUsers} activos</div>
-              </div>
-              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                <div className="text-xs text-slate-500">APIs Principais / Secundárias</div>
-                <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
-                  {overview.stats.totalPrimaryApis} / {overview.stats.totalSecondaryApis}
-                </div>
-                <div className="text-xs text-slate-500">{overview.stats.totalWebhooks} Webhooks</div>
-              </div>
-              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                <div className="text-xs text-slate-500">Entregas / DLQ</div>
-                <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
-                  {overview.stats.totalDeliveries} / {overview.stats.deadLetters}
-                </div>
-                <div className="text-xs text-slate-500">{overview.stats.totalRequests} pedidos HTTP</div>
-              </div>
-              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                <div className="text-xs text-slate-500">Receita Facturada</div>
-                <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-emerald-700">
-                  €{(overview.stats.totalRevenueEur || 0).toFixed(2)}
-                </div>
-                <div className="text-xs text-slate-500">{overview.stats.openSupportTickets} tickets abertos</div>
-              </div>
+          )}
+          {notice && (
+            <div className="p-4 bg-emerald-50 border-2 border-emerald-200 rounded-2xl text-sm font-bold text-emerald-900">
+              {notice}
             </div>
+          )}
 
-            {overview.breakdown && (
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-semibold text-slate-900">
-                      Medição Real Separada (sem misturar tentativas nem dados fictícios)
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      Cada categoria é medida de forma independente para estatísticas exactas e facturação justa.
-                    </p>
+          {/* TAB: OVERVIEW */}
+          {tab === 'overview' && overview && (
+            <div className="space-y-7">
+              <section className="rounded-3xl bg-gradient-to-r from-[#2563EB] via-[#4F46E5] to-[#7C3AED] text-white p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6 border-b-[6px] border-[#1E3A8A]/40 shadow-lg">
+                <div className="space-y-2 max-w-xl">
+                  <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight !text-white">
+                    {t('Olá Admin! Tudo sob controlo.', 'Hi Admin! Everything is clear.')}
+                  </h2>
+                  <p className="text-sm sm:text-base text-blue-100 leading-relaxed font-semibold">
+                    {t(
+                      'Veja quem está a usar o ApiGrade, se está tudo a funcionar e o que precisa de ajuda.',
+                      'See who is using ApiGrade, whether everything is healthy, and who needs help.'
+                    )}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-3 shrink-0">
+                  {can('admin:read_users') && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('users')}
+                      className="kid-btn-white !border-white/70 text-blue-800 whitespace-nowrap"
+                    >
+                      <Users className="w-4 h-4" />
+                      <span>{t('Ver utilizadores', 'View users')}</span>
+                    </button>
+                  )}
+                  {can('admin:manage_support') && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('support')}
+                      className="kid-btn-green whitespace-nowrap"
+                    >
+                      <MessageSquare className="w-4 h-4" />
+                      <span>{t('Abrir suporte', 'Open support')}</span>
+                    </button>
+                  )}
+                </div>
+              </section>
+
+              {/* 4 Big Colorful KPI Tiles */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="kid-card p-5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">{t('Utilizadores', 'Users')}</span>
+                    <span className="w-9 h-9 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center"><Users className="w-5 h-5" /></span>
+                  </div>
+                  <div className="font-display text-3xl sm:text-4xl font-bold tabular-nums text-slate-900">
+                    {overview.stats.totalUsers}
+                  </div>
+                  <div className="text-xs font-bold text-blue-600">{overview.stats.activeUsers} {t('activos', 'active')}</div>
+                </div>
+                <div className="kid-card p-5 space-y-2 !border-sky-200">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">{t('Apps e APIs', 'Apps & APIs')}</span>
+                    <span className="w-9 h-9 rounded-xl bg-sky-100 text-sky-600 flex items-center justify-center"><Globe className="w-5 h-5" /></span>
+                  </div>
+                  <div className="font-display text-3xl sm:text-4xl font-bold tabular-nums text-slate-900">
+                    {overview.stats.totalPrimaryApis}
+                  </div>
+                  <div className="text-xs font-bold text-sky-700">
+                    {overview.stats.totalSecondaryApis} {t('cópias', 'copies')} · {overview.stats.totalWebhooks} {t('avisos', 'alerts')}
                   </div>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
-                  <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                    <div className="font-semibold text-slate-700">Contas & Equipa</div>
-                    <div className="font-mono text-slate-900">Clientes: <strong>{overview.breakdown.users.customers}</strong></div>
-                    <div className="font-mono text-slate-700">Funcionários: {overview.breakdown.users.staff}</div>
-                    <div className="font-mono text-emerald-700">Super Admins: {overview.breakdown.users.superAdmins}</div>
-                    <div className="font-mono text-sky-700">Online (15m): {overview.breakdown.users.onlineLast15m}</div>
+                <div className="kid-card p-5 space-y-2 !border-violet-200">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">{t('Entregas', 'Deliveries')}</span>
+                    <span className="w-9 h-9 rounded-xl bg-violet-100 text-violet-600 flex items-center justify-center"><Activity className="w-5 h-5" /></span>
                   </div>
-                  <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                    <div className="font-semibold text-slate-700">Empresas / Org.</div>
-                    <div className="font-mono text-xl font-semibold text-slate-900">{overview.breakdown.companies.totalOrganizations}</div>
-                    <div className="text-[11px] text-slate-500">Contas empresariais reais registadas</div>
+                  <div className="font-display text-3xl sm:text-4xl font-bold tabular-nums text-slate-900">
+                    {overview.stats.totalDeliveries}
                   </div>
-                  <div className="p-3.5 rounded-lg bg-sky-50/70 border border-sky-200 space-y-1">
-                    <div className="font-semibold text-sky-900">Eventos Recebidos</div>
-                    <div className="font-mono text-sky-950">Total: <strong>{overview.breakdown.events.receivedTotal}</strong></div>
-                    <div className="font-mono text-emerald-700">Aceites: {overview.breakdown.events.receivedAccepted}</div>
-                    <div className="font-mono text-amber-700">Duplicados: {overview.breakdown.events.receivedDeduplicated}</div>
-                    <div className="font-mono text-red-700">Rejeitados: {overview.breakdown.events.receivedRejected}</div>
+                  <div className={`text-xs font-bold ${overview.stats.deadLetters > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                    {overview.stats.deadLetters} {t('com erro', 'failed')}
                   </div>
-                  <div className="p-3.5 rounded-lg bg-violet-50/70 border border-violet-200 space-y-1">
-                    <div className="font-semibold text-violet-900">Entregas vs Retries</div>
-                    <div className="font-mono text-violet-950">Únicas: <strong>{overview.breakdown.deliveries.uniqueDeliveries}</strong></div>
-                    <div className="font-mono text-emerald-700">Entregues: {overview.breakdown.deliveries.deliveredOk}</div>
-                    <div className="font-mono text-amber-700">Repetições (Retries): {overview.breakdown.deliveries.retryAttemptsTotal}</div>
-                    <div className="font-mono text-red-700">Dead Letter: {overview.breakdown.deliveries.deadLetters}</div>
+                </div>
+                <div className="kid-card p-5 space-y-2 !border-emerald-200">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">{t('Receita', 'Revenue')}</span>
+                    <span className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-600 flex items-center justify-center"><CreditCard className="w-5 h-5" /></span>
                   </div>
-                  <div className="p-3.5 rounded-lg bg-emerald-50/70 border border-emerald-200 space-y-1">
-                    <div className="font-semibold text-emerald-900">APIs & Webhooks</div>
-                    <div className="font-mono text-emerald-950">ApiGrade: <strong>{overview.breakdown.apis.primaryManaged}</strong></div>
-                    <div className="font-mono text-violet-800">Externas: {overview.breakdown.apis.primaryExternal}</div>
-                    <div className="font-mono text-slate-700">Cópias Sec.: {overview.breakdown.apis.secondaryCopies}</div>
-                    <div className="font-mono text-slate-700">WH Princ./Var.: {overview.breakdown.apis.webhooksPrincipal}/{overview.breakdown.apis.webhooksVariants}</div>
+                  <div className="font-display text-3xl sm:text-4xl font-bold tabular-nums text-emerald-700">
+                    €{(overview.stats.totalRevenueEur || 0).toFixed(0)}
+                  </div>
+                  <div className="text-xs font-bold text-slate-600">
+                    {overview.stats.openSupportTickets} {t('pedidos abertos', 'open tickets')}
                   </div>
                 </div>
               </div>
-            )}
 
-            {healthStatus && (
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-                <div className="text-sm font-semibold text-slate-900">
-                  {t('Estado Real da Infraestrutura', 'Live Infrastructure Readiness')}
-                </div>
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-                  <div>
-                    <div className="text-slate-500">{t('Base de Dados', 'Database')}</div>
-                    <div className={`mt-1 font-mono font-semibold ${healthStatus.database?.reachable ? 'text-emerald-700' : 'text-red-700'}`}>
-                      {healthStatus.persistence} ({healthStatus.database?.latencyMs ?? 0}ms)
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-slate-500">{t('Tabelas / Snapshot', 'Tables / Snapshot')}</div>
-                    <div className="mt-1 font-mono font-semibold text-slate-900 tabular-nums">
-                      {healthStatus.schemaTables
-                        ? `${healthStatus.schemaTables.present}/${healthStatus.schemaTables.required}`
-                        : '—'}{' '}
-                      · v{healthStatus.snapshotVersion ?? 0}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-slate-500">{t('Encriptação AES-256', 'AES-256 Encryption')}</div>
-                    <div className={`mt-1 font-mono font-semibold ${healthStatus.encryptionConfigured ? 'text-emerald-700' : 'text-amber-700'}`}>
-                      {healthStatus.encryptionConfigured ? t('Configurada', 'Configured') : t('Temporária', 'Ephemeral')}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-slate-500">Better Auth</div>
-                    <div className={`mt-1 font-mono font-semibold ${healthStatus.betterAuthConfigured ? 'text-emerald-700' : 'text-slate-600'}`}>
-                      {healthStatus.betterAuthConfigured ? t('Activo', 'Active') : t('Opcional / Inactivo', 'Optional / Off')}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-200 text-sm font-semibold text-slate-900">
-                Alertas de Acessos Falhados / Suspeitos
-              </div>
-              {overview.suspiciousLogins.length === 0 ? (
-                <div className="p-6 text-xs text-slate-500">Sem tentativas de autenticação suspeitas registadas.</div>
-              ) : (
-                <div className="divide-y divide-slate-100 text-xs">
-                  {overview.suspiciousLogins.map((att) => (
-                    <div key={att.id} className="px-5 py-2.5 flex items-center justify-between gap-4">
-                      <div>
-                        <span className="font-mono text-slate-900">{att.email}</span>
-                        <span className="text-slate-400 mx-2">·</span>
-                        <span className="text-red-700">{att.reason}</span>
-                      </div>
-                      <div className="font-mono text-slate-500">
-                        {att.ipAddress} · {formatDateTime(att.createdAt)}
+              {/* System Health Strip */}
+              {healthStatus && (
+                <section className="kid-card p-6 space-y-4">
+                  <h3 className="text-lg font-bold text-slate-900">
+                    {t('Saúde do Sistema', 'System Health')}
+                  </h3>
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
+                    <div className={`rounded-2xl p-4 border-2 ${healthStatus.database?.reachable ? 'bg-emerald-50 border-emerald-200' : 'bg-rose-50 border-rose-200'}`}>
+                      <div className="text-xs font-bold text-slate-600">{t('Base de Dados', 'Database')}</div>
+                      <div className={`mt-1 font-display text-lg font-bold tabular-nums ${healthStatus.database?.reachable ? 'text-emerald-700' : 'text-rose-700'}`}>
+                        {healthStatus.database?.reachable ? t('OK', 'OK') : t('Erro', 'Error')} · {healthStatus.database?.latencyMs ?? 0}ms
                       </div>
                     </div>
-                  ))}
-                </div>
+                    <div className={`rounded-2xl p-4 border-2 ${healthStatus.encryptionConfigured ? 'bg-blue-50 border-blue-200' : 'bg-amber-50 border-amber-200'}`}>
+                      <div className="text-xs font-bold text-slate-600">{t('Encriptação', 'Encryption')}</div>
+                      <div className={`mt-1 font-display text-lg font-bold ${healthStatus.encryptionConfigured ? 'text-blue-700' : 'text-amber-700'}`}>
+                        {healthStatus.encryptionConfigured ? t('Configurada', 'Configured') : t('Temporária', 'Temporary')}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl p-4 border-2 bg-violet-50 border-violet-200">
+                      <div className="text-xs font-bold text-slate-600">{t('Tabelas prontas', 'Ready tables')}</div>
+                      <div className="mt-1 font-display text-lg font-bold text-violet-800 tabular-nums">
+                        {healthStatus.schemaTables ? `${healthStatus.schemaTables.present}/${healthStatus.schemaTables.required}` : '—'}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl p-4 border-2 bg-sky-50 border-sky-200">
+                      <div className="text-xs font-bold text-slate-600">{t('Login externo', 'External login')}</div>
+                      <div className={`mt-1 font-display text-lg font-bold ${healthStatus.betterAuthConfigured ? 'text-emerald-700' : 'text-sky-800'}`}>
+                        {healthStatus.betterAuthConfigured ? t('Activo', 'Active') : t('Opcional', 'Optional')}
+                      </div>
+                    </div>
+                  </div>
+                </section>
               )}
-            </div>
-          </div>
-        )}
 
-        {/* TAB: USERS */}
-        {tab === 'users' && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h1 className="font-display text-2xl font-bold text-slate-900">Gestão de Utilizadores & RBAC</h1>
-              <div className="flex gap-2">
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="search"
-                    value={userSearch}
-                    onChange={(e) => setUserSearch(e.target.value)}
-                    placeholder="Pesquisar nome, e-mail ou ID..."
-                    aria-label="Pesquisar utilizadores"
-                    className="pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => loadAll(userSearch)}
-                  className="px-3 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg"
-                >
-                  Pesquisar
-                </button>
-              </div>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                    <th className="py-3 px-4">Utilizador</th>
-                    <th className="py-3 px-4">Perfil RBAC</th>
-                    <th className="py-3 px-4">Estado</th>
-                    <th className="py-3 px-4">Utilização</th>
-                    <th className="py-3 px-4">Último Acesso</th>
-                    <th className="py-3 px-4 text-right">Controlo</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {users.map((u) => (
-                    <tr key={u.id}>
-                      <td className="py-3 px-4">
-                        <div className="font-medium text-slate-900">{u.fullName}</div>
-                        <div className="text-slate-500 font-mono">{u.email} · {u.id}</div>
-                      </td>
-                      <td className="py-3 px-4">
-                        {(admin.role === 'super_admin' || can('admin:manage_roles')) && u.id !== admin.id && (admin.role === 'super_admin' || u.role !== 'super_admin') ? (
-                          <select
-                            aria-label={`Alterar função de ${u.email}`}
-                            value={u.role}
-                            onChange={(e) => handleRoleChange(u, e.target.value as RoleName)}
-                            className="px-2 py-1 bg-white border border-slate-300 rounded font-mono text-xs"
-                          >
-                            {(['super_admin', 'admin', 'manager', 'operator', 'support', 'developer', 'user', 'read_only'] as const).filter((r) => admin.role === 'super_admin' || r !== 'super_admin').map(
-                              (r) => (
-                                <option key={r} value={r}>
-                                  {r}
-                                </option>
-                              )
-                            )}
-                          </select>
-                        ) : (
-                          <span className="font-mono text-slate-700">{u.role}</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 font-medium">
-                        <span
-                          className={
-                            u.status === 'active'
-                              ? 'text-emerald-700'
-                              : u.status === 'pending'
-                              ? 'text-amber-700'
-                              : 'text-red-700'
-                          }
-                        >
-                          {u.status}
+              {/* Quick Admin Shortcuts */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {[
+                  { id: 'users' as AdminTab, perm: 'admin:read_users', title: t('Utilizadores', 'Users'), desc: t('Activar, suspender ou mudar papéis', 'Activate, suspend, or change roles'), icon: Users, tile: 'bg-emerald-100 text-emerald-600', border: 'border-emerald-200 hover:border-emerald-400' },
+                  { id: 'platform' as AdminTab, perm: 'admin:read_platform', title: t('Apps e APIs', 'Apps & APIs'), desc: t('Pausar ou apagar ligações', 'Pause or delete connections'), icon: Globe, tile: 'bg-sky-100 text-sky-600', border: 'border-sky-200 hover:border-sky-400' },
+                  { id: 'support' as AdminTab, perm: 'admin:manage_support', title: t('Suporte', 'Support'), desc: t('Responder a pedidos de ajuda', 'Reply to help tickets'), icon: MessageSquare, tile: 'bg-rose-100 text-rose-600', border: 'border-rose-200 hover:border-rose-400' },
+                  { id: 'audit' as AdminTab, perm: 'admin:read_audit', title: t('Segurança', 'Security'), desc: t('Ver histórico de acções', 'Inspect action history'), icon: ShieldAlert, tile: 'bg-amber-100 text-amber-600', border: 'border-amber-200 hover:border-amber-400' },
+                ]
+                  .filter((c) => can(c.perm))
+                  .map((card) => {
+                    const Icon = card.icon;
+                    return (
+                      <button
+                        key={card.id}
+                        type="button"
+                        onClick={() => setTab(card.id)}
+                        className={`group text-left bg-white border-2 border-b-[5px] ${card.border} rounded-3xl p-5 space-y-3 transition-all hover:-translate-y-0.5 cursor-pointer`}
+                      >
+                        <span className={`w-12 h-12 rounded-2xl ${card.tile} flex items-center justify-center`}>
+                          <Icon className="w-6 h-6" />
                         </span>
-                      </td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-slate-600">
-                        {u.usage.primaryApis} pri · {u.usage.secondaryApis} sec · {u.usage.webhooks} wh
-                      </td>
-                      <td className="py-3 px-4 text-slate-500">{formatDateTime(u.lastLoginAt)}</td>
-                      <td className="py-3 px-4 text-right">
-                        {u.id !== admin.id && (admin.role === 'super_admin' || admin.role === 'admin') && (
-                          <div className="inline-flex gap-1.5">
-                            {u.status !== 'active' ? (
-                              <button
-                                type="button"
-                                onClick={() => handleStatusChange(u, 'active')}
-                                className="px-2 py-1 text-emerald-700 border border-emerald-200 rounded hover:bg-emerald-50"
-                              >
-                                Activar
-                              </button>
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleStatusChange(u, 'suspended')}
-                                  className="px-2 py-1 text-amber-700 border border-amber-200 rounded hover:bg-amber-50"
-                                >
-                                  Suspender
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleStatusChange(u, 'blocked')}
-                                  className="px-2 py-1 text-red-700 border border-red-200 rounded hover:bg-red-50"
-                                >
-                                  Bloquear
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleStatusChange(u, 'deleted')}
-                                  className="px-2 py-1 text-red-900 border border-red-300 rounded hover:bg-red-100"
-                                >
-                                  Eliminar
-                                </button>
-                              </>
-                            )}
+                        <div>
+                          <div className="font-display text-base font-bold text-slate-900 flex items-center justify-between">
+                            <span>{card.title}</span>
+                            <ArrowRight className="w-4 h-4 text-slate-400 group-hover:translate-x-1 group-hover:text-blue-600 transition-all" />
                           </div>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* TAB: PLATFORM */}
-        {tab === 'platform' && platformData && (
-          <div className="space-y-6">
-            <h1 className="font-display text-2xl font-bold text-slate-900">Monitorização Global de APIs & Webhooks</h1>
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-200 text-sm font-semibold text-slate-900">
-                APIs Principais Registadas ({platformData.primaryApis.length}) — Credenciais Redigidas
+                          <p className="text-xs font-semibold text-slate-500 mt-1">{card.desc}</p>
+                        </div>
+                      </button>
+                    );
+                  })}
               </div>
-              {platformData.primaryApis.length === 0 ? (
-                <div className="p-6 text-xs text-slate-500">Nenhuma API principal registada na plataforma.</div>
-              ) : (
-                <table className="w-full text-left border-collapse text-xs">
+
+              {/* Real Breakdown */}
+              {overview.breakdown && (
+                <section className="bg-white border border-slate-200 rounded-3xl p-6 space-y-4">
+                  <h3 className="text-base font-bold text-slate-900">
+                    {t('Detalhes reais de utilização', 'Live usage breakdown')}
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 text-sm divide-y md:divide-y-0 md:divide-x divide-slate-100">
+                    <div className="pt-2 md:pt-0 space-y-1">
+                      <div className="text-xs font-semibold text-slate-500">{t('Contas', 'Accounts')}</div>
+                      <div className="font-mono tabular-nums text-slate-900">{t('Clientes:', 'Customers:')} <strong>{overview.breakdown.users.customers}</strong></div>
+                      <div className="font-mono tabular-nums text-slate-600 text-xs">{t('Equipa:', 'Team:')} {overview.breakdown.users.staff} · {t('Online 15m:', 'Online 15m:')} {overview.breakdown.users.onlineLast15m}</div>
+                    </div>
+                    <div className="pt-4 md:pt-0 md:pl-6 space-y-1">
+                      <div className="text-xs font-semibold text-slate-500">{t('Eventos recebidos', 'Inbound events')}</div>
+                      <div className="font-mono tabular-nums text-slate-900">{t('Total:', 'Total:')} <strong>{overview.breakdown.events.receivedTotal}</strong></div>
+                      <div className="font-mono tabular-nums text-slate-600 text-xs">{t('Aceites:', 'Accepted:')} {overview.breakdown.events.receivedAccepted} · {t('Rejeitados:', 'Rejected:')} {overview.breakdown.events.receivedRejected}</div>
+                    </div>
+                    <div className="pt-4 md:pt-0 md:pl-6 space-y-1">
+                      <div className="text-xs font-semibold text-slate-500">{t('Entregas', 'Deliveries')}</div>
+                      <div className="font-mono tabular-nums text-slate-900">{t('OK:', 'OK:')} <strong>{overview.breakdown.deliveries.deliveredOk}</strong></div>
+                      <div className="font-mono tabular-nums text-slate-600 text-xs">{t('Tentativas:', 'Retries:')} {overview.breakdown.deliveries.retryAttemptsTotal} · {t('Erro:', 'Failed:')} {overview.breakdown.deliveries.deadLetters}</div>
+                    </div>
+                    <div className="pt-4 md:pt-0 md:pl-6 space-y-1">
+                      <div className="text-xs font-semibold text-slate-500">{t('APIs & Avisos', 'APIs & Alerts')}</div>
+                      <div className="font-mono tabular-nums text-slate-900">{t('Criadas aqui:', 'Managed:')} <strong>{overview.breakdown.apis.primaryManaged}</strong></div>
+                      <div className="font-mono tabular-nums text-slate-600 text-xs">{t('Externas:', 'External:')} {overview.breakdown.apis.primaryExternal} · {t('Cópias:', 'Copies:')} {overview.breakdown.apis.secondaryCopies}</div>
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              {/* Suspicious Logins */}
+              <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-100 text-base font-bold text-slate-900">
+                  {t('Tentativas de login falhadas', 'Failed login attempts')}
+                </div>
+                {overview.suspiciousLogins.length === 0 ? (
+                  <div className="p-6 text-sm text-slate-500">{t('Sem alertas de segurança registados.', 'No suspicious login attempts recorded.')}</div>
+                ) : (
+                  <div className="divide-y divide-slate-100 text-sm">
+                    {overview.suspiciousLogins.map((att) => (
+                      <div key={att.id} className="px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <span className="font-mono text-slate-900">{att.email}</span>
+                          <span className="text-slate-300 mx-2">·</span>
+                          <span className="text-red-700 text-xs font-medium">{att.reason}</span>
+                        </div>
+                        <div className="font-mono text-xs text-slate-500 tabular-nums">
+                          {att.ipAddress} · {formatDateTime(att.createdAt)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB: STAFF */}
+          {tab === 'staff' && can('admin:manage_staff') && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="font-display text-2xl font-bold text-slate-900">{t('Equipa e permissões', 'Team & permissions')}</h2>
+                <p className="text-sm text-slate-500 mt-1">{t('Adicione pessoas para ajudar a gerir a plataforma.', 'Add people to help manage the platform.')}</p>
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setError(null);
+                  try {
+                    await apiRequest('/api/admin/staff', {
+                      method: 'POST',
+                      body: { fullName: newStaffName, email: newStaffEmail, password: newStaffPassword, role: newStaffRole, permissions: newStaffPermissions },
+                    });
+                    setNewStaffName(''); setNewStaffEmail(''); setNewStaffPassword('');
+                    setNotice(t('Membro adicionado.', 'Team member added.'));
+                    await loadAll();
+                  } catch (err) {
+                    setError(err instanceof ApiError ? err.message : t('Erro ao adicionar membro.', 'Failed to add member.'));
+                  }
+                }}
+                className="bg-white border border-slate-200 rounded-3xl p-6 space-y-4"
+              >
+                <h3 className="text-base font-bold text-slate-900">{t('Adicionar membro', 'Add team member')}</h3>
+                <div className="grid md:grid-cols-3 gap-3">
+                  <input required value={newStaffName} onChange={(e) => setNewStaffName(e.target.value)} placeholder={t('Nome completo', 'Full name')} className="border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm" />
+                  <input required type="email" value={newStaffEmail} onChange={(e) => setNewStaffEmail(e.target.value)} placeholder={t('E-mail', 'Email')} className="border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm" />
+                  <input required type="password" value={newStaffPassword} onChange={(e) => setNewStaffPassword(e.target.value)} placeholder={t('Palavra-passe inicial', 'Initial password')} className="border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm" />
+                </div>
+                <select value={newStaffRole} onChange={(e) => setNewStaffRole(e.target.value as 'admin' | 'manager' | 'operator' | 'support' | 'developer')} className="border border-slate-300 rounded-xl px-3.5 py-2 text-sm">
+                  <option value="support">{t('Suporte', 'Support')}</option>
+                  <option value="operator">{t('Operador', 'Operator')}</option>
+                  <option value="manager">{t('Gestor', 'Manager')}</option>
+                  <option value="developer">{t('Programador', 'Developer')}</option>
+                  <option value="admin">{t('Administrador', 'Admin')}</option>
+                </select>
+                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs text-slate-700">
+                  {staffPermissions.map((p) => (
+                    <label key={p} className="flex gap-2 items-center">
+                      <input type="checkbox" checked={newStaffPermissions.includes(p)} onChange={(e) => setNewStaffPermissions((v) => (e.target.checked ? [...v, p] : v.filter((x) => x !== p)))} className="accent-[#1D4ED8]" />
+                      <span>{p}</span>
+                    </label>
+                  ))}
+                </div>
+                <button className="px-5 py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-semibold cursor-pointer">
+                  {t('Criar membro', 'Add member')}
+                </button>
+              </form>
+
+              <div className="bg-white border border-slate-200 rounded-3xl overflow-x-auto">
+                <table className="w-full text-sm">
                   <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                      <th className="py-2.5 px-4">Nome & Proprietário</th>
-                      <th className="py-2.5 px-4">URL</th>
-                      <th className="py-2.5 px-4">Secundárias</th>
-                      <th className="py-2.5 px-4">Estado</th>
-                      <th className="py-2.5 px-4 text-right">Acção</th>
+                    <tr className="border-b border-slate-100 text-left text-xs font-medium text-slate-500">
+                      <th className="py-3.5 px-6">{t('Pessoa', 'Member')}</th>
+                      <th className="py-3.5 px-6">{t('Papel', 'Role')}</th>
+                      <th className="py-3.5 px-6">{t('Estado', 'Status')}</th>
+                      <th className="py-3.5 px-6 text-right">{t('Acções', 'Actions')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {platformData.primaryApis.map((api) => (
-                      <tr key={api.id}>
-                        <td className="py-2.5 px-4">
-                          <div className="font-medium text-slate-900">{api.name}</div>
-                          <div className="text-slate-500 font-mono">{api.ownerEmail}</div>
+                    {staff.map((x) => (
+                      <tr key={x.id} className="hover:bg-slate-50/70">
+                        <td className="py-3.5 px-6">
+                          <div className="font-semibold text-slate-900">{x.fullName}</div>
+                          <div className="text-xs text-slate-500">{x.email}</div>
                         </td>
-                        <td className="py-2.5 px-4 font-mono text-slate-600">{api.baseUrl}</td>
-                        <td className="py-2.5 px-4 font-mono tabular-nums">{api.secondaryCount}/10</td>
-                        <td className="py-2.5 px-4 font-medium">
-                          <span className={api.status === 'active' ? 'text-emerald-700' : 'text-red-700'}>
-                            {api.status}
-                          </span>
+                        <td className="py-3.5 px-6 text-xs text-slate-700 capitalize">{x.role}</td>
+                        <td className="py-3.5 px-6 text-xs font-semibold">
+                          <span className={x.status === 'active' ? 'text-emerald-700' : 'text-amber-700'}>{x.status}</span>
                         </td>
-                        <td className="py-2.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await apiRequest(`/api/admin/primary-apis/${api.id}/toggle-suspend`, { method: 'POST' });
-                              await loadAll();
-                            }}
-                            className="px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50"
-                          >
-                            {api.status === 'active' ? 'Suspender' : 'Reactivar'}
+                        <td className="py-3.5 px-6 text-right text-xs space-x-3 whitespace-nowrap">
+                          <button type="button" onClick={async () => { const status = x.status === 'active' ? 'suspended' : 'active'; await apiRequest('/api/admin/staff/' + x.id + '/status', { method: 'PATCH', body: { status } }); await loadAll(); }} className="text-slate-700 hover:underline cursor-pointer">
+                            {x.status === 'active' ? t('Suspender', 'Suspend') : t('Reactivar', 'Activate')}
                           </button>
-                          <button type="button" onClick={()=>setConfirmAction({title:`Eliminar definitivamente a API principal "${api.name}" e as APIs secundárias associadas?`,run:async()=>{await apiRequest('/api/admin/primary-apis/'+api.id,{method:'DELETE'});setNotice('API principal eliminada.');await loadAll();}})} className="ml-2 px-2.5 py-1 border border-red-200 text-red-700 rounded hover:bg-red-50 cursor-pointer">Eliminar</button>
+                          <button type="button" onClick={() => setEditingStaff({ id: x.id, fullName: x.fullName, permissions: [...(x.adminPermissions || [])] })} className="text-[#1D4ED8] hover:underline cursor-pointer">
+                            {t('Permissões', 'Permissions')}
+                          </button>
+                          <button type="button" onClick={() => setConfirmAction({ title: t(`Bloquear ${x.email}?`, `Block ${x.email}?`), run: async () => { await apiRequest('/api/admin/staff/' + x.id + '/status', { method: 'PATCH', body: { status: 'blocked' } }); setNotice(t('Membro bloqueado.', 'Member blocked.')); await loadAll(); } })} className="text-amber-700 hover:underline cursor-pointer">
+                            {t('Bloquear', 'Block')}
+                          </button>
+                          <button type="button" onClick={() => setConfirmAction({ title: t(`Remover ${x.email}?`, `Remove ${x.email}?`), run: async () => { await apiRequest('/api/admin/staff/' + x.id + '/status', { method: 'PATCH', body: { status: 'deleted' } }); setNotice(t('Membro removido.', 'Member removed.')); await loadAll(); } })} className="text-red-700 hover:underline cursor-pointer">
+                            {t('Eliminar', 'Delete')}
+                          </button>
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-              )}
-            </div>
-            {retryJobsSummary && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                <div className="bg-white border border-slate-200 rounded-xl p-3.5"><div className="text-slate-500">Retries Pendentes</div><div className="mt-1 font-mono text-lg font-semibold">{retryJobsSummary.pending}</div></div>
-                <div className="bg-white border border-slate-200 rounded-xl p-3.5"><div className="text-slate-500">Em Processamento</div><div className="mt-1 font-mono text-lg font-semibold">{retryJobsSummary.processing}</div></div>
-                <div className="bg-white border border-slate-200 rounded-xl p-3.5"><div className="text-slate-500">Concluídos</div><div className="mt-1 font-mono text-lg font-semibold text-emerald-700">{retryJobsSummary.done}</div></div>
-                <div className="bg-white border border-slate-200 rounded-xl p-3.5"><div className="text-slate-500">Dead Letter (DLQ)</div><div className="mt-1 font-mono text-lg font-semibold text-red-700">{retryJobsSummary.deadLetter}</div></div>
               </div>
-            )}
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b text-sm font-semibold">APIs secundárias ({platformData.secondaryApis.length})</div>
-              <div className="divide-y">{platformData.secondaryApis.map(api=><div key={api.id} className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs"><div><b>{api.name}</b><div className="text-slate-500">{api.ownerEmail} · {api.endpointUrl}</div></div><div className="flex gap-2 items-center"><span>{api.status}</span><button type="button" onClick={async()=>{await apiRequest('/api/admin/secondary-apis/'+api.id+'/status',{method:'PATCH',body:{status:api.status==='active'?'inactive':'active'}});await loadAll();}} className="underline cursor-pointer">{api.status==='active'?'Suspender':'Reactivar'}</button><button type="button" onClick={()=>setConfirmAction({title:`Eliminar a API secundária "${api.name}"?`,run:async()=>{await apiRequest('/api/admin/secondary-apis/'+api.id,{method:'DELETE'});setNotice('API secundária eliminada.');await loadAll();}})} className="text-red-700 underline cursor-pointer">Eliminar</button></div></div>)}</div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b text-sm font-semibold">Webhooks ({platformData.webhooks.length})</div>
-              <div className="divide-y">{platformData.webhooks.map(wh=><div key={wh.id} className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs"><div><b>{wh.name}</b><div className="text-slate-500">{wh.ownerEmail} · {wh.brandedWebhookUrl}</div></div><div className="flex gap-2 items-center"><span>{wh.status}</span><button type="button" onClick={async()=>{await apiRequest('/api/admin/webhooks/'+wh.id+'/status',{method:'PATCH',body:{status:wh.status==='active'?'inactive':'active'}});await loadAll();}} className="underline cursor-pointer">{wh.status==='active'?'Suspender':'Reactivar'}</button><button type="button" onClick={()=>setConfirmAction({title:`Eliminar o webhook "${wh.name}"?`,run:async()=>{await apiRequest('/api/admin/webhooks/'+wh.id,{method:'DELETE'});setNotice('Webhook eliminado.');await loadAll();}})} className="text-red-700 underline cursor-pointer">Eliminar</button></div></div>)}</div>
-            </div>
-          </div>
-        )}
+          )}
 
-        {/* TAB: COMMERCIAL */}
-        {tab === 'commercial' && commercial && (
-          <div className="space-y-6">
-            <h1 className="font-display text-2xl font-bold text-slate-900">Gestão Comercial — Planos & Promoções</h1>
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* TAB: COMMUNICATIONS */}
+          {tab === 'communications' && can('admin:manage_notifications') && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="font-display text-2xl font-bold text-slate-900">{t('Avisos e anúncios', 'Announcements')}</h2>
+                <p className="text-sm text-slate-500 mt-1">{t('Publique mensagens visíveis para os utilizadores.', 'Publish messages visible to users.')}</p>
+              </div>
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  await apiRequest('/api/admin/plans', {
-                    method: 'POST',
-                    body: { name: newPlanName, priceMonthlyEur: newPlanPrice, maxPrimaryApis: newPlanMaxPri },
-                  });
-                  setNewPlanName('');
-                  setNotice('Plano comercial guardado.');
-                  await loadAll();
+                  setError(null);
+                  try {
+                    await apiRequest('/api/admin/communications', { method: 'POST', body: { title: messageTitle, message: messageBody, actionUrl: messageActionUrl, kind: messageKind, audience: 'all', active: true } });
+                    setMessageTitle(''); setMessageBody(''); setMessageActionUrl('');
+                    setNotice(t('Aviso publicado.', 'Announcement published.'));
+                    await loadAll();
+                  } catch (err) {
+                    setError(err instanceof ApiError ? err.message : t('Erro ao publicar.', 'Failed to publish.'));
+                  }
                 }}
-                className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+                className="bg-white border border-slate-200 rounded-3xl p-6 space-y-4"
               >
-                <h2 className="text-sm font-semibold text-slate-900">Criar / Actualizar Plano</h2>
-                <input
-                  type="text"
-                  required
-                  value={newPlanName}
-                  onChange={(e) => setNewPlanName(e.target.value)}
-                  placeholder="Nome do plano (ex: Business)"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-                />
-                <div className="grid grid-cols-2 gap-3">
-                  <input
-                    type="number"
-                    value={newPlanPrice}
-                    onChange={(e) => setNewPlanPrice(Number(e.target.value))}
-                    placeholder="Preço EUR/mês"
-                    className="px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
-                  />
-                  <input
-                    type="number"
-                    value={newPlanMaxPri}
-                    onChange={(e) => setNewPlanMaxPri(Number(e.target.value))}
-                    placeholder="Máx. APIs Principais"
-                    className="px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
-                  />
+                <input required value={messageTitle} onChange={(e) => setMessageTitle(e.target.value)} placeholder={t('Título do aviso', 'Announcement title')} className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm" />
+                <textarea required value={messageBody} onChange={(e) => setMessageBody(e.target.value)} placeholder={t('Escreva a mensagem...', 'Write the message...')} className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm min-h-28" />
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <input value={messageActionUrl} onChange={(e) => setMessageActionUrl(e.target.value)} placeholder={t('Link do botão (opcional)', 'Button URL (optional)')} className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm" />
+                  <select value={messageKind} onChange={(e) => setMessageKind(e.target.value)} className="border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm">
+                    <option value="announcement">{t('Anúncio', 'Announcement')}</option>
+                    <option value="notification">{t('Notificação', 'Notification')}</option>
+                    <option value="popup">Popup</option>
+                    <option value="advertisement">{t('Publicidade', 'Banner')}</option>
+                    <option value="cta">CTA</option>
+                  </select>
                 </div>
-                <button type="submit" className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg">
-                  Guardar Plano
+                <button className="px-5 py-2.5 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white rounded-xl text-sm font-semibold cursor-pointer">
+                  {t('Publicar', 'Publish')}
                 </button>
               </form>
 
+              <div className="space-y-3">
+                {communications.map((n) => (
+                  <div key={n.id} className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-wrap justify-between gap-4">
+                    <div className="space-y-1 min-w-0">
+                      <div className="font-bold text-slate-900">{n.title}</div>
+                      <p className="text-sm text-slate-600">{n.message}</p>
+                      <div className="text-xs text-slate-500">{n.kind} · {n.audience} · {n.active ? t('Activa', 'Active') : t('Pausada', 'Inactive')}</div>
+                    </div>
+                    <div className="flex gap-3 items-start text-xs font-medium shrink-0">
+                      <button type="button" onClick={() => setEditingComm({ id: n.id, title: n.title, message: n.message, actionUrl: n.actionUrl || '' })} className="text-[#1D4ED8] hover:underline cursor-pointer">{t('Editar', 'Edit')}</button>
+                      <button type="button" onClick={async () => { await apiRequest('/api/admin/communications/' + n.id, { method: 'PATCH', body: { active: !n.active } }); await loadAll(); }} className="text-slate-700 hover:underline cursor-pointer">{n.active ? t('Pausar', 'Pause') : t('Activar', 'Enable')}</button>
+                      <button type="button" onClick={() => setConfirmAction({ title: t(`Eliminar "${n.title}"?`, `Delete "${n.title}"?`), run: async () => { await apiRequest('/api/admin/communications/' + n.id, { method: 'DELETE' }); await loadAll(); } })} aria-label={t('Eliminar', 'Delete')} className="text-red-600 hover:text-red-800 cursor-pointer"><Trash2 className="w-4 h-4" /></button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB: CONTENT */}
+          {tab === 'content' && can('admin:manage_content') && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="font-display text-2xl font-bold text-slate-900">{t('Páginas do site', 'Site pages')}</h2>
+                <p className="text-sm text-slate-500 mt-1">{t('Edite textos informativos publicados no site.', 'Edit informational text published on the site.')}</p>
+              </div>
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  await apiRequest('/api/admin/promo-codes', {
-                    method: 'POST',
-                    body: { code: newPromoCode, discountPercent: newPromoDiscount },
-                  });
-                  setNewPromoCode('');
-                  setNotice('Código promocional criado.');
+                  await apiRequest('/api/admin/content-pages', { method: 'POST', body: { path: pagePath, title: pageTitle, body: pageBody, published: true } });
+                  setNotice(t('Página guardada.', 'Page saved.'));
                   await loadAll();
                 }}
-                className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+                className="bg-white border border-slate-200 rounded-3xl p-6 space-y-4"
               >
-                <h2 className="text-sm font-semibold text-slate-900">Criar Código Promocional</h2>
-                <div className="grid grid-cols-2 gap-3">
-                  <input
-                    type="text"
-                    required
-                    value={newPromoCode}
-                    onChange={(e) => setNewPromoCode(e.target.value.toUpperCase())}
-                    placeholder="EX: PRO30"
-                    className="px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
-                  />
-                  <input
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={newPromoDiscount}
-                    onChange={(e) => setNewPromoDiscount(Number(e.target.value))}
-                    placeholder="Desconto %"
-                    className="px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
-                  />
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <input required value={pagePath} onChange={(e) => setPagePath(e.target.value)} placeholder="/sobre" className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-mono" />
+                  <input required value={pageTitle} onChange={(e) => setPageTitle(e.target.value)} placeholder={t('Título da página', 'Page title')} className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm" />
                 </div>
-                <button type="submit" className="px-4 py-2 text-xs font-medium text-white bg-[#0F172A] rounded-lg">
-                  Criar Promoção
+                <textarea value={pageBody} onChange={(e) => setPageBody(e.target.value)} placeholder={t('Conteúdo da página...', 'Page content...')} className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm min-h-40" />
+                <button className="px-5 py-2.5 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white rounded-xl text-sm font-semibold cursor-pointer">
+                  {t('Guardar página', 'Save page')}
                 </button>
-                <div className="pt-2 border-t border-slate-100 text-xs text-slate-600 space-y-1">
-                  {commercial.promoCodes.map((c) => (
-                    <div key={c.id} className="font-mono">
-                      {c.code} — {c.discountPercent}% ({c.usesCount}/{c.maxUses} usos)
+              </form>
+              <div className="bg-white border border-slate-200 rounded-3xl divide-y divide-slate-100">
+                {contentPages.map((p) => (
+                  <div key={p.id} className="px-6 py-4 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="font-semibold text-slate-900">{p.title}</div>
+                      <div className="text-xs text-slate-500 font-mono">{p.path} · {p.published ? t('Publicada', 'Published') : t('Rascunho', 'Draft')}</div>
+                    </div>
+                    <div className="text-xs font-medium space-x-3 shrink-0">
+                      <button type="button" onClick={() => { setPagePath(p.path); setPageTitle(p.title); setPageBody(p.body); }} className="text-[#1D4ED8] hover:underline cursor-pointer">{t('Editar', 'Edit')}</button>
+                      <button type="button" onClick={async () => { await apiRequest('/api/admin/content-pages/' + p.id, { method: 'PATCH', body: { published: !p.published } }); await loadAll(); }} className="text-slate-700 hover:underline cursor-pointer">{p.published ? t('Esconder', 'Unpublish') : t('Publicar', 'Publish')}</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB: TRAFFIC */}
+          {tab === 'traffic' && can('admin:read_traffic') && traffic && (
+            <div className="space-y-6">
+              <h2 className="font-display text-2xl font-bold text-slate-900">{t('Visitas ao site', 'Site traffic')}</h2>
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div className="bg-white border border-slate-200 rounded-2xl p-6">
+                  <div className="text-xs font-medium text-slate-500">{t('Visualizações', 'Page views')}</div>
+                  <div className="mt-2 font-mono text-3xl font-bold tabular-nums text-slate-900">{traffic.totalViews}</div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-2xl p-6">
+                  <div className="text-xs font-medium text-slate-500">{t('Visitantes únicos', 'Unique visitors')}</div>
+                  <div className="mt-2 font-mono text-3xl font-bold tabular-nums text-slate-900">{traffic.uniqueVisitors}</div>
+                </div>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-3xl p-6">
+                <h3 className="text-base font-bold text-slate-900 mb-3">{t('Páginas mais visitadas', 'Top pages')}</h3>
+                <div className="divide-y divide-slate-100">
+                  {traffic.byPath.map((x: any) => (
+                    <div key={x.path} className="flex justify-between py-3 text-sm">
+                      <span className="font-mono text-slate-700">{x.path}</span>
+                      <strong className="font-mono tabular-nums text-slate-900">{x.count}</strong>
                     </div>
                   ))}
                 </div>
-              </form>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* TAB: AUDIT */}
-        {tab === 'audit' && (
-          <div className="space-y-4">
-            <h1 className="font-display text-2xl font-bold text-slate-900">Registo de Auditoria & Segurança</h1>
-            <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                    <th className="py-2.5 px-4">Acção</th>
-                    <th className="py-2.5 px-4">Actor</th>
-                    <th className="py-2.5 px-4">Âmbito</th>
-                    <th className="py-2.5 px-4">IP</th>
-                    <th className="py-2.5 px-4">Data</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {auditLogs.map((a) => (
-                    <tr key={a.id}>
-                      <td className="py-2.5 px-4 font-mono text-slate-900">{a.action}</td>
-                      <td className="py-2.5 px-4 text-slate-700">
-                        {a.actorEmail} ({a.actorRole})
-                      </td>
-                      <td className="py-2.5 px-4 font-mono text-slate-500">{a.scope}</td>
-                      <td className="py-2.5 px-4 font-mono text-slate-500">{a.ipAddress}</td>
-                      <td className="py-2.5 px-4 text-slate-500">{formatDateTime(a.createdAt)}</td>
-                    </tr>
+          {/* TAB: SUPPORT */}
+          {tab === 'support' && can('admin:manage_support') && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="font-display text-2xl font-bold text-slate-900">{t('Pedidos de suporte', 'Support tickets')}</h2>
+                <p className="text-sm text-slate-500 mt-1">{t('Responda às dúvidas dos clientes.', 'Reply to customer questions.')}</p>
+              </div>
+              {supportTickets.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-3xl p-8 text-center text-sm text-slate-500">
+                  {t('Não há pedidos de suporte abertos.', 'No support tickets yet.')}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {supportTickets.map((ticket) => (
+                    <div key={ticket.id} className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+                      <div className="flex flex-wrap justify-between gap-3">
+                        <div>
+                          <div className="font-bold text-slate-900">{ticket.subject}</div>
+                          <div className="text-xs text-slate-500">{ticket.ownerEmail} · {ticket.category}</div>
+                        </div>
+                        <span className="text-xs font-semibold text-slate-600">{ticket.status}</span>
+                      </div>
+                      <p className="text-sm text-slate-700 whitespace-pre-wrap">{ticket.message}</p>
+                      {ticket.adminReply && (
+                        <div className="text-xs text-blue-900 bg-blue-50 border border-blue-100 p-3 rounded-xl">
+                          {t('Resposta:', 'Reply:')} {ticket.adminReply}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap gap-3 text-xs font-semibold pt-1">
+                        <button type="button" onClick={() => setReplyingTicket({ id: ticket.id, subject: ticket.subject, reply: ticket.adminReply || '' })} className="text-[#1D4ED8] hover:underline cursor-pointer">
+                          {t('Responder', 'Reply')}
+                        </button>
+                        <button type="button" onClick={async () => { await apiRequest('/api/admin/support-tickets/' + ticket.id, { method: 'PATCH', body: { status: 'resolved' } }); await loadAll(); }} className="text-emerald-700 hover:underline cursor-pointer">
+                          {t('Marcar resolvido', 'Mark resolved')}
+                        </button>
+                      </div>
+                    </div>
                   ))}
-                </tbody>
-              </table>
+                </div>
+              )}
             </div>
-          </div>
-        )}
+          )}
 
-        {/* TAB: SETTINGS */}
-        {tab === 'settings' && settings && (
-          <form onSubmit={handleSaveSettings} className="bg-white border border-slate-200 rounded-xl p-6 max-w-2xl space-y-5">
-            <h1 className="font-display text-xl font-bold text-slate-900">Configurações Gerais da Plataforma</h1>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              <div>
-                <label htmlFor="set-name" className="block font-medium text-slate-700 mb-1">Nome da Plataforma</label>
-                <input
-                  id="set-name"
-                  type="text"
-                  value={settings.platformName}
-                  onChange={(e) => setSettings({ ...settings, platformName: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                />
+          {/* TAB: USERS */}
+          {tab === 'users' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-2xl font-bold text-slate-900">{t('Utilizadores', 'Users')}</h2>
+                  <p className="text-sm text-slate-500 mt-1">{t('Pesquise contas, mude estados ou papéis.', 'Search accounts, update status, or adjust roles.')}</p>
+                </div>
+                <div className="flex gap-2">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="search"
+                      value={userSearch}
+                      onChange={(e) => setUserSearch(e.target.value)}
+                      placeholder={t('Nome ou e-mail...', 'Name or email...')}
+                      aria-label={t('Pesquisar utilizadores', 'Search users')}
+                      className="pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => loadAll(userSearch)}
+                    className="px-4 py-2 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-xl cursor-pointer whitespace-nowrap"
+                  >
+                    {t('Procurar', 'Search')}
+                  </button>
+                </div>
               </div>
-              <div>
-                <label htmlFor="set-email" className="block font-medium text-slate-700 mb-1">E-mail de Suporte</label>
-                <input
-                  id="set-email"
-                  type="email"
-                  value={settings.supportEmail}
-                  onChange={(e) => setSettings({ ...settings, supportEmail: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label htmlFor="set-rate" className="block font-medium text-slate-700 mb-1">Rate Limit Padrão (req/min)</label>
-                <input
-                  id="set-rate"
-                  type="number"
-                  value={settings.defaultRateLimitPerMin}
-                  onChange={(e) => setSettings({ ...settings, defaultRateLimitPerMin: Number(e.target.value) })}
-                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label htmlFor="set-lock" className="block font-medium text-slate-700 mb-1">Tentativas Máx. Login</label>
-                <input
-                  id="set-lock"
-                  type="number"
-                  value={settings.maxLoginAttempts}
-                  onChange={(e) => setSettings({ ...settings, maxLoginAttempts: Number(e.target.value) })}
-                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
-                />
+
+              <div className="bg-white border border-slate-200 rounded-3xl overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-xs font-medium text-slate-500">
+                      <th className="py-3.5 px-6">{t('Utilizador', 'User')}</th>
+                      <th className="py-3.5 px-6">{t('Papel', 'Role')}</th>
+                      <th className="py-3.5 px-6">{t('Estado', 'Status')}</th>
+                      <th className="py-3.5 px-6">{t('Uso', 'Usage')}</th>
+                      <th className="py-3.5 px-6 text-right">{t('Acções', 'Actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {users.map((u) => (
+                      <tr key={u.id} className="hover:bg-slate-50/70">
+                        <td className="py-3.5 px-6">
+                          <div className="font-semibold text-slate-900">{u.fullName}</div>
+                          <div className="text-xs text-slate-500 font-mono">{u.email}</div>
+                        </td>
+                        <td className="py-3.5 px-6">
+                          {(admin.role === 'super_admin' || can('admin:manage_roles')) && u.id !== admin.id && (admin.role === 'super_admin' || u.role !== 'super_admin') ? (
+                            <select
+                              aria-label={t(`Alterar papel de ${u.email}`, `Change role of ${u.email}`)}
+                              value={u.role}
+                              onChange={(e) => handleRoleChange(u, e.target.value as RoleName)}
+                              className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs"
+                            >
+                              {(['super_admin', 'admin', 'manager', 'operator', 'support', 'developer', 'user', 'read_only'] as const)
+                                .filter((r) => admin.role === 'super_admin' || r !== 'super_admin')
+                                .map((r) => (
+                                  <option key={r} value={r}>{r}</option>
+                                ))}
+                            </select>
+                          ) : (
+                            <span className="text-xs text-slate-700 capitalize">{u.role}</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-6 text-xs font-semibold">
+                          <span className={u.status === 'active' ? 'text-emerald-700' : u.status === 'pending' ? 'text-amber-700' : 'text-red-700'}>
+                            {u.status}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-6 text-xs font-mono tabular-nums text-slate-600">
+                          {u.usage.primaryApis} API · {u.usage.webhooks} WH
+                        </td>
+                        <td className="py-3.5 px-6 text-right whitespace-nowrap">
+                          {u.id !== admin.id && (admin.role === 'super_admin' || admin.role === 'admin') && (
+                            <div className="inline-flex gap-2 text-xs font-medium">
+                              {u.status !== 'active' ? (
+                                <button type="button" onClick={() => handleStatusChange(u, 'active')} className="px-2.5 py-1 text-emerald-700 border border-emerald-200 rounded-lg hover:bg-emerald-50 cursor-pointer">
+                                  {t('Activar', 'Activate')}
+                                </button>
+                              ) : (
+                                <>
+                                  <button type="button" onClick={() => handleStatusChange(u, 'suspended')} className="px-2.5 py-1 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-50 cursor-pointer">
+                                    {t('Suspender', 'Suspend')}
+                                  </button>
+                                  <button type="button" onClick={() => handleStatusChange(u, 'blocked')} className="px-2.5 py-1 text-red-700 border border-red-200 rounded-lg hover:bg-red-50 cursor-pointer">
+                                    {t('Bloquear', 'Block')}
+                                  </button>
+                                  <button type="button" onClick={() => handleStatusChange(u, 'deleted')} className="px-2.5 py-1 text-red-900 border border-red-300 rounded-lg hover:bg-red-100 cursor-pointer">
+                                    {t('Eliminar', 'Delete')}
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
+          )}
 
-            <div className="space-y-2.5 pt-3 border-t border-slate-100 text-xs">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={settings.enforceHttpsOutbound}
-                  onChange={(e) => setSettings({ ...settings, enforceHttpsOutbound: e.target.checked })}
-                  className="accent-[#1D4ED8]"
-                />
-                <span>Exigir HTTPS obrigatório para ligações externas e Webhooks</span>
-              </label>
-              <label className="flex items-center gap-2 text-red-700 font-medium">
-                <input
-                  type="checkbox"
-                  checked={settings.maintenanceMode}
-                  onChange={(e) => setSettings({ ...settings, maintenanceMode: e.target.checked })}
-                  className="accent-red-700"
-                />
-                <span>Activar Modo de Manutenção Global (bloqueia acesso de clientes)</span>
-              </label>
-            </div>
-
-            <div className="space-y-3 pt-4 border-t border-slate-100">
+          {/* TAB: PLATFORM */}
+          {tab === 'platform' && platformData && (
+            <div className="space-y-6">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">Política de Retenção &amp; Controlo de Custos</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Configure por quantos dias logs, notificações e métricas ficam guardados no Neon PostgreSQL para evitar custos desnecessários.
-                </p>
+                <h2 className="font-display text-2xl font-bold text-slate-900">{t('Apps, APIs e Avisos', 'Apps, APIs & Alerts')}</h2>
+                <p className="text-sm text-slate-500 mt-1">{t('Controle todas as ligações criadas na plataforma.', 'Manage all connections across the platform.')}</p>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
-                <div>
-                  <label htmlFor="ret-req" className="block font-medium text-slate-700 mb-1">Pedidos HTTP (dias)</label>
-                  <input
-                    id="ret-req"
-                    type="number"
-                    min={1}
-                    max={365}
-                    value={settings.retentionRequestLogsDays ?? 30}
-                    onChange={(e) => setSettings({ ...settings, retentionRequestLogsDays: Number(e.target.value) })}
-                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
-                  />
+
+              {retryJobsSummary && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4"><div className="text-xs text-slate-500">{t('Pendentes', 'Pending')}</div><div className="mt-1 font-mono text-2xl font-bold tabular-nums">{retryJobsSummary.pending}</div></div>
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4"><div className="text-xs text-slate-500">{t('A enviar', 'Processing')}</div><div className="mt-1 font-mono text-2xl font-bold tabular-nums">{retryJobsSummary.processing}</div></div>
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4"><div className="text-xs text-slate-500">{t('Concluídos', 'Done')}</div><div className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-700">{retryJobsSummary.done}</div></div>
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4"><div className="text-xs text-slate-500">{t('Com erro', 'Failed')}</div><div className="mt-1 font-mono text-2xl font-bold tabular-nums text-red-700">{retryJobsSummary.deadLetter}</div></div>
                 </div>
-                <div>
-                  <label htmlFor="ret-del" className="block font-medium text-slate-700 mb-1">Entregas Webhook (dias)</label>
-                  <input
-                    id="ret-del"
-                    type="number"
-                    min={3}
-                    max={365}
-                    value={settings.retentionDeliveryLogsDays ?? 30}
-                    onChange={(e) => setSettings({ ...settings, retentionDeliveryLogsDays: Number(e.target.value) })}
-                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
-                  />
+              )}
+
+              <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-100 text-base font-bold text-slate-900">
+                  {t('APIs principais', 'Primary APIs')} ({platformData.primaryApis.length})
                 </div>
-                <div>
-                  <label htmlFor="ret-inb" className="block font-medium text-slate-700 mb-1">Eventos Entrada (dias)</label>
-                  <input
-                    id="ret-inb"
-                    type="number"
-                    min={1}
-                    max={180}
-                    value={settings.retentionInboundAttemptsDays ?? 14}
-                    onChange={(e) => setSettings({ ...settings, retentionInboundAttemptsDays: Number(e.target.value) })}
-                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
-                  />
+                {platformData.primaryApis.length === 0 ? (
+                  <div className="p-6 text-sm text-slate-500">{t('Nenhuma API registada.', 'No APIs registered.')}</div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="border-b border-slate-100 text-xs font-medium text-slate-500">
+                          <th className="py-3 px-6">{t('Nome', 'Name')}</th>
+                          <th className="py-3 px-6">URL</th>
+                          <th className="py-3 px-6">{t('Cópias', 'Copies')}</th>
+                          <th className="py-3 px-6">{t('Estado', 'Status')}</th>
+                          <th className="py-3 px-6 text-right">{t('Acção', 'Action')}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {platformData.primaryApis.map((api) => (
+                          <tr key={api.id} className="hover:bg-slate-50/70">
+                            <td className="py-3.5 px-6">
+                              <div className="font-semibold text-slate-900">{api.name}</div>
+                              <div className="text-xs text-slate-500">{api.ownerEmail}</div>
+                            </td>
+                            <td className="py-3.5 px-6 font-mono text-xs text-slate-600 max-w-[260px] truncate">{api.baseUrl}</td>
+                            <td className="py-3.5 px-6 font-mono text-xs tabular-nums">{api.secondaryCount}/10</td>
+                            <td className="py-3.5 px-6 text-xs font-semibold">
+                              <span className={api.status === 'active' ? 'text-emerald-700' : 'text-red-700'}>{api.status}</span>
+                            </td>
+                            <td className="py-3.5 px-6 text-right space-x-2 whitespace-nowrap text-xs">
+                              <button type="button" onClick={async () => { await apiRequest(`/api/admin/primary-apis/${api.id}/toggle-suspend`, { method: 'POST' }); await loadAll(); }} className="px-3 py-1.5 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer">
+                                {api.status === 'active' ? t('Pausar', 'Pause') : t('Reactivar', 'Activate')}
+                              </button>
+                              <button type="button" onClick={() => setConfirmAction({ title: t(`Eliminar "${api.name}"?`, `Delete "${api.name}"?`), run: async () => { await apiRequest('/api/admin/primary-apis/' + api.id, { method: 'DELETE' }); setNotice(t('API eliminada.', 'API deleted.')); await loadAll(); } })} className="px-3 py-1.5 border border-red-200 text-red-700 rounded-lg hover:bg-red-50 cursor-pointer">
+                                {t('Eliminar', 'Delete')}
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-100 text-base font-bold text-slate-900">
+                  {t('Cópias de API', 'Secondary APIs')} ({platformData.secondaryApis.length})
                 </div>
-                <div>
-                  <label htmlFor="ret-notif" className="block font-medium text-slate-700 mb-1">Notificações (dias)</label>
-                  <input
-                    id="ret-notif"
-                    type="number"
-                    min={7}
-                    max={365}
-                    value={settings.retentionNotificationsDays ?? 60}
-                    onChange={(e) => setSettings({ ...settings, retentionNotificationsDays: Number(e.target.value) })}
-                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="ret-pv" className="block font-medium text-slate-700 mb-1">Métricas / Visitas (dias)</label>
-                  <input
-                    id="ret-pv"
-                    type="number"
-                    min={7}
-                    max={730}
-                    value={settings.retentionMetricsDays ?? 90}
-                    onChange={(e) => setSettings({ ...settings, retentionMetricsDays: Number(e.target.value) })}
-                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="ret-aud" className="block font-medium text-slate-700 mb-1">Auditoria (mín. 30 dias)</label>
-                  <input
-                    id="ret-aud"
-                    type="number"
-                    min={30}
-                    max={1095}
-                    value={settings.retentionAuditLogsDays ?? 180}
-                    onChange={(e) => setSettings({ ...settings, retentionAuditLogsDays: Number(e.target.value) })}
-                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
-                  />
+                <div className="divide-y divide-slate-100">
+                  {platformData.secondaryApis.map((api) => (
+                    <div key={api.id} className="px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 text-sm">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900">{api.name}</div>
+                        <div className="text-xs text-slate-500 truncate">{api.ownerEmail} · {api.endpointUrl}</div>
+                      </div>
+                      <div className="flex gap-3 items-center text-xs shrink-0">
+                        <span className={api.status === 'active' ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>{api.status}</span>
+                        <button type="button" onClick={async () => { await apiRequest('/api/admin/secondary-apis/' + api.id + '/status', { method: 'PATCH', body: { status: api.status === 'active' ? 'inactive' : 'active' } }); await loadAll(); }} className="text-slate-700 hover:underline cursor-pointer">{api.status === 'active' ? t('Pausar', 'Pause') : t('Activar', 'Enable')}</button>
+                        <button type="button" onClick={() => setConfirmAction({ title: t(`Eliminar "${api.name}"?`, `Delete "${api.name}"?`), run: async () => { await apiRequest('/api/admin/secondary-apis/' + api.id, { method: 'DELETE' }); setNotice(t('Cópia eliminada.', 'Copy deleted.')); await loadAll(); } })} className="text-red-700 hover:underline cursor-pointer">{t('Eliminar', 'Delete')}</button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={retentionBusy}
-                  onClick={async () => {
-                    setRetentionBusy(true);
-                    setRetentionReport(null);
-                    try {
-                      const res = await apiRequest<{
-                        preview: { requestLogs: number; deliveryLogs: number; inboundAttempts: number; notifications: number; pageViews: number; auditLogs: number; totalRemovable: number };
-                      }>('/api/admin/retention/preview', { method: 'POST' });
-                      setRetentionReport({
-                        total: res.preview.totalRemovable,
-                        detail: `Elegíveis para limpeza: ${res.preview.requestLogs} pedidos, ${res.preview.deliveryLogs} entregas, ${res.preview.inboundAttempts} entradas, ${res.preview.notifications} notificações, ${res.preview.pageViews} métricas, ${res.preview.auditLogs} auditorias.`,
-                      });
-                    } catch (err) {
-                      setError(err instanceof ApiError ? err.message : 'Erro ao pré-visualizar retenção.');
-                    } finally {
-                      setRetentionBusy(false);
-                    }
+
+              <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-100 text-base font-bold text-slate-900">
+                  {t('Avisos (Webhooks)', 'Webhooks')} ({platformData.webhooks.length})
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {platformData.webhooks.map((wh) => (
+                    <div key={wh.id} className="px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 text-sm">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900">{wh.name}</div>
+                        <div className="text-xs text-slate-500 truncate">{wh.ownerEmail} · {wh.brandedWebhookUrl}</div>
+                      </div>
+                      <div className="flex gap-3 items-center text-xs shrink-0">
+                        <span className={wh.status === 'active' ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>{wh.status}</span>
+                        <button type="button" onClick={async () => { await apiRequest('/api/admin/webhooks/' + wh.id + '/status', { method: 'PATCH', body: { status: wh.status === 'active' ? 'inactive' : 'active' } }); await loadAll(); }} className="text-slate-700 hover:underline cursor-pointer">{wh.status === 'active' ? t('Pausar', 'Pause') : t('Activar', 'Enable')}</button>
+                        <button type="button" onClick={() => setConfirmAction({ title: t(`Eliminar "${wh.name}"?`, `Delete "${wh.name}"?`), run: async () => { await apiRequest('/api/admin/webhooks/' + wh.id, { method: 'DELETE' }); setNotice(t('Aviso eliminado.', 'Webhook deleted.')); await loadAll(); } })} className="text-red-700 hover:underline cursor-pointer">{t('Eliminar', 'Delete')}</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: COMMERCIAL */}
+          {tab === 'commercial' && commercial && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="font-display text-2xl font-bold text-slate-900">{t('Planos e promoções', 'Plans & promos')}</h2>
+                <p className="text-sm text-slate-500 mt-1">{t('Defina preços, limites e códigos de desconto.', 'Configure prices, limits, and promo codes.')}</p>
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    await apiRequest('/api/admin/plans', { method: 'POST', body: { name: newPlanName, priceMonthlyEur: newPlanPrice, maxPrimaryApis: newPlanMaxPri } });
+                    setNewPlanName('');
+                    setNotice(t('Plano guardado.', 'Plan saved.'));
+                    await loadAll();
                   }}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+                  className="bg-white border border-slate-200 rounded-3xl p-6 space-y-4"
                 >
-                  Pré-visualizar Limpeza
-                </button>
-                {admin.role === 'super_admin' && (
+                  <h3 className="text-base font-bold text-slate-900">{t('Criar plano', 'Create / update plan')}</h3>
+                  <input type="text" required value={newPlanName} onChange={(e) => setNewPlanName(e.target.value)} placeholder={t('Nome do plano (ex: Business)', 'Plan name (e.g. Business)')} className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl" />
+                  <div className="grid grid-cols-2 gap-3">
+                    <input type="number" value={newPlanPrice} onChange={(e) => setNewPlanPrice(Number(e.target.value))} placeholder={t('Preço EUR/mês', 'Price EUR/mo')} className="px-3.5 py-2.5 text-sm font-mono border border-slate-300 rounded-xl" />
+                    <input type="number" value={newPlanMaxPri} onChange={(e) => setNewPlanMaxPri(Number(e.target.value))} placeholder={t('Máx. APIs', 'Max APIs')} className="px-3.5 py-2.5 text-sm font-mono border border-slate-300 rounded-xl" />
+                  </div>
+                  <button type="submit" className="px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-xl cursor-pointer">
+                    {t('Guardar plano', 'Save plan')}
+                  </button>
+                </form>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    await apiRequest('/api/admin/promo-codes', { method: 'POST', body: { code: newPromoCode, discountPercent: newPromoDiscount } });
+                    setNewPromoCode('');
+                    setNotice(t('Código criado.', 'Promo code created.'));
+                    await loadAll();
+                  }}
+                  className="bg-white border border-slate-200 rounded-3xl p-6 space-y-4"
+                >
+                  <h3 className="text-base font-bold text-slate-900">{t('Código de desconto', 'Promo code')}</h3>
+                  <div className="grid grid-cols-2 gap-3">
+                    <input type="text" required value={newPromoCode} onChange={(e) => setNewPromoCode(e.target.value.toUpperCase())} placeholder="EX: PRO30" className="px-3.5 py-2.5 text-sm font-mono border border-slate-300 rounded-xl" />
+                    <input type="number" min={1} max={100} value={newPromoDiscount} onChange={(e) => setNewPromoDiscount(Number(e.target.value))} placeholder="%" className="px-3.5 py-2.5 text-sm font-mono border border-slate-300 rounded-xl" />
+                  </div>
+                  <button type="submit" className="px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl cursor-pointer">
+                    {t('Criar código', 'Create code')}
+                  </button>
+                  <div className="pt-3 border-t border-slate-100 text-xs text-slate-600 space-y-1">
+                    {commercial.promoCodes.map((c) => (
+                      <div key={c.id} className="font-mono tabular-nums">
+                        {c.code} · {c.discountPercent}% · {c.usesCount}/{c.maxUses} {t('usos', 'uses')}
+                      </div>
+                    ))}
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: AUDIT */}
+          {tab === 'audit' && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="font-display text-2xl font-bold text-slate-900">{t('Segurança e registos', 'Security & audit log')}</h2>
+                <p className="text-sm text-slate-500 mt-1">{t('Histórico completo de acções importantes.', 'Complete history of important actions.')}</p>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-3xl overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-xs font-medium text-slate-500">
+                      <th className="py-3.5 px-6">{t('Acção', 'Action')}</th>
+                      <th className="py-3.5 px-6">{t('Quem fez', 'Actor')}</th>
+                      <th className="py-3.5 px-6">IP</th>
+                      <th className="py-3.5 px-6">{t('Data', 'Date')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {auditLogs.map((a) => (
+                      <tr key={a.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-6 font-mono text-xs text-slate-900">{a.action}</td>
+                        <td className="py-3 px-6 text-xs text-slate-700">{a.actorEmail} · {a.actorRole}</td>
+                        <td className="py-3 px-6 font-mono text-xs text-slate-500">{a.ipAddress}</td>
+                        <td className="py-3 px-6 text-xs text-slate-500 tabular-nums">{formatDateTime(a.createdAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: SETTINGS */}
+          {tab === 'settings' && settings && (
+            <form onSubmit={handleSaveSettings} className="bg-white border border-slate-200 rounded-3xl p-6 max-w-2xl space-y-6">
+              <h2 className="font-display text-xl font-bold text-slate-900">{t('Definições gerais', 'General settings')}</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                <div>
+                  <label htmlFor="set-name" className="block text-xs font-medium text-slate-700 mb-1.5">{t('Nome da plataforma', 'Platform name')}</label>
+                  <input id="set-name" type="text" value={settings.platformName} onChange={(e) => setSettings({ ...settings, platformName: e.target.value })} className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl" />
+                </div>
+                <div>
+                  <label htmlFor="set-email" className="block text-xs font-medium text-slate-700 mb-1.5">{t('E-mail de suporte', 'Support email')}</label>
+                  <input id="set-email" type="email" value={settings.supportEmail} onChange={(e) => setSettings({ ...settings, supportEmail: e.target.value })} className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl" />
+                </div>
+                <div>
+                  <label htmlFor="set-rate" className="block text-xs font-medium text-slate-700 mb-1.5">{t('Limite por minuto', 'Rate limit (/min)')}</label>
+                  <input id="set-rate" type="number" value={settings.defaultRateLimitPerMin} onChange={(e) => setSettings({ ...settings, defaultRateLimitPerMin: Number(e.target.value) })} className="w-full px-3.5 py-2.5 font-mono border border-slate-300 rounded-xl" />
+                </div>
+                <div>
+                  <label htmlFor="set-lock" className="block text-xs font-medium text-slate-700 mb-1.5">{t('Tentativas máx. login', 'Max login attempts')}</label>
+                  <input id="set-lock" type="number" value={settings.maxLoginAttempts} onChange={(e) => setSettings({ ...settings, maxLoginAttempts: Number(e.target.value) })} className="w-full px-3.5 py-2.5 font-mono border border-slate-300 rounded-xl" />
+                </div>
+              </div>
+
+              <div className="space-y-3 pt-4 border-t border-slate-100 text-sm">
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input type="checkbox" checked={settings.enforceHttpsOutbound} onChange={(e) => setSettings({ ...settings, enforceHttpsOutbound: e.target.checked })} className="accent-[#1D4ED8]" />
+                  <span>{t('Exigir HTTPS nas ligações externas', 'Require HTTPS for external links')}</span>
+                </label>
+                <label className="flex items-center gap-2.5 text-red-700 font-medium cursor-pointer">
+                  <input type="checkbox" checked={settings.maintenanceMode} onChange={(e) => setSettings({ ...settings, maintenanceMode: e.target.checked })} className="accent-red-700" />
+                  <span>{t('Modo de manutenção (bloqueia acesso de clientes)', 'Maintenance mode (blocks customer access)')}</span>
+                </label>
+              </div>
+
+              <div className="space-y-3 pt-4 border-t border-slate-100">
+                <h3 className="text-sm font-bold text-slate-900">{t('Tempo de retenção (dias)', 'Retention window (days)')}</h3>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                  <div><label htmlFor="ret-req" className="block font-medium text-slate-600 mb-1">{t('Pedidos HTTP', 'HTTP logs')}</label><input id="ret-req" type="number" min={1} max={365} value={settings.retentionRequestLogsDays ?? 30} onChange={(e) => setSettings({ ...settings, retentionRequestLogsDays: Number(e.target.value) })} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl" /></div>
+                  <div><label htmlFor="ret-del" className="block font-medium text-slate-600 mb-1">{t('Entregas', 'Deliveries')}</label><input id="ret-del" type="number" min={3} max={365} value={settings.retentionDeliveryLogsDays ?? 30} onChange={(e) => setSettings({ ...settings, retentionDeliveryLogsDays: Number(e.target.value) })} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl" /></div>
+                  <div><label htmlFor="ret-inb" className="block font-medium text-slate-600 mb-1">{t('Entradas', 'Inbound')}</label><input id="ret-inb" type="number" min={1} max={180} value={settings.retentionInboundAttemptsDays ?? 14} onChange={(e) => setSettings({ ...settings, retentionInboundAttemptsDays: Number(e.target.value) })} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl" /></div>
+                  <div><label htmlFor="ret-notif" className="block font-medium text-slate-600 mb-1">{t('Notificações', 'Notifications')}</label><input id="ret-notif" type="number" min={7} max={365} value={settings.retentionNotificationsDays ?? 60} onChange={(e) => setSettings({ ...settings, retentionNotificationsDays: Number(e.target.value) })} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl" /></div>
+                  <div><label htmlFor="ret-pv" className="block font-medium text-slate-600 mb-1">{t('Visitas', 'Traffic')}</label><input id="ret-pv" type="number" min={7} max={730} value={settings.retentionMetricsDays ?? 90} onChange={(e) => setSettings({ ...settings, retentionMetricsDays: Number(e.target.value) })} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl" /></div>
+                  <div><label htmlFor="ret-aud" className="block font-medium text-slate-600 mb-1">{t('Auditoria', 'Audit')}</label><input id="ret-aud" type="number" min={30} max={1095} value={settings.retentionAuditLogsDays ?? 180} onChange={(e) => setSettings({ ...settings, retentionAuditLogsDays: Number(e.target.value) })} className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl" /></div>
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     type="button"
                     disabled={retentionBusy}
                     onClick={async () => {
-                      setRetentionBusy(true);
+                      setRetentionBusy(true); setRetentionReport(null);
+                      try {
+                        const res = await apiRequest<{ preview: { requestLogs: number; deliveryLogs: number; inboundAttempts: number; notifications: number; pageViews: number; auditLogs: number; totalRemovable: number } }>('/api/admin/retention/preview', { method: 'POST' });
+                        setRetentionReport({ total: res.preview.totalRemovable, detail: t(`Prontos para limpar: ${res.preview.totalRemovable} registos antigos.`, `Eligible to remove: ${res.preview.totalRemovable} old records.`) });
+                      } catch (err) {
+                        setError(err instanceof ApiError ? err.message : t('Erro ao verificar limpeza.', 'Failed to preview cleanup.'));
+                      } finally { setRetentionBusy(false); }
+                    }}
+                    className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl cursor-pointer"
+                  >
+                    {t('Ver o que pode limpar', 'Preview cleanup')}
+                  </button>
+                  {admin.role === 'super_admin' && (
+                    <button
+                      type="button"
+                      disabled={retentionBusy}
+                      onClick={async () => {
+                        setRetentionBusy(true); setError(null);
+                        try {
+                          const res = await apiRequest<{ removed: { totalRemoved: number } }>('/api/admin/retention/run', { method: 'POST', body: { confirm: true } });
+                          setRetentionReport({ total: res.removed.totalRemoved, detail: t(`Limpeza feita: ${res.removed.totalRemoved} registos removidos.`, `Cleanup complete: ${res.removed.totalRemoved} records removed.`) });
+                          await loadAll();
+                        } catch (err) {
+                          setError(err instanceof ApiError ? err.message : t('Erro na limpeza.', 'Cleanup failed.'));
+                        } finally { setRetentionBusy(false); }
+                      }}
+                      className="px-3.5 py-2 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-xl cursor-pointer"
+                    >
+                      {t('Limpar agora', 'Run cleanup')}
+                    </button>
+                  )}
+                </div>
+                {retentionReport && <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700">{retentionReport.detail}</div>}
+              </div>
+
+              <button type="submit" className="px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-xl cursor-pointer">
+                {t('Guardar definições', 'Save settings')}
+              </button>
+            </form>
+          )}
+
+          {/* Admin 2FA card */}
+          {tab === 'settings' && adminMfaStatus && (
+            <div className="bg-white border border-slate-200 rounded-3xl p-6 max-w-2xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">{t('Protecção 2FA da sua conta', '2FA protection for your account')}</h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    {adminMfaStatus.twoFactorEnabled
+                      ? t(`Activo · ${adminMfaStatus.recoveryCodesRemaining} códigos restantes`, `Active · ${adminMfaStatus.recoveryCodesRemaining} codes left`)
+                      : t('Por configurar', 'Not set up')}
+                  </p>
+                </div>
+                {!adminMfaStatus.twoFactorEnabled && !adminSetupData && (
+                  <button
+                    type="button"
+                    onClick={async () => {
                       setError(null);
                       try {
-                        const res = await apiRequest<{
-                          removed: { totalRemoved: number; requestLogs: number; deliveryLogs: number; inboundAttempts: number; notifications: number; pageViews: number; auditLogs: number };
-                        }>('/api/admin/retention/run', { method: 'POST', body: { confirm: true } });
-                        setRetentionReport({
-                          total: res.removed.totalRemoved,
-                          detail: `Limpeza concluída: ${res.removed.totalRemoved} registo(s) antigo(s) removido(s) segundo a política configurada.`,
-                        });
-                        await loadAll();
+                        const res = await apiRequest<{ secret: string; qrCodeDataUrl: string }>('/api/admin/2fa/setup-init', { method: 'POST' });
+                        setAdminSetupData(res);
                       } catch (err) {
-                        setError(err instanceof ApiError ? err.message : 'Erro ao executar limpeza.');
-                      } finally {
-                        setRetentionBusy(false);
+                        setError(err instanceof ApiError ? err.message : t('Erro ao iniciar 2FA.', 'Error starting 2FA.'));
                       }
                     }}
-                    className="px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-lg cursor-pointer"
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] rounded-xl cursor-pointer"
                   >
-                    Executar Limpeza (Super Admin)
+                    {t('Configurar 2FA', 'Set up 2FA')}
                   </button>
                 )}
               </div>
-              {retentionReport && (
-                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700">
-                  {retentionReport.detail}
-                </div>
-              )}
-            </div>
 
-            <button
-              type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
-            >
-              Guardar Configurações Globais
-            </button>
-          </form>
-        )}
-
-        {/* Admin 2FA Security Card inside Settings tab */}
-        {tab === 'settings' && adminMfaStatus && (
-          <div className="bg-white border border-slate-200 rounded-xl p-6 max-w-2xl space-y-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display text-base font-bold text-slate-900">Segurança 2FA da Sua Conta Administrativa</h2>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Estado: <strong className={adminMfaStatus.twoFactorEnabled ? 'text-emerald-700' : 'text-amber-700'}>{adminMfaStatus.twoFactorEnabled ? 'Activo' : 'Por configurar'}</strong>
-                  {adminMfaStatus.twoFactorEnabled && ` · ${adminMfaStatus.recoveryCodesRemaining} código(s) de recuperação restante(s)`}
-                </p>
-              </div>
-              {!adminMfaStatus.twoFactorEnabled && !adminSetupData && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setError(null);
+              {adminSetupData && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault(); setError(null);
                     try {
-                      const res = await apiRequest<{ secret: string; qrCodeDataUrl: string }>('/api/admin/2fa/setup-init', { method: 'POST' });
-                      setAdminSetupData(res);
+                      const res = await apiRequest<{ recoveryCodes: string[]; message: string }>('/api/admin/2fa/setup-confirm', { method: 'POST', body: { totpCode: adminSetupCode } });
+                      setAdminSetupData(null); setAdminSetupCode(''); setAdminNewCodes(res.recoveryCodes); setNotice(res.message); await loadAll();
                     } catch (err) {
-                      setError(err instanceof ApiError ? err.message : 'Erro ao iniciar 2FA.');
+                      setError(err instanceof ApiError ? err.message : t('Código inválido.', 'Invalid code.'));
                     }
                   }}
-                  className="px-3.5 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer"
+                  className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3 text-xs"
                 >
-                  Configurar 2FA
-                </button>
+                  <img src={adminSetupData.qrCodeDataUrl} alt="QR Code 2FA" className="w-40 h-40 bg-white p-2 rounded-xl border border-slate-200" />
+                  <div className="font-mono break-all">{adminSetupData.secret}</div>
+                  <div className="flex gap-2 max-w-xs">
+                    <input required maxLength={6} value={adminSetupCode} onChange={(e) => setAdminSetupCode(e.target.value)} placeholder="6 dígitos" className="flex-1 px-3 py-2 border border-slate-300 rounded-xl font-mono bg-white" />
+                    <button type="submit" className="px-4 py-2 bg-emerald-700 text-white rounded-xl font-semibold cursor-pointer">{t('Activar', 'Enable')}</button>
+                  </div>
+                </form>
+              )}
+
+              {adminMfaStatus.twoFactorEnabled && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault(); setError(null);
+                    try {
+                      const res = await apiRequest<{ recoveryCodes: string[]; message: string }>('/api/admin/2fa/recovery-codes/regenerate', { method: 'POST', body: { totpCode: adminRegenCode } });
+                      setAdminRegenCode(''); setAdminNewCodes(res.recoveryCodes); setNotice(res.message); await loadAll();
+                    } catch (err) {
+                      setError(err instanceof ApiError ? err.message : t('Código inválido.', 'Invalid code.'));
+                    }
+                  }}
+                  className="flex flex-wrap gap-2 items-center pt-3 border-t border-slate-100 text-xs"
+                >
+                  <input required maxLength={6} value={adminRegenCode} onChange={(e) => setAdminRegenCode(e.target.value)} placeholder={t('Código 6 dígitos', '6-digit code')} className="px-3.5 py-2 border border-slate-300 rounded-xl font-mono" />
+                  <button type="submit" className="px-4 py-2 bg-slate-900 text-white rounded-xl font-semibold cursor-pointer">{t('Gerar novos códigos', 'Regenerate codes')}</button>
+                </form>
+              )}
+
+              {adminNewCodes && (
+                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl space-y-2 text-xs">
+                  <div className="font-semibold text-emerald-900">{t('Novos códigos de recuperação:', 'New recovery codes:')}</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 font-mono text-emerald-950">
+                    {adminNewCodes.map((c) => <div key={c} className="bg-white border border-emerald-200 rounded-lg px-2 py-1 text-center">{c}</div>)}
+                  </div>
+                </div>
               )}
             </div>
+          )}
 
-            {adminSetupData && (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setError(null);
-                  try {
-                    const res = await apiRequest<{ recoveryCodes: string[]; message: string }>('/api/admin/2fa/setup-confirm', {
-                      method: 'POST',
-                      body: { totpCode: adminSetupCode },
-                    });
-                    setAdminSetupData(null);
-                    setAdminSetupCode('');
-                    setAdminNewCodes(res.recoveryCodes);
-                    setNotice(res.message);
-                    await loadAll();
-                  } catch (err) {
-                    setError(err instanceof ApiError ? err.message : 'Código TOTP inválido.');
-                  }
-                }}
-                className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3 text-xs"
-              >
-                <img src={adminSetupData.qrCodeDataUrl} alt="QR Code 2FA Admin" className="w-40 h-40 bg-white p-2 rounded border" />
-                <div className="font-mono break-all">Chave Base32: {adminSetupData.secret}</div>
-                <div className="flex gap-2 max-w-xs">
-                  <input required maxLength={6} value={adminSetupCode} onChange={(e) => setAdminSetupCode(e.target.value)} placeholder="6 dígitos" className="flex-1 px-3 py-1.5 border rounded font-mono" />
-                  <button type="submit" className="px-3 py-1.5 bg-emerald-700 text-white rounded">Activar</button>
+          {/* Modals */}
+          {editingStaff && (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+              <div className="bg-white border border-slate-200 rounded-3xl p-6 max-w-lg w-full space-y-4">
+                <h2 className="text-base font-bold text-slate-900">{t('Permissões de', 'Permissions for')} {editingStaff.fullName}</h2>
+                <div className="grid sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto text-xs">
+                  {staffPermissions.map((p) => (
+                    <label key={p} className="flex items-center gap-2">
+                      <input type="checkbox" checked={editingStaff.permissions.includes(p)} onChange={(e) => setEditingStaff({ ...editingStaff, permissions: e.target.checked ? [...editingStaff.permissions, p] : editingStaff.permissions.filter((item) => item !== p) })} className="accent-[#1D4ED8]" />
+                      <span className="font-mono">{p}</span>
+                    </label>
+                  ))}
                 </div>
-              </form>
-            )}
-
-            {adminMfaStatus.twoFactorEnabled && (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setError(null);
-                  try {
-                    const res = await apiRequest<{ recoveryCodes: string[]; message: string }>('/api/admin/2fa/recovery-codes/regenerate', {
-                      method: 'POST',
-                      body: { totpCode: adminRegenCode },
-                    });
-                    setAdminRegenCode('');
-                    setAdminNewCodes(res.recoveryCodes);
-                    setNotice(res.message);
-                    await loadAll();
-                  } catch (err) {
-                    setError(err instanceof ApiError ? err.message : 'Código TOTP inválido.');
-                  }
-                }}
-                className="flex flex-wrap gap-2 items-center pt-2 border-t border-slate-100 text-xs"
-              >
-                <input required maxLength={6} value={adminRegenCode} onChange={(e) => setAdminRegenCode(e.target.value)} placeholder="Código TOTP actual (6 dígitos)" className="px-3 py-1.5 border border-slate-300 rounded-lg font-mono" />
-                <button type="submit" className="px-3.5 py-1.5 bg-slate-900 text-white rounded-lg cursor-pointer">Regenerar 10 códigos de recuperação</button>
-              </form>
-            )}
-
-            {adminNewCodes && (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg space-y-2 text-xs">
-                <div className="font-semibold text-emerald-900">Novos códigos de recuperação (guarde agora):</div>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 font-mono text-emerald-950">
-                  {adminNewCodes.map((c) => <div key={c} className="bg-white border border-emerald-200 rounded px-2 py-1 text-center">{c}</div>)}
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setEditingStaff(null)} className="px-4 py-2 text-xs font-medium border border-slate-300 rounded-xl cursor-pointer">{t('Cancelar', 'Cancel')}</button>
+                  <button type="button" onClick={async () => { await apiRequest('/api/admin/staff/' + editingStaff.id + '/permissions', { method: 'PATCH', body: { permissions: editingStaff.permissions } }); setEditingStaff(null); setNotice(t('Permissões actualizadas.', 'Permissions updated.')); await loadAll(); }} className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] rounded-xl cursor-pointer">{t('Guardar', 'Save')}</button>
                 </div>
               </div>
-            )}
-          </div>
-        )}
+            </div>
+          )}
 
-        {/* Modal: Edit Staff Permissions */}
-        {editingStaff && (
-          <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
-            <div className="bg-white border border-slate-200 rounded-xl p-6 max-w-lg w-full space-y-4">
-              <h2 className="text-sm font-semibold text-slate-900">Permissões de {editingStaff.fullName}</h2>
-              <div className="grid sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto text-xs">
-                {staffPermissions.map((p) => (
-                  <label key={p} className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={editingStaff.permissions.includes(p)}
-                      onChange={(e) =>
-                        setEditingStaff({
-                          ...editingStaff,
-                          permissions: e.target.checked
-                            ? [...editingStaff.permissions, p]
-                            : editingStaff.permissions.filter((item) => item !== p),
-                        })
-                      }
-                    />
-                    <span className="font-mono">{p}</span>
-                  </label>
-                ))}
-              </div>
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setEditingStaff(null)} className="px-3.5 py-2 text-xs border rounded-lg">Cancelar</button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await apiRequest('/api/admin/staff/' + editingStaff.id + '/permissions', {
-                      method: 'PATCH',
-                      body: { permissions: editingStaff.permissions },
-                    });
-                    setEditingStaff(null);
-                    setNotice('Permissões actualizadas.');
-                    await loadAll();
-                  }}
-                  className="px-3.5 py-2 text-xs text-white bg-[#1D4ED8] rounded-lg"
-                >
-                  Guardar Permissões
-                </button>
+          {editingComm && (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+              <form onSubmit={async (e) => { e.preventDefault(); await apiRequest('/api/admin/communications/' + editingComm.id, { method: 'PATCH', body: { title: editingComm.title, message: editingComm.message, actionUrl: editingComm.actionUrl } }); setEditingComm(null); setNotice(t('Aviso actualizado.', 'Announcement updated.')); await loadAll(); }} className="bg-white border border-slate-200 rounded-3xl p-6 max-w-md w-full space-y-3">
+                <h2 className="text-base font-bold text-slate-900">{t('Editar aviso', 'Edit announcement')}</h2>
+                <input required value={editingComm.title} onChange={(e) => setEditingComm({ ...editingComm, title: e.target.value })} className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" placeholder={t('Título', 'Title')} />
+                <textarea required value={editingComm.message} onChange={(e) => setEditingComm({ ...editingComm, message: e.target.value })} className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm min-h-24" placeholder={t('Mensagem', 'Message')} />
+                <input value={editingComm.actionUrl} onChange={(e) => setEditingComm({ ...editingComm, actionUrl: e.target.value })} className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" placeholder="URL (opcional)" />
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setEditingComm(null)} className="px-4 py-2 text-xs font-medium border border-slate-300 rounded-xl cursor-pointer">{t('Cancelar', 'Cancel')}</button>
+                  <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] rounded-xl cursor-pointer">{t('Guardar', 'Save')}</button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {replyingTicket && (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+              <form onSubmit={async (e) => { e.preventDefault(); await apiRequest('/api/admin/support-tickets/' + replyingTicket.id, { method: 'PATCH', body: { adminReply: replyingTicket.reply, status: 'in_progress' } }); setReplyingTicket(null); setNotice(t('Resposta enviada.', 'Reply sent.')); await loadAll(); }} className="bg-white border border-slate-200 rounded-3xl p-6 max-w-md w-full space-y-3">
+                <h2 className="text-base font-bold text-slate-900">{t('Responder:', 'Reply:')} {replyingTicket.subject}</h2>
+                <textarea required value={replyingTicket.reply} onChange={(e) => setReplyingTicket({ ...replyingTicket, reply: e.target.value })} className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm min-h-28" placeholder={t('Escreva a resposta...', 'Write your reply...')} />
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setReplyingTicket(null)} className="px-4 py-2 text-xs font-medium border border-slate-300 rounded-xl cursor-pointer">{t('Cancelar', 'Cancel')}</button>
+                  <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] rounded-xl cursor-pointer">{t('Enviar', 'Send')}</button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {confirmAction && (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+              <div className="bg-white border border-slate-200 rounded-3xl p-6 max-w-md w-full space-y-4">
+                <h2 className="text-base font-bold text-slate-900">{t('Confirmar acção', 'Confirm action')}</h2>
+                <p className="text-sm text-slate-600">{confirmAction.title}</p>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setConfirmAction(null)} className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-xl cursor-pointer">{t('Cancelar', 'Cancel')}</button>
+                  <button type="button" onClick={async () => { const fn = confirmAction.run; setConfirmAction(null); await fn(); }} className="px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl cursor-pointer">{t('Confirmar', 'Confirm')}</button>
+                </div>
               </div>
             </div>
-          </div>
-        )}
-
-        {/* Modal: Edit Communication */}
-        {editingComm && (
-          <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                await apiRequest('/api/admin/communications/' + editingComm.id, {
-                  method: 'PATCH',
-                  body: { title: editingComm.title, message: editingComm.message, actionUrl: editingComm.actionUrl },
-                });
-                setEditingComm(null);
-                setNotice('Comunicação actualizada.');
-                await loadAll();
-              }}
-              className="bg-white border border-slate-200 rounded-xl p-6 max-w-md w-full space-y-3"
-            >
-              <h2 className="text-sm font-semibold text-slate-900">Editar Comunicação</h2>
-              <input required value={editingComm.title} onChange={(e) => setEditingComm({ ...editingComm, title: e.target.value })} className="w-full border rounded-lg p-2 text-xs" placeholder="Título" />
-              <textarea required value={editingComm.message} onChange={(e) => setEditingComm({ ...editingComm, message: e.target.value })} className="w-full border rounded-lg p-2 text-xs min-h-24" placeholder="Mensagem" />
-              <input value={editingComm.actionUrl} onChange={(e) => setEditingComm({ ...editingComm, actionUrl: e.target.value })} className="w-full border rounded-lg p-2 text-xs" placeholder="URL CTA (opcional)" />
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setEditingComm(null)} className="px-3.5 py-2 text-xs border rounded-lg">Cancelar</button>
-                <button type="submit" className="px-3.5 py-2 text-xs text-white bg-[#1D4ED8] rounded-lg">Guardar</button>
-              </div>
-            </form>
-          </div>
-        )}
-
-        {/* Modal: Reply to Support Ticket */}
-        {replyingTicket && (
-          <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                await apiRequest('/api/admin/support-tickets/' + replyingTicket.id, {
-                  method: 'PATCH',
-                  body: { adminReply: replyingTicket.reply, status: 'in_progress' },
-                });
-                setReplyingTicket(null);
-                setNotice('Resposta enviada ao ticket.');
-                await loadAll();
-              }}
-              className="bg-white border border-slate-200 rounded-xl p-6 max-w-md w-full space-y-3"
-            >
-              <h2 className="text-sm font-semibold text-slate-900">Responder: {replyingTicket.subject}</h2>
-              <textarea required value={replyingTicket.reply} onChange={(e) => setReplyingTicket({ ...replyingTicket, reply: e.target.value })} className="w-full border rounded-lg p-2 text-xs min-h-28" placeholder="Escreva a resposta para o cliente..." />
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setReplyingTicket(null)} className="px-3.5 py-2 text-xs border rounded-lg">Cancelar</button>
-                <button type="submit" className="px-3.5 py-2 text-xs text-white bg-[#1D4ED8] rounded-lg">Enviar Resposta</button>
-              </div>
-            </form>
-          </div>
-        )}
-
-        {/* Confirmation Modal for Critical Admin Actions */}
-        {confirmAction && (
-          <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
-            <div className="bg-white border border-slate-200 rounded-xl p-6 max-w-md w-full space-y-4">
-              <h2 className="text-sm font-semibold text-slate-900">Confirmação de Operação Crítica</h2>
-              <p className="text-xs text-slate-600">{confirmAction.title}</p>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setConfirmAction(null)}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const fn = confirmAction.run;
-                    setConfirmAction(null);
-                    await fn();
-                  }}
-                  className="px-3.5 py-2 text-xs font-medium text-white bg-red-700 hover:bg-red-800 rounded-lg"
-                >
-                  Confirmar Acção
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </main>
+          )}
+        </main>
       </div>
     </div>
   );

@@ -292,15 +292,15 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="rounded-3xl bg-gradient-to-r from-[#4F46E5] via-[#6366F1] to-[#7C3AED] text-white p-6 flex flex-wrap items-center justify-between gap-4 border-b-[6px] border-[#3730A3]/50 shadow-lg">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900">
-            {mode === 'keys' ? 'Chaves de Acesso das suas APIs' : 'APIs Secundárias (Cópias Seguras)'}
+          <h1 className="font-display text-2xl sm:text-3xl font-bold !text-white">
+            {mode === 'keys' ? 'Chaves das suas Apps' : 'Cópias Seguras'}
           </h1>
-          <p className="text-sm text-slate-600 mt-0.5">
+          <p className="text-sm sm:text-base text-indigo-100 font-semibold mt-1">
             {mode === 'keys'
-              ? 'Gira chaves independentes por aplicação consumidora com rotação imediata e isolamento total das credenciais originais.'
-              : 'Crie até 10 endpoints independentes por API principal, cada um com endereço próprio, chave de acesso e Webhook.'}
+              ? 'Cada app ganha a sua chave própria para poder trocar quando quiser.'
+              : 'Crie até 10 cópias seguras por app, sem mostrar a sua senha principal.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -488,11 +488,11 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
       {/* List */}
       {visibleList.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
-          <h2 className="text-base font-semibold text-slate-900">Sem APIs secundárias geradas</h2>
+          <h2 className="text-base font-bold text-slate-900">Ainda não tem cópias seguras</h2>
           <p className="text-sm text-slate-500 max-w-md mx-auto">
             {primaryApis.length === 0
-              ? 'Primeiro registe uma API principal em "Minhas APIs".'
-              : 'Clique em "Gerar APIs Secundárias" para criar de 1 a 10 endpoints independentes com chaves próprias.'}
+              ? 'Primeiro adicione uma API em "APIs".'
+              : 'Clique no botão acima para criar até 10 cópias com chaves separadas.'}
           </p>
         </div>
       ) : (
@@ -516,9 +516,9 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4">API Secundária</th>
-                  <th className="py-3 px-4">Endpoint & Chave</th>
-                  <th className="py-3 px-4">Eventos Subscritos</th>
+                  <th className="py-3 px-4">Cópia</th>
+                  <th className="py-3 px-4">Link e Chave</th>
+                  <th className="py-3 px-4">Avisos ligados</th>
                   <th className="py-3 px-4">Estado</th>
                   <th className="py-3 px-4 text-right">Uso</th>
                   <th className="py-3 px-4 text-right">Acções</th>
@@ -892,7 +892,7 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                 </div>
                 <div>
                   <label htmlFor="gen-rate" className="block text-xs font-medium text-slate-700 mb-1">
-                    Rate Limit (req/min)
+                    Limite por minuto
                   </label>
                   <input
                     id="gen-rate"
@@ -908,7 +908,7 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
 
               <div>
                 <label htmlFor="gen-prefix" className="block text-xs font-medium text-slate-700 mb-1">
-                  Prefixo de Nome / Endpoint
+                  Nome base das cópias
                 </label>
                 <input
                   id="gen-prefix"
@@ -947,9 +947,9 @@ export const SecondaryApisView: React.FC<SecondaryApisViewProps> = ({
                   className="mt-0.5 accent-[#1D4ED8]"
                 />
                 <span>
-                  <strong className="font-semibold text-slate-900">Gerar também 1 Webhook HMAC activo por API</strong>
+                  <strong className="font-semibold text-slate-900">Criar também 1 aviso automático por cópia</strong>
                   <span className="block text-[11px] text-slate-500 mt-0.5">
-                    Cada API secundária fica pareada a um Webhook testado automaticamente antes e depois da geração.
+                    Cada cópia já nasce ligada e testada.
                   </span>
                 </span>
               </label>

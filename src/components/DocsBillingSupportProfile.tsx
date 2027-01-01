@@ -29,9 +29,9 @@ export const DocumentationView: React.FC<{
   if (!sec) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
-        <h1 className="font-display text-xl font-bold text-slate-900">Documentação Técnica Automática</h1>
+        <h1 className="font-display text-2xl font-bold text-slate-900">Guia fácil de uso</h1>
         <p className="text-sm text-slate-500">
-          Gere pelo menos uma API secundária para produzir documentação técnica interactiva e exemplos prontos a copiar.
+          Crie pelo menos uma cópia segura para ver aqui os exemplos prontos a copiar.
         </p>
       </div>
     );
@@ -85,9 +85,9 @@ print(response.status_code, response.json())`,
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900">Documentação Técnica Automática</h1>
+          <h1 className="font-display text-2xl font-bold text-slate-900">Guia fácil de uso</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Especificação gerada em tempo real para cada API secundária sem expor as credenciais de origem.
+            Exemplos simples prontos a copiar para ligar a sua app.
           </p>
         </div>
         <select
@@ -109,11 +109,11 @@ print(response.status_code, response.json())`,
           <h2 className="text-sm font-semibold text-slate-900">{sec.name}</h2>
           <div className="space-y-2.5">
             <div>
-              <div className="text-slate-500">URL do Endpoint</div>
+              <div className="text-slate-500">Link da API</div>
               <code className="font-mono text-slate-900 break-all">{sec.endpointUrl}</code>
             </div>
             <div>
-              <div className="text-slate-500">Webhook de Ingestão Próprio</div>
+              <div className="text-slate-500">Link para receber avisos</div>
               <code className="font-mono text-slate-900 break-all">{sec.webhookUrl}</code>
             </div>
             <div>
@@ -233,14 +233,14 @@ export const BillingView: React.FC<{ onUserUpdated: (user: UserPublic) => void }
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-slate-900">
-          {t('Planos & Limites', 'Plans & Quotas')}
+      <div className="rounded-3xl bg-gradient-to-r from-[#16A34A] via-[#22C55E] to-[#10B981] text-white p-6 border-b-[6px] border-[#15803D]/50 shadow-lg">
+        <h1 className="font-display text-2xl sm:text-3xl font-bold !text-white">
+          {t('Plano e Limites', 'Plan & Limits')}
         </h1>
-        <p className="text-sm text-slate-600 mt-0.5">
+        <p className="text-sm sm:text-base text-emerald-50 font-semibold mt-1">
           {t(
-            'Consulte os limites do seu plano actual e consumo real. Pagamentos online ainda não estão activos nesta fase.',
-            'Review your current plan quotas and real usage. Online payments are not enabled in this phase.'
+            'Veja quanto já usou e os limites do seu plano. Não pedimos cartão nesta fase.',
+            'See how much you used and your plan limits. No card is asked in this phase.'
           )}
         </p>
       </div>
@@ -262,13 +262,13 @@ export const BillingView: React.FC<{ onUserUpdated: (user: UserPublic) => void }
             <div className="mt-1 text-base font-semibold text-slate-900">{currentPlan?.name}</div>
           </div>
           <div>
-            <div className="text-slate-500">APIs Principais</div>
+            <div className="text-slate-500">Apps principais</div>
             <div className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-900">
               {usage.primaryApis ?? 0} / {quotas.maxPrimaryApis}
             </div>
           </div>
           <div>
-            <div className="text-slate-500">Webhooks</div>
+            <div className="text-slate-500">Avisos automáticos</div>
             <div className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-900">
               {usage.webhooks ?? 0} / {quotas.maxWebhooks}
             </div>
@@ -289,7 +289,7 @@ export const BillingView: React.FC<{ onUserUpdated: (user: UserPublic) => void }
           onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
           placeholder="Código promocional (ex: APIGRADE20)"
           aria-label="Código promocional"
-          className="flex-1 px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+          className="flex-1 px-3.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-xl"
         />
       </div>
 
@@ -299,7 +299,7 @@ export const BillingView: React.FC<{ onUserUpdated: (user: UserPublic) => void }
           return (
             <div
               key={plan.id}
-              className={`bg-white rounded-xl p-5 border flex flex-col justify-between space-y-5 ${
+              className={`bg-white rounded-3xl p-6 border flex flex-col justify-between space-y-5 ${
                 isCurrent ? 'border-[#1D4ED8] ring-1 ring-[#1D4ED8]' : 'border-slate-200'
               }`}
             >
@@ -312,9 +312,9 @@ export const BillingView: React.FC<{ onUserUpdated: (user: UserPublic) => void }
                   {plan.priceMonthlyEur === 0 ? 'Gratuito' : `€${plan.priceMonthlyEur}/mês`}
                 </div>
                 <ul className="space-y-1.5 text-xs text-slate-600 pt-2 border-t border-slate-100">
-                  <li>Até {plan.maxPrimaryApis} APIs principais</li>
-                  <li>Até {plan.maxSecondaryPerPrimary} APIs secundárias por origem</li>
-                  <li>Até {plan.maxWebhooks} Webhooks activos</li>
+                  <li>Até {plan.maxPrimaryApis} apps principais</li>
+                  <li>Até {plan.maxSecondaryPerPrimary} cópias seguras por app</li>
+                  <li>Até {plan.maxWebhooks} avisos automáticos</li>
                   <li>{plan.maxEventsPerMonth.toLocaleString('pt-PT')} eventos / mês</li>
                   <li>{plan.maxRequestsPerMonth.toLocaleString('pt-PT')} pedidos / mês</li>
                 </ul>
@@ -323,10 +323,10 @@ export const BillingView: React.FC<{ onUserUpdated: (user: UserPublic) => void }
                 type="button"
                 disabled={isCurrent || subscribing === plan.id}
                 onClick={() => handleSubscribe(plan.id)}
-                className={`w-full py-2 px-4 text-xs font-medium rounded-lg transition-colors ${
+                className={`w-full py-2.5 px-4 text-xs font-semibold rounded-2xl transition-colors ${
                   isCurrent
                     ? 'bg-slate-100 text-slate-500 cursor-default'
-                    : 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white'
+                    : 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white cursor-pointer'
                 }`}
               >
                 {isCurrent ? 'Plano Activo' : subscribing === plan.id ? 'A actualizar...' : `Escolher ${plan.name}`}
@@ -462,7 +462,7 @@ export const ProfileSecurityView: React.FC<{
   return (
     <div className="max-w-4xl space-y-6">
       {/* Header Summary Card */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+      <div className="bg-white border border-slate-200 rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
         <div className="flex items-center gap-4 min-w-0">
           <div className="w-14 h-14 rounded-2xl bg-[#0F172A] text-white font-display font-bold text-lg flex items-center justify-center shrink-0">
             {userInitials}
@@ -511,7 +511,7 @@ export const ProfileSecurityView: React.FC<{
       )}
 
       {/* Basic Profile & Contacts Form */}
-      <form onSubmit={handleSaveProfile} className="bg-white border border-slate-200 rounded-2xl p-6 space-y-6">
+      <form onSubmit={handleSaveProfile} className="bg-white border border-slate-200 rounded-3xl p-6 space-y-6">
         <div className="border-b border-slate-100 pb-4">
           <h2 className="font-display text-base font-bold text-slate-900">
             {t('Dados do Perfil e Contactos', 'Profile Details & Contacts')}
@@ -705,15 +705,15 @@ export const ProfileSecurityView: React.FC<{
           <button
             type="submit"
             disabled={saving}
-            className="px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-[#0F172A] hover:bg-slate-800 disabled:opacity-60 rounded-xl transition-colors cursor-pointer"
+            className="px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-2xl transition-colors cursor-pointer"
           >
-            {saving ? t('A guardar...', 'Saving...') : t('Guardar Alterações', 'Save Changes')}
+            {saving ? t('A guardar...', 'Saving...') : t('Guardar dados', 'Save changes')}
           </button>
         </div>
       </form>
 
       {/* Danger Zone: Account Closure (Kept per user request) */}
-      <div className="bg-white border border-red-200 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="bg-white border border-red-200 rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-start gap-3">
           <div className="w-9 h-9 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0 mt-0.5">
             <AlertTriangle className="w-4 h-4" />
@@ -826,18 +826,18 @@ export const SupportView: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-slate-900">Suporte Técnico</h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Abra um ticket directamente para a nossa equipa técnica ou consulte o estado dos seus pedidos.
+      <div className="rounded-3xl bg-gradient-to-r from-[#E11D48] via-[#F43F5E] to-[#FB7185] text-white p-6 flex flex-col gap-1 border-b-[6px] border-[#BE123C]/50 shadow-lg">
+        <h1 className="font-display text-2xl sm:text-3xl font-bold !text-white">Ajuda e Suporte</h1>
+        <p className="text-sm sm:text-base text-rose-50 font-semibold">
+          Tem alguma dúvida? Escreva-nos — estamos aqui para ajudar de forma simples!
         </p>
       </div>
 
-      {notice && <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900">{notice}</div>}
+      {notice && <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-sm text-emerald-900">{notice}</div>}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <form onSubmit={handleSubmit} className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-          <h2 className="font-display text-sm font-bold text-slate-900">Novo Ticket de Suporte</h2>
+        <form onSubmit={handleSubmit} className="lg:col-span-5 bg-white border border-slate-200 rounded-3xl p-6 space-y-4">
+          <h2 className="font-display text-base font-bold text-slate-900">Pedir ajuda</h2>
           <div>
             <label htmlFor="sup-subject" className="block text-xs font-semibold text-slate-700 mb-1.5">Assunto</label>
             <input
@@ -846,7 +846,7 @@ export const SupportView: React.FC = () => {
               required
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
-              placeholder="Ex: Dúvida na assinatura HMAC"
+              placeholder="Ex: Preciso de ajuda a ligar a minha loja"
               className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition"
             />
           </div>
@@ -858,9 +858,9 @@ export const SupportView: React.FC = () => {
               onChange={(e) => setCategory(e.target.value as 'tecnico' | 'facturacao' | 'seguranca' | 'geral')}
               className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl bg-white focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition"
             >
-              <option value="tecnico">Técnico / APIs</option>
-              <option value="seguranca">Segurança & Chaves</option>
-              <option value="facturacao">Planos & Facturação</option>
+              <option value="tecnico">Ajuda técnica / Apps</option>
+              <option value="seguranca">Segurança e senhas</option>
+              <option value="facturacao">Planos e pagamentos</option>
               <option value="geral">Geral</option>
             </select>
           </div>
@@ -875,17 +875,17 @@ export const SupportView: React.FC = () => {
               className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition resize-none"
             />
           </div>
-          <button type="submit" className="px-5 py-2.5 text-xs font-semibold text-white bg-[#0F172A] hover:bg-slate-800 rounded-xl transition-colors cursor-pointer">
-            Enviar Pedido de Suporte
+          <button type="submit" className="px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-2xl transition-colors cursor-pointer">
+            Enviar pedido
           </button>
         </form>
 
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden">
+        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-3xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200 text-sm font-semibold text-slate-900">
-            Meus Tickets ({tickets.length})
+            Os meus pedidos ({tickets.length})
           </div>
           {tickets.length === 0 ? (
-            <div className="p-8 text-center text-sm text-slate-500">Ainda não abriu nenhum ticket de suporte.</div>
+            <div className="p-8 text-center text-sm text-slate-500">Ainda não enviou nenhum pedido de ajuda.</div>
           ) : (
             <div className="divide-y divide-slate-100 text-xs">
               {tickets.map((t) => (
@@ -893,13 +893,13 @@ export const SupportView: React.FC = () => {
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-slate-900">{t.subject}</span>
                     <span className={t.status === 'resolved' ? 'text-emerald-700 font-medium' : 'text-amber-700 font-medium'}>
-                      {t.status === 'resolved' ? 'Resolvido' : t.status === 'in_progress' ? 'Em Curso' : 'Aberto'}
+                      {t.status === 'resolved' ? 'Resolvido' : t.status === 'in_progress' ? 'Em curso' : 'Aberto'}
                     </span>
                   </div>
                   <p className="text-slate-600">{t.message}</p>
                   {t.adminReply && (
-                    <div className="p-2.5 bg-slate-50 border border-slate-200 rounded text-slate-800">
-                      <span className="font-semibold">Resposta Suporte: </span>
+                    <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-xl text-slate-800">
+                      <span className="font-semibold">Resposta da equipa: </span>
                       {t.adminReply}
                     </div>
                   )}

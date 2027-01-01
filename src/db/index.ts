@@ -263,6 +263,8 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
   syncedPrimaryApis: number;
   syncedSecondaryApis: number;
   syncedWebhooks: number;
+  syncedUserIds: Set<string>;
+  userIdMap: Map<string, string>;
 }> {
   const db = getDb();
   if (!db) {
@@ -336,98 +338,238 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
     syncedPlans += 1;
   });
 
+  // Prefetch existing unique keys so mirror upserts never trigger 23505/23503 violations
+  // when Postgres already contains a matching email, tokenHash, slug, or Better Auth user FK.
+  const [
+    existingAuthUsers,
+    existingApigradeUsers,
+    existingSessions,
+    existingPrimarySlugs,
+    existingSecondarySlugs,
+    existingWebhookSlugs,
+  ] = await Promise.all([
+    db.select({ id: schema.user.id }).from(schema.user).catch(() => [] as Array<{ id: string }>),
+    db
+      .select({ id: schema.apigradeUsers.id, email: schema.apigradeUsers.email })
+      .from(schema.apigradeUsers)
+      .catch(() => [] as Array<{ id: string; email: string }>),
+    db
+      .select({ id: schema.apigradeSessions.id, tokenHash: schema.apigradeSessions.tokenHash })
+      .from(schema.apigradeSessions)
+      .catch(() => [] as Array<{ id: string; tokenHash: string }>),
+    db
+      .select({ id: schema.primaryApis.id, managedSlug: schema.primaryApis.managedSlug })
+      .from(schema.primaryApis)
+      .catch(() => [] as Array<{ id: string; managedSlug: string | null }>),
+    db
+      .select({ id: schema.secondaryApis.id, slug: schema.secondaryApis.slug })
+      .from(schema.secondaryApis)
+      .catch(() => [] as Array<{ id: string; slug: string }>),
+    db
+      .select({ id: schema.webhooks.id, slug: schema.webhooks.slug })
+      .from(schema.webhooks)
+      .catch(() => [] as Array<{ id: string; slug: string }>),
+  ]);
+
+  const existingAuthUserIds = new Set(existingAuthUsers.map((r) => r.id));
+  const existingUserIdByEmail = new Map<string, string>();
+  const existingUserIds = new Set<string>();
+  for (const row of existingApigradeUsers) {
+    existingUserIds.add(row.id);
+    existingUserIdByEmail.set(row.email.toLowerCase(), row.id);
+  }
+
+  // Deduplicate incoming users by email (keeping the most recently active record)
+  const dedupedUsers = new Map<string, NonNullable<CoreEntitySyncPayload['users']>[number]>();
+  const userIdMap = new Map<string, string>();
+  for (const u of state.users ?? []) {
+    const emailKey = u.email.trim().toLowerCase();
+    const prev = dedupedUsers.get(emailKey);
+    if (!prev) {
+      dedupedUsers.set(emailKey, u);
+      continue;
+    }
+    const prevTs = Date.parse(prev.lastActivityAt || prev.lastLoginAt || prev.createdAt || '') || 0;
+    const currTs = Date.parse(u.lastActivityAt || u.lastLoginAt || u.createdAt || '') || 0;
+    if (currTs >= prevTs) {
+      userIdMap.set(prev.id, u.id);
+      dedupedUsers.set(emailKey, u);
+    } else {
+      userIdMap.set(u.id, prev.id);
+    }
+  }
+
   const syncedUserIds = new Set<string>();
-  await runInChunks(state.users ?? [], 8, async (u) => {
-    await db
-      .insert(schema.apigradeUsers)
-      .values({
-        id: u.id,
-        betterAuthUserId: u.betterAuthUserId ?? null,
-        fullName: u.fullName,
-        email: u.email.toLowerCase(),
-        passwordHash: u.passwordHash,
-        avatarUrl: u.avatarUrl ?? null,
-        role: u.role,
-        isStaff: Boolean(u.isStaff),
-        adminPermissions: u.adminPermissions ?? [],
-        status: u.status,
-        emailVerified: Boolean(u.emailVerified),
-        twoFactorEnabled: Boolean(u.twoFactorEnabled),
-        twoFactorSecretEncrypted: u.twoFactorSecretEncrypted ?? null,
-        planId: u.planId,
-        quotas: u.quotas ?? {},
-        preferences: u.preferences ?? {},
-        failedLoginCount: u.failedLoginCount ?? 0,
-        lockedUntil: u.lockedUntil ? new Date(u.lockedUntil) : null,
-        lastLoginAt: u.lastLoginAt ? new Date(u.lastLoginAt) : null,
-        lastActivityAt: u.lastActivityAt ? new Date(u.lastActivityAt) : null,
-        createdAt: u.createdAt ? new Date(u.createdAt) : now,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: schema.apigradeUsers.id,
-        set: {
-          betterAuthUserId: u.betterAuthUserId ?? null,
-          fullName: u.fullName,
-          email: u.email.toLowerCase(),
-          passwordHash: u.passwordHash,
-          avatarUrl: u.avatarUrl ?? null,
-          role: u.role,
-          isStaff: Boolean(u.isStaff),
-          adminPermissions: u.adminPermissions ?? [],
-          status: u.status,
-          emailVerified: Boolean(u.emailVerified),
-          twoFactorEnabled: Boolean(u.twoFactorEnabled),
-          twoFactorSecretEncrypted: u.twoFactorSecretEncrypted ?? null,
-          planId: u.planId,
-          quotas: u.quotas ?? {},
-          preferences: u.preferences ?? {},
-          failedLoginCount: u.failedLoginCount ?? 0,
-          lockedUntil: u.lockedUntil ? new Date(u.lockedUntil) : null,
-          lastLoginAt: u.lastLoginAt ? new Date(u.lastLoginAt) : null,
-          lastActivityAt: u.lastActivityAt ? new Date(u.lastActivityAt) : null,
-          updatedAt: now,
-        },
-      });
-    syncedUserIds.add(u.id);
-    syncedUsers += 1;
+  await runInChunks(Array.from(dedupedUsers.values()), 8, async (u) => {
+    const normalizedEmail = u.email.trim().toLowerCase();
+    const safeBetterAuthUserId =
+      u.betterAuthUserId && existingAuthUserIds.has(u.betterAuthUserId) ? u.betterAuthUserId : null;
+    const userSet = {
+      betterAuthUserId: safeBetterAuthUserId,
+      fullName: u.fullName,
+      email: normalizedEmail,
+      passwordHash: u.passwordHash,
+      avatarUrl: u.avatarUrl ?? null,
+      role: u.role,
+      isStaff: Boolean(u.isStaff),
+      adminPermissions: u.adminPermissions ?? [],
+      status: u.status,
+      emailVerified: Boolean(u.emailVerified),
+      twoFactorEnabled: Boolean(u.twoFactorEnabled),
+      twoFactorSecretEncrypted: u.twoFactorSecretEncrypted ?? null,
+      planId: u.planId,
+      quotas: u.quotas ?? {},
+      preferences: u.preferences ?? {},
+      failedLoginCount: u.failedLoginCount ?? 0,
+      lockedUntil: u.lockedUntil ? new Date(u.lockedUntil) : null,
+      lastLoginAt: u.lastLoginAt ? new Date(u.lastLoginAt) : null,
+      lastActivityAt: u.lastActivityAt ? new Date(u.lastActivityAt) : null,
+      updatedAt: now,
+    };
+
+    const existingIdForEmail = existingUserIdByEmail.get(normalizedEmail);
+    if (existingIdForEmail && existingIdForEmail !== u.id && !existingUserIds.has(u.id)) {
+      await db
+        .update(schema.apigradeUsers)
+        .set(userSet)
+        .where(eq(schema.apigradeUsers.id, existingIdForEmail));
+      userIdMap.set(u.id, existingIdForEmail);
+      syncedUserIds.add(existingIdForEmail);
+      syncedUsers += 1;
+      return;
+    }
+
+    try {
+      await db
+        .insert(schema.apigradeUsers)
+        .values({
+          id: u.id,
+          ...userSet,
+          createdAt: u.createdAt ? new Date(u.createdAt) : now,
+        })
+        .onConflictDoUpdate({
+          target: schema.apigradeUsers.id,
+          set: userSet,
+        });
+      existingUserIdByEmail.set(normalizedEmail, u.id);
+      existingUserIds.add(u.id);
+      userIdMap.set(u.id, u.id);
+      syncedUserIds.add(u.id);
+      syncedUsers += 1;
+    } catch (err) {
+      const info = sanitizeDbError(err);
+      if (info.code === '23505') {
+        const updated = await db
+          .update(schema.apigradeUsers)
+          .set(userSet)
+          .where(eq(schema.apigradeUsers.email, normalizedEmail))
+          .returning({ id: schema.apigradeUsers.id });
+        const resolvedId = updated[0]?.id;
+        if (resolvedId) {
+          existingUserIdByEmail.set(normalizedEmail, resolvedId);
+          userIdMap.set(u.id, resolvedId);
+          syncedUserIds.add(resolvedId);
+          syncedUsers += 1;
+          return;
+        }
+      }
+      throw err;
+    }
   });
 
-  const validSessions = (state.sessions ?? []).filter(
-    (s) => syncedUserIds.size === 0 || syncedUserIds.has(s.userId)
-  );
+  // Ensure chained remaps (deduped user -> existing DB user) resolve to final DB user id
+  for (const [origId, mappedId] of Array.from(userIdMap.entries())) {
+    const finalId = userIdMap.get(mappedId);
+    if (finalId && finalId !== mappedId) {
+      userIdMap.set(origId, finalId);
+    }
+  }
+
+  const existingSessionIdByHash = new Map<string, string>();
+  for (const row of existingSessions) {
+    existingSessionIdByHash.set(row.tokenHash, row.id);
+  }
+
+  const validSessions = (state.sessions ?? [])
+    .map((s) => ({ ...s, userId: userIdMap.get(s.userId) ?? s.userId }))
+    .filter((s) => syncedUserIds.has(s.userId));
   await runInChunks(validSessions, 10, async (s) => {
-    await db
-      .insert(schema.apigradeSessions)
-      .values({
-        id: s.id,
-        tokenHash: s.tokenHash,
-        userId: s.userId,
-        scope: s.scope,
-        userAgent: s.userAgent ?? '',
-        ipAddress: s.ipAddress ?? '',
-        createdAt: s.createdAt ? new Date(s.createdAt) : now,
-        lastSeenAt: s.lastSeenAt ? new Date(s.lastSeenAt) : now,
-        expiresAt: new Date(s.expiresAt),
-        revokedAt: s.revokedAt ? new Date(s.revokedAt) : null,
-      })
-      .onConflictDoUpdate({
-        target: schema.apigradeSessions.id,
-        set: {
+    const existingIdForHash = existingSessionIdByHash.get(s.tokenHash);
+    if (existingIdForHash && existingIdForHash !== s.id) {
+      await db
+        .update(schema.apigradeSessions)
+        .set({
           lastSeenAt: s.lastSeenAt ? new Date(s.lastSeenAt) : now,
           expiresAt: new Date(s.expiresAt),
           revokedAt: s.revokedAt ? new Date(s.revokedAt) : null,
-        },
-      });
-    syncedSessions += 1;
+        })
+        .where(eq(schema.apigradeSessions.id, existingIdForHash));
+      syncedSessions += 1;
+      return;
+    }
+    try {
+      await db
+        .insert(schema.apigradeSessions)
+        .values({
+          id: s.id,
+          tokenHash: s.tokenHash,
+          userId: s.userId,
+          scope: s.scope,
+          userAgent: s.userAgent ?? '',
+          ipAddress: s.ipAddress ?? '',
+          createdAt: s.createdAt ? new Date(s.createdAt) : now,
+          lastSeenAt: s.lastSeenAt ? new Date(s.lastSeenAt) : now,
+          expiresAt: new Date(s.expiresAt),
+          revokedAt: s.revokedAt ? new Date(s.revokedAt) : null,
+        })
+        .onConflictDoUpdate({
+          target: schema.apigradeSessions.id,
+          set: {
+            lastSeenAt: s.lastSeenAt ? new Date(s.lastSeenAt) : now,
+            expiresAt: new Date(s.expiresAt),
+            revokedAt: s.revokedAt ? new Date(s.revokedAt) : null,
+          },
+        });
+      existingSessionIdByHash.set(s.tokenHash, s.id);
+      syncedSessions += 1;
+    } catch (err) {
+      const info = sanitizeDbError(err);
+      if (info.code === '23505') {
+        await db
+          .update(schema.apigradeSessions)
+          .set({
+            lastSeenAt: s.lastSeenAt ? new Date(s.lastSeenAt) : now,
+            expiresAt: new Date(s.expiresAt),
+            revokedAt: s.revokedAt ? new Date(s.revokedAt) : null,
+          })
+          .where(eq(schema.apigradeSessions.tokenHash, s.tokenHash));
+        syncedSessions += 1;
+        return;
+      }
+      throw err;
+    }
   });
 
+  const claimedManagedSlugs = new Map<string, string>();
+  for (const row of existingPrimarySlugs) {
+    if (row.managedSlug) claimedManagedSlugs.set(row.managedSlug, row.id);
+  }
   await runInChunks(state.primaryApis ?? [], 8, async (api) => {
+    let managedSlug = api.managedSlug ?? null;
+    if (managedSlug) {
+      const ownerRowId = claimedManagedSlugs.get(managedSlug);
+      if (ownerRowId && ownerRowId !== api.id) {
+        managedSlug = null;
+      } else {
+        claimedManagedSlugs.set(managedSlug, api.id);
+      }
+    }
+    const ownerId = userIdMap.get(api.ownerId) ?? api.ownerId;
     await db
       .insert(schema.primaryApis)
       .values({
         id: api.id,
-        ownerId: api.ownerId,
+        ownerId,
         name: api.name,
         description: api.description ?? '',
         baseUrl: api.baseUrl,
@@ -437,7 +579,7 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
         webhookSigningSecretEncrypted: api.webhookSigningSecretEncrypted ?? '',
         inboundWebhookToken: api.inboundWebhookToken ?? '',
         isManaged: Boolean(api.isManaged),
-        managedSlug: api.managedSlug ?? null,
+        managedSlug,
         status: api.status,
         totalRequests: api.totalRequests ?? 0,
         totalLatencyMs: api.totalLatencyMs ?? 0,
@@ -456,7 +598,7 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
           webhookSigningSecretEncrypted: api.webhookSigningSecretEncrypted ?? '',
           inboundWebhookToken: api.inboundWebhookToken ?? '',
           isManaged: Boolean(api.isManaged),
-          managedSlug: api.managedSlug ?? null,
+          managedSlug,
           status: api.status,
           totalRequests: api.totalRequests ?? 0,
           totalLatencyMs: api.totalLatencyMs ?? 0,
@@ -466,15 +608,26 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
     syncedPrimaryApis += 1;
   });
 
+  const claimedSecondarySlugs = new Map<string, string>();
+  for (const row of existingSecondarySlugs) {
+    claimedSecondarySlugs.set(row.slug, row.id);
+  }
   await runInChunks(state.secondaryApis ?? [], 8, async (sec) => {
+    let slug = sec.slug;
+    const ownerRowId = claimedSecondarySlugs.get(slug);
+    if (ownerRowId && ownerRowId !== sec.id) {
+      slug = `${sec.slug}-${sec.id.slice(-6)}`;
+    }
+    claimedSecondarySlugs.set(slug, sec.id);
+    const ownerId = userIdMap.get(sec.ownerId) ?? sec.ownerId;
     await db
       .insert(schema.secondaryApis)
       .values({
         id: sec.id,
-        ownerId: sec.ownerId,
+        ownerId,
         primaryApiId: sec.primaryApiId,
         name: sec.name,
-        slug: sec.slug,
+        slug,
         apiKeyHash: sec.apiKeyHash,
         keyPrefix: sec.keyPrefix ?? '',
         status: sec.status,
@@ -492,7 +645,7 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
         target: schema.secondaryApis.id,
         set: {
           name: sec.name,
-          slug: sec.slug,
+          slug,
           apiKeyHash: sec.apiKeyHash,
           keyPrefix: sec.keyPrefix ?? '',
           status: sec.status,
@@ -509,13 +662,23 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
     syncedSecondaryApis += 1;
   });
 
+  const claimedWebhookSlugs = new Map<string, string>();
+  for (const row of existingWebhookSlugs) {
+    claimedWebhookSlugs.set(row.slug, row.id);
+  }
   await runInChunks(state.webhooks ?? [], 8, async (wh) => {
-    const slug = wh.slug || wh.ingestToken || wh.id;
+    let slug = wh.slug || wh.ingestToken || wh.id;
+    const ownerRowId = claimedWebhookSlugs.get(slug);
+    if (ownerRowId && ownerRowId !== wh.id) {
+      slug = `${slug}-${wh.id.slice(-6)}`;
+    }
+    claimedWebhookSlugs.set(slug, wh.id);
+    const ownerId = userIdMap.get(wh.ownerId) ?? wh.ownerId;
     await db
       .insert(schema.webhooks)
       .values({
         id: wh.id,
-        ownerId: wh.ownerId,
+        ownerId,
         name: wh.name,
         slug,
         direction: wh.direction,
@@ -577,6 +740,8 @@ export async function syncCoreEntitiesToPostgres(state: CoreEntitySyncPayload): 
     syncedPrimaryApis,
     syncedSecondaryApis,
     syncedWebhooks,
+    syncedUserIds,
+    userIdMap,
   };
 }
 

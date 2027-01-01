@@ -1,5 +1,5 @@
-const CACHE_NAME = 'apigrade-static-v1';
-const STATIC_ASSETS = ['/', '/icon.svg', '/manifest.webmanifest', '/pwa-192x192.png', '/pwa-512x512.png'];
+const CACHE_NAME = 'apigrade-static-v2';
+const STATIC_ASSETS = ['/icon.svg', '/manifest.webmanifest', '/pwa-192x192.png', '/pwa-512x512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -38,16 +38,24 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (isSensitiveOrDynamicPath(url.pathname)) return;
 
-  // Network-first for HTML navigation so users always get fresh app builds
-  if (request.mode === 'navigate') {
+  // Network-first for HTML, JS, and CSS so UI updates always appear immediately
+  if (request.mode === 'navigate' || /\.(js|css)$/i.test(url.pathname)) {
     event.respondWith(
-      fetch(request).catch(() => caches.match('/'))
+      fetch(request)
+        .then((response) => {
+          if (response.ok && response.type === 'basic') {
+            const copy = response.clone();
+            void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request).then((c) => c || caches.match('/')))
     );
     return;
   }
 
-  // Cache-first only for static public assets (never private API data)
-  if (/\.(js|css|svg|png|jpg|jpeg|webp|woff2?)$/i.test(url.pathname)) {
+  // Cache-first only for static public images/fonts
+  if (/\.(svg|png|jpg|jpeg|webp|woff2?)$/i.test(url.pathname)) {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached;
